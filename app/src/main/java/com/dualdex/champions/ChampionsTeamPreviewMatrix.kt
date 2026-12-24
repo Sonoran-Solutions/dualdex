@@ -21,7 +21,7 @@ data class PreviewMove(
     val type: PokemonType,
     val category: PreviewMoveCategory,
     val power: Int = 0,
-    /** Hits both opponents at once: x0.75 in Doubles. Every other move has exactly one target. */
+    /** Hits both opponents at once: x0.75 in Doubles. Every other move has one target, unless it [splitsTargets]. */
     val isSpread: Boolean = false
 ) {
     init {
@@ -31,6 +31,12 @@ data class PreviewMove(
     }
 
     val isDamaging: Boolean get() = category != PreviewMoveCategory.STATUS && power > 0
+
+    /**
+     * One full-power strike at each opponent, without the spread reduction; [power] is that of one strike.
+     * A strike at an immune opponent is not redirected to the other one here.
+     */
+    val splitsTargets: Boolean get() = name == "Dragon Darts"
 }
 
 data class PreviewPokemon(
@@ -194,13 +200,13 @@ class ChampionsTeamPreviewMatrix(
         /**
          * The best single turn of an attacking pair: the average HP fraction both targets lose, each
          * capped at 100%. Every attacker uses one move; it hits one target, or both when it is a
-         * spread move. All combinations are tried, so focusing one target and splitting are both covered.
+         * spread move or splits its strikes. All combinations are tried, so focusing one target and splitting are both covered.
          */
         internal fun bestTurn(attackers: List<PreviewPokemon>, targets: List<PreviewPokemon>): Double {
             val options = attackers.map { attacker ->
                 attacker.moves.filter { it.isDamaging }.flatMap { move ->
                     val damage = targets.map { estimateDamage(attacker, it, move) }
-                    if (move.isSpread) listOf(damage)
+                    if (move.isSpread || move.splitsTargets) listOf(damage)
                     else targets.indices.map { target -> damage.mapIndexed { i, value -> if (i == target) value else 0.0 } }
                 }.ifEmpty { listOf(targets.map { 0.0 }) }
             }

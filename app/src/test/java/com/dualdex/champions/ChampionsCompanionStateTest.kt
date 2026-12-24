@@ -42,6 +42,9 @@ class ChampionsCompanionStateTest {
         "Kangaskhan" to Mon(listOf("Normal"), "Scrappy", listOf(105, 95, 80, 40, 80, 90)),
         "Kangaskhan-Mega" to Mon(listOf("Normal"), "Parental Bond", listOf(105, 125, 100, 60, 100, 100), "Kangaskhanite"),
         "Raichu" to Mon(listOf("Electric"), "Lightning Rod", listOf(60, 90, 55, 90, 80, 110)),
+        "Luxray" to Mon(listOf("Electric"), "Rivalry", listOf(80, 120, 79, 95, 79, 70)),
+        "Haxorus" to Mon(listOf("Dragon"), "Rivalry", listOf(76, 147, 90, 60, 70, 97)),
+        "Pyroar" to Mon(listOf("Fire", "Normal"), "Rivalry", listOf(86, 68, 72, 109, 66, 106)),
         "Snorlax" to Mon(listOf("Normal"), "Immunity", listOf(160, 110, 65, 65, 110, 30))
     )
     private val moves = mapOf(
@@ -49,7 +52,8 @@ class ChampionsCompanionStateTest {
         "Low Kick" to listOf("Fighting", "Physical", 0, false), "Tailwind" to listOf("Flying", "Status", 0, false), "Splash" to listOf("Normal", "Status", 0, false),
         "Triple Axel" to listOf("Ice", "Physical", 20, false), "Triple Kick" to listOf("Fighting", "Physical", 10, false),
         "Population Bomb" to listOf("Normal", "Physical", 20, false), "Double Hit" to listOf("Normal", "Physical", 35, false),
-        "Body Slam" to listOf("Normal", "Physical", 85, false), "Freeze-Dry" to listOf("Ice", "Special", 70, false)
+        "Body Slam" to listOf("Normal", "Physical", 85, false), "Freeze-Dry" to listOf("Ice", "Special", 70, false),
+        "Dragon Darts" to listOf("Dragon", "Physical", 50, false)
     )
     /** Highest roll per strike, taken from the shipped bundle. */
     private val strikes = mapOf(
@@ -68,6 +72,8 @@ class ChampionsCompanionStateTest {
             mon == null -> error("Unknown attacker.species: \"$name\"")
             attacker.optString("item") == "Lief Orb" -> error("Unknown attacker.item: \"Lief Orb\"")
             move == null -> error("Unknown move.name")
+            attacker.optString("ability").ifEmpty { mon.ability } == "Rivalry" && !(attacker.has("gender") && json.getJSONObject("defender").has("gender")) ->
+                error("Rivalry needs attacker.gender and defender.gender")
             else -> JSONObject().put("success", true).put("moveName", json.getJSONObject("move").getString("name")).put("moveType", move[0])
                 .put("moveCategory", move[1]).put("movePower", move[2]).put("isSpread", move[3])
                 .put("damageByHit", JSONArray((strikes[json.getJSONObject("move").getString("name")] ?: if (mon.ability == "Parental Bond") listOf(103, 25) else listOf(103)).map { JSONArray(listOf(it)) }))
@@ -291,6 +297,58 @@ class ChampionsCompanionStateTest {
         assertTrue("Iron Ball not included" in entry("Limber", "Iron Ball").name)
         assertFalse("not included" in entry("Klutz", "Iron Ball").name)
         assertTrue("Macho Brace not included" in entry("Klutz", "Macho Brace").name)
+    }
+
+    @Test
+    fun `Speed and Preview disclose every item Klutz switches off`() {
+        val scarf = SpeedConditions(mine = SideSpeedConditions(choiceScarf = true))
+        fun remarks(ability: String, item: String, conditions: SpeedConditions): List<Boolean> {
+            val board = board("Lopunny @ $item\nAbility: $ability\nSerious Nature\n\nVenusaur\n\nIncineroar\n\nSnorlax", "Garchomp\n\nWeavile\n\nRaichu\n\nVaporeon")
+            val ladder = ChampionsSpeedBoard.ladder(board, conditions).flatMap { it.entries }.map { it.name }.single { it.startsWith("You: Lopunny") }
+            val notes = ChampionsPreviewBoard.build(board, conditions).notes.joinToString("\n")
+            val expected = when {
+                item == "Leftovers" || item == "Choice Scarf" -> "Choice Scarf"
+                conditions == scarf -> "Iron Ball and Choice Scarf"
+                else -> "Iron Ball"
+            }
+            return listOf(ladder, notes).map { "Klutz disables $expected unless Neutralizing Gas is active" in it }
+        }
+        val both = listOf(true, true)
+        val neither = listOf(false, false)
+        assertEquals(both, remarks("Klutz", "Choice Scarf", SpeedConditions()))
+        assertEquals(both, remarks("Klutz", "Iron Ball", SpeedConditions()))
+        assertEquals("the what-if Scarf", both, remarks("Klutz", "Leftovers", scarf))
+        assertEquals(both, remarks("Klutz", "Choice Scarf", scarf))
+        assertEquals(both, remarks("Klutz", "Iron Ball", scarf))
+        assertEquals("nothing to switch off", neither, remarks("Klutz", "Leftovers", SpeedConditions()))
+        assertEquals("the other side's what-if", neither, remarks("Klutz", "Leftovers", SpeedConditions(theirs = scarf.mine)))
+        for (item in listOf("Choice Scarf", "Iron Ball")) assertEquals(neither, remarks("Limber", item, scarf))
+    }
+
+    @Test
+    fun `Rivalry does not hide a species from Speed and Preview`() {
+        val names = listOf("Luxray", "Haxorus", "Pyroar")
+        for (name in names) assertEquals("Rivalry", dex.found(name).ability)
+        for (ability in listOf("", "\nAbility: Rivalry")) {
+            val board = board((names + "Snorlax").joinToString("\n\n") { it + ability.takeIf { _ -> it in names }.orEmpty() + "\n- Body Slam" }, "Garchomp\n\nWeavile\n\nRaichu\n\nVaporeon")
+            assertEquals(emptyList<String>(), board.mine.flatMap { it.problems })
+            assertEquals(names + "Snorlax", board.mine.map { it.species?.name })
+            assertEquals(4, ChampionsSpeedBoard.ladder(board, SpeedConditions()).flatMap { it.entries }.count { it.name.startsWith("You: ") })
+            assertNotNull(ChampionsPreviewBoard.build(board, SpeedConditions()).matrix)
+            // A real calculation still leaves an unstated gender to the engine, which asks for it.
+            val calc = ChampionsQuickCalc.build(CalcSelection(), board, SpeedConditions()) as QuickCalcRequest.Ready
+            assertNull(calc.request.attacker.gender)
+            assertNull(calc.request.defender.gender)
+        }
+    }
+
+    @Test
+    fun `Dragon Darts reaches the preview as a move that splits its strikes`() {
+        val board = board("Haxorus\n- Dragon Darts\n\nVenusaur\n\nIncineroar\n\nSnorlax", "Garchomp\n\nWeavile\n\nRaichu\n\nVaporeon")
+        val darts = ChampionsPreviewBoard.build(board, SpeedConditions()).matrix!!.mine.first().moves.single()
+        assertEquals(PreviewMove("Dragon Darts", PokemonType.DRAGON, PreviewMoveCategory.PHYSICAL, 50), darts)
+        assertTrue(darts.splitsTargets)
+        assertFalse(darts.isSpread)
     }
 
     @Test

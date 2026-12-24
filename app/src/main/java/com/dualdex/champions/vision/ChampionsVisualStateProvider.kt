@@ -76,7 +76,7 @@ class ChampionsVisualStateProvider(
     private var state: ChampionsVisualState? = null
     private var sequence = 0L
     private var lastFrameMs = 0L
-    /** Frames captured up to here belong to an invalidated battle. */
+    /** Frames captured and corrections made up to here belong to an invalidated battle. */
     private var invalidatedUntilMs = -1L
     /** Calls still to be made, in order. */
     private val deliveries = ArrayDeque<Pair<(VersionedBattleSnapshot) -> Unit, VersionedBattleSnapshot>>()
@@ -102,14 +102,14 @@ class ChampionsVisualStateProvider(
         null
     }
 
-    /** Manual correction; null once the provider is closed. */
+    /** Manual correction; null, and without effect, when it was made in a battle that has ended or the provider is closed. */
     fun overrideSlot(side: VisualSide, index: Int, species: String, timestampMs: Long): ChampionsVisualState? {
         requireSlot(index)
         require(species.isNotBlank()) { "Species is required" }
         return correct(timestampMs) { overrides[side to index] = ProvenancedValue.imported(species.trim(), timestampMs, MANUAL) }
     }
 
-    /** Returns the slot to its latest visual reading. */
+    /** Returns the slot to its latest visual reading; null as for [overrideSlot]. */
     fun clearOverride(side: VisualSide, index: Int, timestampMs: Long): ChampionsVisualState? {
         requireSlot(index)
         return correct(timestampMs) { overrides.remove(side to index) }
@@ -135,7 +135,7 @@ class ChampionsVisualStateProvider(
 
     /**
      * Also forgets every reading and manual correction: they belonged to the battle that ended. So does
-     * any frame captured up to [timestampMs], however late it arrives.
+     * any frame captured or correction made up to [timestampMs], however late it arrives.
      */
     override fun invalidate(reason: SnapshotInvalidationReason, timestampMs: Long, atSequenceOrFrame: Long?) {
         synchronized(this) { invalidateLocked(reason, timestampMs, atSequenceOrFrame) }
@@ -211,7 +211,7 @@ class ChampionsVisualStateProvider(
         require(timestampMs >= 0L) { "timestampMs must be >= 0, was $timestampMs" }
         val published: ChampionsVisualState
         synchronized(this) {
-            if (closed) return null
+            if (closed || timestampMs <= invalidatedUntilMs) return null
             edit()
             published = publish(timestampMs) ?: return null
         }

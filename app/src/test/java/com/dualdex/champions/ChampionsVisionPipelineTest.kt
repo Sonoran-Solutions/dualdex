@@ -448,4 +448,35 @@ class ChampionsVisionPipelineTest {
         fresh.invalidate(SnapshotInvalidationReason.BATTLE_EXIT, 2000, null)
         assertEquals(FrameRejection.OUT_OF_ORDER, rejected(fresh.onTeamPreviewFrame(good, 1500)))
     }
+
+    @Test
+    fun `a delayed correction does not bring back a battle that ended`() {
+        val provider = provider()
+        accepted(provider.onTeamPreviewFrame(good, 1000))
+        provider.invalidate(SnapshotInvalidationReason.BATTLE_EXIT, 2000, null)
+        val seen = mutableListOf<VersionedBattleSnapshot>()
+        provider.addListener { seen += it }
+        for (time in listOf(1500L, 2000L)) assertNull(provider.overrideSlot(VisualSide.OPPONENT, 0, "Garchomp", time))
+        assertNull(provider.latestState())
+        assertFalse(provider.latestSnapshot()!!.isValid)
+        assertEquals(emptyList<VersionedBattleSnapshot>(), seen)
+        fun first(state: ChampionsVisualState) = state.snapshot.opponentCombatants[0].species.value
+        assertEquals("nothing leaks into the next battle", "Species 7", first(accepted(provider.onTeamPreviewFrame(good, 2500))))
+        assertEquals("Garchomp", first(provider.overrideSlot(VisualSide.OPPONENT, 0, "Garchomp", 2600)!!))
+    }
+
+    @Test
+    fun `a delayed clear does not remove a correction of the next battle`() {
+        val provider = provider()
+        accepted(provider.onTeamPreviewFrame(good, 1000))
+        provider.invalidate(SnapshotInvalidationReason.BATTLE_EXIT, 2000, null)
+        assertNull("nor bring back the old battle", provider.clearOverride(VisualSide.OPPONENT, 0, 1500))
+        assertNull(provider.latestState())
+        val corrected = provider.overrideSlot(VisualSide.OPPONENT, 0, "Garchomp", 2100)!!
+        for (time in listOf(1500L, 2000L)) assertNull(provider.clearOverride(VisualSide.OPPONENT, 0, time))
+        assertEquals(corrected, provider.latestState())
+        val next = accepted(provider.onTeamPreviewFrame(good, 2500))
+        assertEquals("Garchomp", next.snapshot.opponentCombatants[0].species.value)
+        assertEquals("Species 7", provider.clearOverride(VisualSide.OPPONENT, 0, 2600)!!.snapshot.opponentCombatants[0].species.value)
+    }
 }

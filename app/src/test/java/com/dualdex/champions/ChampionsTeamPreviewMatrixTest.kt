@@ -163,6 +163,23 @@ class ChampionsTeamPreviewMatrixTest {
     }
 
     @Test
+    fun `Dragon Darts strikes each opponent once at full power`() {
+        val darts = PreviewMove("Dragon Darts", PokemonType.DRAGON, PreviewMoveCategory.PHYSICAL, 50)
+        val attacker = mon("a", darts, types = listOf(PokemonType.DRAGON))
+        val idle = mon("b", protect)
+        val target = mon("x", protect)
+        // floor(22*50*100/100/50)+2 = 24; x0.925 x1.5 STAB, 150 HP, and no x0.75.
+        val dart = 24 * 0.925 * 1.5 / 150
+        assertEquals(dart, ChampionsTeamPreviewMatrix.estimateDamage(attacker, target, darts), 1e-9)
+        assertEquals(dart, ChampionsTeamPreviewMatrix.bestTurn(listOf(attacker, idle), listOf(target, mon("y", protect))), 1e-9)
+        val fairy = mon("fairy", protect, types = listOf(PokemonType.FAIRY))
+        assertEquals("only eligible opponents", dart / 2, ChampionsTeamPreviewMatrix.bestTurn(listOf(attacker, idle), listOf(target, fairy)), 1e-9)
+        // The same move aimed at one opponent is worth half of it.
+        val single = mon("a", darts.copy(name = "Dragon Claw"), types = listOf(PokemonType.DRAGON))
+        assertEquals(dart / 2, ChampionsTeamPreviewMatrix.bestTurn(listOf(single, idle), listOf(target, mon("y", protect))), 1e-9)
+    }
+
+    @Test
     fun `the pair picks targets and moves together`() {
         val ground = mon("ground", earthquake.copy(name = "High Horsepower", isSpread = false), atk = 400)
         val normal = mon("normal", tackle)

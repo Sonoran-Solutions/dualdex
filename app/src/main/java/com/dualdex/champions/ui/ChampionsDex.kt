@@ -145,8 +145,12 @@ class ChampionsDex(private val evaluate: (String) -> String?) {
         /** No immunities, and a Speed no other probe shares, so nothing about the target hides a move's facts. */
         private fun target() = combatant("Vaporeon", null, "Hydration", null)
 
+        /**
+         * For probes only, never for a damage calculation: the engine refuses Rivalry without both genders,
+         * and "N" leaves it neutral.
+         */
         fun combatant(species: String, megaForm: String?, ability: String?, item: String?): JSONObject =
-            JSONObject().put("species", species).put("nature", "Serious").putOpt("megaForm", megaForm).putOpt("ability", ability).putOpt("item", item)
+            JSONObject().put("species", species).put("nature", "Serious").put("gender", "N").putOpt("megaForm", megaForm).putOpt("ability", ability).putOpt("item", item)
 
         private fun type(name: String): PokemonType = requireNotNull(PokemonType.fromString(name)) { "unknown type $name" }
 

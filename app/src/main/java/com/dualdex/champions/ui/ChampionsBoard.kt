@@ -105,6 +105,9 @@ object ChampionsSpeedBoard {
     private val TRAINING_ITEMS = setOf("Macho Brace", "Power Weight", "Power Bracer", "Power Belt", "Power Lens", "Power Band", "Power Anklet")
     private val NOT_INCLUDED = setOf("Quick Feet", "Unburden", "Slow Start", "Iron Ball", "Quick Powder") + TRAINING_ITEMS
 
+    /** Held items that would change Speed without Klutz. */
+    private val KLUTZ_DISABLED = setOf("Choice Scarf", "Iron Ball")
+
     private fun hasKlutz(species: DexSpecies) = species.ability.equals("Klutz", ignoreCase = true)
 
     /** The held item as far as Speed is concerned: none when Klutz switches it off. */
@@ -135,7 +138,8 @@ object ChampionsSpeedBoard {
             val needsWeather = species.ability in WEATHER_ABILITIES || (species.ability == "Protosynthesis" && !isEnergised(species, side))
             "${species.ability} boost assumes no Neutralizing Gas" + if (needsWeather) ", Cloud Nine or Air Lock" else ""
         }
-        hasKlutz(species) && species.item == "Choice Scarf" -> "Klutz disables Choice Scarf unless Neutralizing Gas is active"
+        hasKlutz(species) -> setOfNotNull(species.item.takeIf { it in KLUTZ_DISABLED }, "Choice Scarf".takeIf { side.choiceScarf })
+            .takeIf { it.isNotEmpty() }?.let { "Klutz disables ${it.joinToString(" and ")} unless Neutralizing Gas is active" }
         else -> null
     }
 

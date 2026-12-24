@@ -107,9 +107,9 @@ data class LiveBattleObservation(
  */
 class LiveBattleChronicleFeed(private val clockMs: () -> Long = System::currentTimeMillis) {
 
-    private class LiveBattle(partyAtStart: List<ParsedPokemon>?, val turnsObservable: Boolean) {
-        val keysAtStart: Set<String>? = partyAtStart?.map(::monIdentityKey)?.toSet()
-        val partyWasFull = partyAtStart == null || partyAtStart.size >= PARTY_SIZE
+    private class LiveBattle(val turnsObservable: Boolean) {
+        /** What a catch is told by: the party on the first poll that saw both it and this battle. */
+        var partyAtStart: List<ParsedPokemon>? = null
         var kind = NuzlockeBattleKind.UNKNOWN
         var doubles = false
         /** Set once the game has left this battle, even while its outcome cannot be read yet. */
@@ -173,8 +173,10 @@ class LiveBattleChronicleFeed(private val clockMs: () -> Long = System::currentT
         if (outOfBattle) return
         // An unreadable probe continues a running battle but is no evidence of a new one.
         if (battle == null && tick.presence != BattlePresence.OBSERVED) return
-        val current = battle ?: LiveBattle(tick.party, turnsObservable = sawOutOfBattle).also { battle = it }
+        val current = battle ?: LiveBattle(turnsObservable = sawOutOfBattle).also { battle = it }
         sawOutOfBattle = false
+        // On an unreadable probe the battle may already be over, and the party may include its catch.
+        if (current.partyAtStart == null && tick.presence == BattlePresence.OBSERVED) current.partyAtStart = tick.party
         if (tick.battleKind != NuzlockeBattleKind.UNKNOWN) current.kind = tick.battleKind
         // Sticky: a double battle stays one when only a single battler per side is left.
         current.doubles = current.doubles || maxOf(tick.playerSlots.size, tick.foeSlots.size) > 1 ||
@@ -228,16 +230,18 @@ class LiveBattleChronicleFeed(private val clockMs: () -> Long = System::currentT
 
     private fun outcomeOf(ended: LiveBattle, party: List<ParsedPokemon>): ChronicleBattleOutcome {
         val foes = ended.foes.values
-        val caught = ended.keysAtStart != null && party.any { mon ->
+        val keysAtStart = ended.partyAtStart?.map(::monIdentityKey)
+        val partyWasFull = ended.partyAtStart.let { it == null || it.size >= PARTY_SIZE }
+        val caught = keysAtStart != null && party.any { mon ->
             val key = monIdentityKey(mon)
-            key.isNotEmpty() && key !in ended.keysAtStart && foes.any { it.species == mon.species }
+            key.isNotEmpty() && key !in keysAtStart && foes.any { it.species == mon.species }
         }
         return when {
             ended.partyWiped || isWiped(party) -> ChronicleBattleOutcome.DEFEAT
             foes.isNotEmpty() && foes.all { it.currentHp <= 0 } -> ChronicleBattleOutcome.VICTORY
             caught -> ChronicleBattleOutcome.CAUGHT
             // With a full party a catch goes to the PC, which looks the same as running away.
-            ended.kind == NuzlockeBattleKind.WILD_SINGLE && !ended.partyWasFull -> ChronicleBattleOutcome.FLED
+            ended.kind == NuzlockeBattleKind.WILD_SINGLE && !partyWasFull -> ChronicleBattleOutcome.FLED
             else -> ChronicleBattleOutcome.INTERRUPTED
         }
     }

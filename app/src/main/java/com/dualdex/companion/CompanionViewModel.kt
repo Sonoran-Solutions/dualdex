@@ -1140,8 +1140,7 @@ class CompanionViewModel(
             }
         }
         val queueSnapshot = queue?.snapshotForRom(canonical)
-        val loaded = queueSnapshot?.state
-            ?: store?.load(canonical)
+        val loaded = (queueSnapshot?.state ?: store?.load(canonical))?.withLostBattlesPending()
             ?: NuzlockeRunState(romSha256 = canonical)
         val tracker = nuzlockeTracker
         if (tracker == null) {
@@ -1155,10 +1154,12 @@ class CompanionViewModel(
     }
 
     /**
-     * Ends what the tracker observed of the running session, e.g. on a core reset or state load, and
-     * persists the encounter this leaves unresolved. The run itself goes on; see [resetNuzlockeRun].
+     * Ends what the tracker and the battle log observed of the running session, e.g. on a core reset or
+     * state load, and persists the encounter this leaves unresolved. The run itself goes on; see
+     * [resetNuzlockeRun].
      */
     private fun interruptNuzlockeSessionLocked() {
+        battleChronicle.interrupt(SnapshotInvalidationReason.ROM_RESET)
         val tracker = nuzlockeTracker ?: return
         if (tracker.interruptSession()) publishAndEnqueueNuzlockeLocked(tracker.state)
     }
@@ -1206,7 +1207,12 @@ class CompanionViewModel(
         }
     }
 
-    fun setNuzlockeEnabled(enabled: Boolean) = mutateNuzlocke { it.setEnabled(enabled) }
+    fun setNuzlockeEnabled(enabled: Boolean) = mutateNuzlocke { tracker ->
+        tracker.setEnabled(enabled).also { changed ->
+            // Not left to the next poll: tracking may be back on by then.
+            if (changed) battleChronicle.interrupt(SnapshotInvalidationReason.PROVIDER_DISCONNECT)
+        }
+    }
 
     fun setNuzlockeDupesClause(enabled: Boolean) = mutateNuzlocke { it.setDupesClause(enabled) }
 
@@ -2465,9 +2471,8 @@ class CompanionViewModel(
         enemyPartyStabilizer.reset()
         playerLocationStabilizer.reset()
         battlePresenceStabilizer.reset()
-        interruptNuzlockeSessionLocked()
         // Core reset, state load, ROM change or lost trust: the running battle's continuity is gone.
-        battleChronicle.interrupt(SnapshotInvalidationReason.ROM_RESET)
+        interruptNuzlockeSessionLocked()
     }
 
     /** Set by the owning activity: synchronously stop / restart the emulator frame loop. */
@@ -2489,10 +2494,13 @@ class CompanionViewModel(
     /**
      * Ends this view model for good: stops polling, cancels every coroutine it launched on its
      * scope (rewind sync, snapshot refreshes, watchers), and drops the activity-bound emulation callbacks.
+     * The running encounter is persisted as unresolved here, because the generation watcher that does it
+     * for a core reset is already stopped. This waits for a poll that is still reading.
      */
     fun close() {
         stopPolling()
         scope.cancel()
+        synchronized(observationSessionLock) { interruptNuzlockeSessionLocked() }
         pauseEmulation = {}
         resumeEmulation = {}
     }

@@ -1,5 +1,8 @@
 package com.dualdex.chronicle
 
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import com.dualdex.EmulationSessionHolder
 import com.dualdex.battle.ActiveEnemyResolution
 import com.dualdex.battle.ActiveEnemyState
 import com.dualdex.battle.BattlePresence
@@ -69,10 +72,11 @@ class LiveBattleChronicleTest {
         playerSlots: List<Int?> = listOf(0),
         foeSlots: List<Int?> = listOf(0),
         playerStages: StatStages? = null,
-        foeStages: StatStages? = null
+        foeStages: StatStages? = null,
+        presence: BattlePresence = BattlePresence.OBSERVED
     ) = feed.onTick(
         LiveBattleObservation(
-            inBattle = true, presence = BattlePresence.OBSERVED, party = party, enemyParty = foes,
+            inBattle = true, presence = presence, party = party, enemyParty = foes,
             playerSlots = playerSlots, foeSlots = foeSlots, playerStages = playerStages, foeStages = foeStages,
             battleKind = kind, uiState = ui
         )
@@ -139,6 +143,25 @@ class LiveBattleChronicleTest {
     }
 
     @Test
+    fun theCatchBaselineIsTheFirstPartyReadOnAPollThatSawTheBattle() {
+        val wild = NuzlockeBattleKind.WILD_SINGLE
+        val withCatch = listOf(lead, zubat.copy(pid = 9L))
+        fight(party = null, kind = wild)
+        fight(kind = wild)
+        fight(party = withCatch, kind = wild) // only the first one counts
+        overworld(withCatch)
+        assertEquals(ChronicleBattleOutcome.CAUGHT, battles().single().outcome)
+
+        // The battle may be over on an unreadable probe, so a party read there is no baseline: taken as
+        // one, the catch would look like it had been there all along and the battle like an escape.
+        feed.clear()
+        fight(party = null, kind = wild)
+        fight(party = withCatch, kind = wild, presence = BattlePresence.UNKNOWN)
+        overworld(withCatch)
+        assertEquals(ChronicleBattleOutcome.INTERRUPTED, battles().single().outcome)
+    }
+
+    @Test
     fun resetsAndTitleTransitionsCloseAnUnresolvedExitExactlyOnce() {
         for (reason in listOf(SnapshotInvalidationReason.TITLE_TRANSITION, SnapshotInvalidationReason.ROM_RESET)) {
             feed.clear()
@@ -202,7 +225,12 @@ class LiveBattleChronicleTest {
         val gameId: Int, val romSha: String, val flags: Int, val kind: ChronicleBattleKind, val encounters: Int
     )
 
-    private inner class LiveGame(gameId: Int, romSha: String) {
+    private inner class LiveGame(
+        gameId: Int,
+        romSha: String,
+        val store: NuzlockeStore = NuzlockeStore(temp.newFolder("run${runs++}")),
+        val vm: CompanionViewModel = CompanionViewModel()
+    ) {
         var party: Array<ParsedPokemon>? = arrayOf(sparky)
         var enemies: Array<ParsedPokemon>? = null
         var presence = 0
@@ -255,10 +283,10 @@ class LiveBattleChronicleTest {
                 }
             }
         }
-        val store = NuzlockeStore(temp.newFolder("run${runs++}"))
-        val vm = CompanionViewModel(coreCoordinator = core, nuzlockeStore = store)
 
         init {
+            vm.coreCoordinator = core
+            vm.attachNuzlockeStore(store)
             var clock = 1_000L
             vm.chronicleClock = { clock++ }
             val id = RomIdentity(romSha, "Game")
@@ -545,6 +573,95 @@ class LiveBattleChronicleTest {
         reset.presence = 0
         reset.tick()
         assertEquals("nothing comes back", emptyMap<String, EncounterOutcome>(), reset.stored(hnsSha))
+    }
+
+    @Test
+    fun aCatchIsRecognizedWhenThePartyBecomesReadableMidBattle() {
+        val geodude = partyMon(74)
+        val game = LiveGame(8, hnsSha)
+        game.flags = wildFlags
+        game.enterBattle(zubat)
+        game.leaveBattle()
+        assertEquals(mapOf("Zubat" to EncounterOutcome.MISSED), game.ledger())
+
+        game.location = PlayerLocation(0, 17, 0, 5, 5, 5, 5, 0, 0, isIndoors = false, isValid = true)
+        game.party = null
+        game.enterBattle(geodude)
+        game.party = arrayOf(sparky)
+        game.tick()
+        assertEquals(mapOf("Zubat" to EncounterOutcome.MISSED, "Geodude" to EncounterOutcome.MET), game.ledger())
+
+        game.party = arrayOf(sparky, geodude)
+        game.leaveBattle()
+        assertEquals(mapOf("Zubat" to EncounterOutcome.MISSED, "Geodude" to EncounterOutcome.CAUGHT), game.ledger())
+        val battles = game.battles()
+        assertEquals(listOf(ChronicleBattleOutcome.FLED, ChronicleBattleOutcome.CAUGHT), battles.map { it.outcome })
+        val (markdown, json) = game.exports()
+        assertEquals(battles, parseChronicleJson(json).battles)
+        val chronicle = markdown.substringAfter("## Battle Chronicle")
+        assertTrue(markdown, chronicle.contains(ChronicleBattleOutcome.CAUGHT.label))
+        assertFalse(markdown, chronicle.contains(ChronicleBattleOutcome.INTERRUPTED.label))
+    }
+
+    @Test
+    fun switchingTrackingOffAndOnBetweenTwoPollsInterruptsTheBattle() {
+        val game = LiveGame(8, hnsSha)
+        game.flags = wildFlags
+        game.enterBattle(zubat)
+        game.vm.setNuzlockeEnabled(false)
+        game.vm.setNuzlockeEnabled(true)
+        assertEquals(mapOf("Zubat" to EncounterOutcome.PENDING), game.ledger())
+        val interrupted = game.battles().single()
+        assertEquals(ChronicleBattleOutcome.INTERRUPTED, interrupted.outcome)
+
+        // The same battle goes on, but as one that was first seen now.
+        game.enemies = arrayOf(zubat.copy(currentHp = 5))
+        game.tick()
+        val (first, second) = game.battles().also { assertEquals(2, it.size) }
+        assertEquals("nothing is appended to it", interrupted, first)
+        assertNull(second.outcome)
+        assertEquals(listOf(second.start), second.events)
+        assertEquals(mapOf("Zubat" to EncounterOutcome.PENDING), game.stored(hnsSha))
+    }
+
+    @Test(timeout = 60_000L)
+    fun closingForGoodLeavesTheRunningEncounterPendingForTheNextSession() {
+        val holders = ViewModelStore()
+        val holder = ViewModelProvider(holders, ViewModelProvider.NewInstanceFactory())[EmulationSessionHolder::class.java]
+        val teardowns = listOf<Triple<String, CompanionViewModel, (LiveGame) -> Unit>>(
+            Triple("view model", CompanionViewModel()) { it.vm.close() },
+            // The order in which the owner of the core ends its session.
+            Triple("core first", CompanionViewModel()) {
+                it.vm.stopPolling()
+                it.core.cleanup()
+                it.vm.close()
+            },
+            Triple("session holder", holder.companionViewModel) { holders.clear() }
+        )
+        for ((name, vm, tearDown) in teardowns) {
+            val game = LiveGame(8, hnsSha, vm = vm)
+            game.flags = wildFlags
+            game.enterBattle(zubat)
+            assertEquals(name, mapOf("Zubat" to EncounterOutcome.MET), game.stored(hnsSha))
+            vm.startPolling(intervalMs = 1L)
+            tearDown(game)
+            // On disk already, so not merely corrected when it is loaded again.
+            assertEquals(name, mapOf("Zubat" to EncounterOutcome.PENDING), game.stored(hnsSha))
+            assertEquals(name, ChronicleBattleOutcome.INTERRUPTED, game.battles().single().outcome)
+
+            val reopened = LiveGame(8, hnsSha, game.store)
+            assertEquals(name, mapOf("Zubat" to EncounterOutcome.PENDING), reopened.ledger())
+            assertTrue(name, reopened.battles().isEmpty())
+        }
+    }
+
+    @Test
+    fun anEncounterWhoseProcessWasKilledIsPendingOnceLoaded() {
+        val killed = LiveGame(8, hnsSha)
+        killed.flags = wildFlags
+        killed.enterBattle(zubat)
+        assertEquals(mapOf("Zubat" to EncounterOutcome.MET), killed.stored(hnsSha))
+        assertEquals(mapOf("Zubat" to EncounterOutcome.PENDING), LiveGame(8, hnsSha, killed.store).ledger())
     }
 
     @Test

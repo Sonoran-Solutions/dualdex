@@ -52,7 +52,17 @@ data class NuzlockeRunState(
     val levelCap: Int? = null,
     val encounters: Map<String, AreaEncounter> = emptyMap(),
     val fallen: Map<String, FallenMon> = emptyMap()
-)
+) {
+    /**
+     * This run as loaded into a new session. An encounter still [EncounterOutcome.MET] lost its battle
+     * with the session that saved it (e.g. the process was killed), so it is left for manual resolution.
+     */
+    fun withLostBattlesPending(): NuzlockeRunState = copy(
+        encounters = encounters.mapValues { (_, encounter) ->
+            if (encounter.outcome == EncounterOutcome.MET) encounter.copy(outcome = EncounterOutcome.PENDING) else encounter
+        }
+    )
+}
 
 /** Combined 32-bit Gen III Original Trainer ID (`(sid << 16) | tid`). */
 val ParsedPokemon.otId: Long

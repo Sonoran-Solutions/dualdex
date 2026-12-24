@@ -9,7 +9,6 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.hardware.input.InputManager as AndroidInputManager
 import android.os.Bundle
-import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -28,31 +27,13 @@ import com.dualdex.emulator.InputManager.Companion.BTN_RIGHT
 import com.dualdex.emulator.InputManager.Companion.BTN_UP
 import com.dualdex.settings.TouchOverlayMode
 import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /** Pure touch-control math (#153), unit-tested without Android. */
 object TouchControlsMath {
-    /**
-     * 8-way D-pad: nothing inside [deadzone] (fraction of [radius]); otherwise the 45-degree
-     * sector around the touch angle, diagonals pressing both neighbouring directions.
-     * Screen coordinates: +dy is down.
-     */
-    fun dpadMask(dx: Float, dy: Float, radius: Float, deadzone: Float = 0.25f): Int {
-        if (radius <= 0f || hypot(dx, dy) < radius * deadzone) return 0
-        val deg = Math.toDegrees(atan2(-dy.toDouble(), dx.toDouble())).let { if (it < 0) it + 360 else it }
-        return when (((deg + 22.5) / 45).toInt() % 8) {
-            0 -> BTN_RIGHT
-            1 -> BTN_RIGHT or BTN_UP
-            2 -> BTN_UP
-            3 -> BTN_UP or BTN_LEFT
-            4 -> BTN_LEFT
-            5 -> BTN_LEFT or BTN_DOWN
-            6 -> BTN_DOWN
-            else -> BTN_DOWN or BTN_RIGHT
-        }
-    }
+    /** Balanced 8-way D-pad with no outer bound; see [TouchDpadInputResolver]. */
+    fun dpadMask(dx: Float, dy: Float, radius: Float, deadzone: Float = 0.25f): Int =
+        TouchDpadInputResolver.steer(dx, dy, radius, deadzone)
 
     /**
      * A motion event that actually moved a control past [InputManager]'s D-pad deadzone (or a
@@ -122,6 +103,17 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
         set(value) {
             val clamped = TouchControlsLayoutEngine.clampOpacity(value)
             if (field != clamped) { field = clamped; applyOpacity(); invalidate() }
+        }
+
+    /** Preset, D-pad calibration, fine offsets and haptics. Applies immediately. */
+    var ergonomics: TouchErgonomicsConfig = TouchErgonomicsConfig()
+        set(value) {
+            val clean = value.sanitized()
+            if (field == clean) return
+            field = clean
+            releaseHeld()
+            tracker.ergonomics = clean
+            rebuildGeometry()
         }
 
     /** The Rewind pill exists only while this is true (off under RetroAchievements Hardcore). */
@@ -226,7 +218,8 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
                 touchSafeInsets = touchSafeInsetsInView,
                 scale = controlsScale,
                 utilityOnly = utilityOnlyMode,
-                rewindAvailable = rewindAvailable
+                rewindAvailable = rewindAvailable,
+                ergonomics = ergonomics
             )
         )
         tracker.geometry = geometry
@@ -258,12 +251,16 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
     override fun onDraw(canvas: Canvas) {
         val g = geometry
         val d = resources.displayMetrics.density
-        rim.strokeWidth = 1.5f * d
-        pressedRim.strokeWidth = 2f * d
-        accentRing.strokeWidth = 2f * d
+        rim.strokeWidth = TouchControlsLayoutEngine.RIM_STROKE_DP * d
+        pressedRim.strokeWidth = TouchControlsLayoutEngine.PRESSED_RIM_STROKE_DP * d
+        accentRing.strokeWidth = TouchControlsLayoutEngine.PULSE_STROKE_DP * d
+        val saved = canvas.save()
+        // Beside or below the video, no outline or pulse ring may paint over it.
+        g.videoObstacle?.let { canvas.clipOutRect(it.left, it.top, it.right, it.bottom) }
         g.dpad?.let { drawDpad(canvas, it) }
         for (b in g.buttons) drawButton(canvas, b)
         for (u in g.utilities) drawUtility(canvas, u, d)
+        canvas.restoreToCount(saved)
     }
 
     private fun drawDpad(canvas: Canvas, pad: TouchDpadSpec) {
@@ -319,7 +316,7 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
         canvas.drawRoundRect(tmpRect, corner, corner, if (pressed) pressedFill else if (active) accentFill else fill)
         canvas.drawRoundRect(tmpRect, corner, corner, if (pressed || active) pressedRim else rim)
         if (u.action == TouchUtilityAction.COMPANION && battlePulseActive) {
-            val out = 3f * density
+            val out = TouchControlsLayoutEngine.PULSE_OUTSET_DP * density
             tmpRect.inset(-out, -out)
             canvas.drawRoundRect(tmpRect, corner + out, corner + out, accentRing)
         }
@@ -352,7 +349,7 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
             val newlyPressed = mask and lastMask.inv()
             lastMask = mask
             onMask(mask)
-            if (newlyPressed != 0) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            if (newlyPressed != 0) pulse()
             invalidate()
         }
         val held = tracker.pressedUtilities
@@ -374,8 +371,12 @@ class TouchOverlayView(context: Context, private val onMask: (Int) -> Unit) : Vi
     }
 
     private fun fireUtility(action: TouchUtilityAction) {
-        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        pulse()
         onUtilityAction?.invoke(action)
+    }
+
+    private fun pulse() {
+        ergonomics.hapticStrength.feedbackConstant?.let { performHapticFeedback(it) }
     }
 
     private fun refreshVisibility() {

@@ -8,6 +8,10 @@ import com.dualdex.adaptive.UserLayoutOverride
 import com.dualdex.companion.ui.CompanionVisualStyle
 import com.dualdex.emulator.InputManager
 import com.dualdex.emulator.ShaderFilter
+import com.dualdex.emulator.TouchControlsLayoutEngine
+import com.dualdex.emulator.TouchErgonomicsConfig
+import com.dualdex.emulator.TouchHapticStrength
+import com.dualdex.emulator.TouchLayoutPreset
 import com.dualdex.retroachievements.RaHardcorePolicy
 
 /** When the on-screen touch controls are shown (#153). */
@@ -213,30 +217,81 @@ open class SettingsManager(private val prefs: SharedPreferences) {
             ?: UserLayoutOverride.AUTO
         set(value) = editIfWritable { putString(KEY_LAYOUT_OVERRIDE, value.name) }
 
-    private fun Float.asScale() = if (isNaN()) 1f else coerceIn(0.80f, 1.25f)
-    private fun Float.asOpacity() = if (isNaN()) 0.55f else coerceIn(0.25f, 0.90f)
+    // Real SharedPreferences throw when a key holds another type.
+    private fun <T> readOr(default: T, read: () -> T): T = try { read() } catch (_: ClassCastException) { default }
 
     var touchControlsScale: Float
-        get() = prefs.getFloat(KEY_TOUCH_SCALE, 1f).asScale()
-        set(value) = editIfWritable { putFloat(KEY_TOUCH_SCALE, value.asScale()) }
+        get() = TouchControlsLayoutEngine.clampScale(
+            readOr(TouchControlsLayoutEngine.DEFAULT_SCALE) {
+                prefs.getFloat(KEY_TOUCH_SCALE, TouchControlsLayoutEngine.DEFAULT_SCALE)
+            }
+        )
+        set(value) = editIfWritable { putFloat(KEY_TOUCH_SCALE, TouchControlsLayoutEngine.clampScale(value)) }
 
     var touchControlsOpacity: Float
-        get() = prefs.getFloat(KEY_TOUCH_OPACITY, 0.55f).asOpacity()
-        set(value) = editIfWritable { putFloat(KEY_TOUCH_OPACITY, value.asOpacity()) }
+        get() = TouchControlsLayoutEngine.clampOpacity(
+            readOr(TouchControlsLayoutEngine.DEFAULT_OPACITY) {
+                prefs.getFloat(KEY_TOUCH_OPACITY, TouchControlsLayoutEngine.DEFAULT_OPACITY)
+            }
+        )
+        set(value) = editIfWritable { putFloat(KEY_TOUCH_OPACITY, TouchControlsLayoutEngine.clampOpacity(value)) }
+
+    /** Unknown names, wrong types and out-of-range or non-finite numbers all read back as safe values. */
+    var touchErgonomics: TouchErgonomicsConfig
+        get() {
+            val default = TouchErgonomicsConfig()
+            fun name(key: String) = readOr(null) { prefs.getString(key, null) }
+            fun float(key: String, fallback: Float) = readOr(fallback) { prefs.getFloat(key, fallback) }
+            return TouchErgonomicsConfig(
+                preset = name(KEY_TOUCH_PRESET).let { n -> TouchLayoutPreset.entries.firstOrNull { it.name == n } }
+                    ?: default.preset,
+                dpadDeadzoneFraction = float(KEY_TOUCH_DEADZONE, default.dpadDeadzoneFraction),
+                diagonalBiasDegrees = float(KEY_TOUCH_DIAGONAL, default.diagonalBiasDegrees),
+                dpadOffsetXDp = float(KEY_TOUCH_DPAD_X, default.dpadOffsetXDp),
+                dpadOffsetYDp = float(KEY_TOUCH_DPAD_Y, default.dpadOffsetYDp),
+                faceOffsetXDp = float(KEY_TOUCH_FACE_X, default.faceOffsetXDp),
+                faceOffsetYDp = float(KEY_TOUCH_FACE_Y, default.faceOffsetYDp),
+                hapticStrength = name(KEY_TOUCH_HAPTIC)
+                    .let { n -> TouchHapticStrength.entries.firstOrNull { it.name == n } } ?: default.hapticStrength,
+                swapShouldersWithMirror = readOr(default.swapShouldersWithMirror) {
+                    prefs.getBoolean(KEY_TOUCH_SWAP_SHOULDERS, default.swapShouldersWithMirror)
+                }
+            ).sanitized()
+        }
+        set(value) = editIfWritable {
+            val clean = value.sanitized()
+            putString(KEY_TOUCH_PRESET, clean.preset.name)
+            putFloat(KEY_TOUCH_DEADZONE, clean.dpadDeadzoneFraction)
+            putFloat(KEY_TOUCH_DIAGONAL, clean.diagonalBiasDegrees)
+            putFloat(KEY_TOUCH_DPAD_X, clean.dpadOffsetXDp)
+            putFloat(KEY_TOUCH_DPAD_Y, clean.dpadOffsetYDp)
+            putFloat(KEY_TOUCH_FACE_X, clean.faceOffsetXDp)
+            putFloat(KEY_TOUCH_FACE_Y, clean.faceOffsetYDp)
+            putString(KEY_TOUCH_HAPTIC, clean.hapticStrength.name)
+            putBoolean(KEY_TOUCH_SWAP_SHOULDERS, clean.swapShouldersWithMirror)
+        }
+
+    private fun SharedPreferences.Editor.removeTouchLayout() {
+        TOUCH_ERGONOMICS_KEYS.forEach { remove(it) }
+        remove(KEY_TOUCH_SCALE)
+    }
+
+    /** Preset, calibration, offsets, haptics and size. Visibility mode and opacity are not layout. */
+    fun resetTouchLayoutToDefaults() = editIfWritable { removeTouchLayout() }
 
     fun resetAdaptiveDefaults() = editIfWritable {
+        removeTouchLayout()
         remove(KEY_LAYOUT_OVERRIDE)
         remove(KEY_MONITOR_ROLE)
         remove(KEY_TOUCH_OVERLAY)
-        remove(KEY_TOUCH_SCALE)
         remove(KEY_TOUCH_OPACITY)
         remove(KEY_COMPANION_SHORTCUT)
         remove(KEY_AUTO_PAUSE_MODAL)
     }
 
     var touchOverlayMode: TouchOverlayMode
-        get() = TouchOverlayMode.values().firstOrNull { it.name == prefs.getString(KEY_TOUCH_OVERLAY, null) }
-            ?: TouchOverlayMode.AUTO
+        get() = readOr(null) { prefs.getString(KEY_TOUCH_OVERLAY, null) }
+            .let { name -> TouchOverlayMode.values().firstOrNull { it.name == name } } ?: TouchOverlayMode.AUTO
         set(value) {
             editIfWritable { putString(KEY_TOUCH_OVERLAY, value.name) }
         }
@@ -466,6 +521,19 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         const val KEY_LAYOUT_OVERRIDE = "adaptive_layout_override"
         private const val KEY_TOUCH_SCALE = "touch_controls_scale"
         private const val KEY_TOUCH_OPACITY = "touch_controls_opacity"
+        private const val KEY_TOUCH_PRESET = "touch_layout_preset"
+        private const val KEY_TOUCH_DEADZONE = "touch_dpad_deadzone"
+        private const val KEY_TOUCH_DIAGONAL = "touch_dpad_diagonal_bias"
+        private const val KEY_TOUCH_DPAD_X = "touch_dpad_offset_x"
+        private const val KEY_TOUCH_DPAD_Y = "touch_dpad_offset_y"
+        private const val KEY_TOUCH_FACE_X = "touch_face_offset_x"
+        private const val KEY_TOUCH_FACE_Y = "touch_face_offset_y"
+        private const val KEY_TOUCH_HAPTIC = "touch_haptic_strength"
+        private const val KEY_TOUCH_SWAP_SHOULDERS = "touch_swap_shoulders_with_mirror"
+        private val TOUCH_ERGONOMICS_KEYS = listOf(
+            KEY_TOUCH_PRESET, KEY_TOUCH_DEADZONE, KEY_TOUCH_DIAGONAL, KEY_TOUCH_DPAD_X, KEY_TOUCH_DPAD_Y,
+            KEY_TOUCH_FACE_X, KEY_TOUCH_FACE_Y, KEY_TOUCH_HAPTIC, KEY_TOUCH_SWAP_SHOULDERS
+        )
         private const val KEY_TOUCH_OVERLAY = "key_touch_overlay_mode"
         private const val KEY_ROM_SPEED_PREFIX = "key_rom_speed_"
         private const val KEY_TRIGGER_MODE = "key_trigger_shortcut_mode"

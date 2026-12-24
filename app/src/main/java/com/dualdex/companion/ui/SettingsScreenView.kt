@@ -31,6 +31,9 @@ import com.dualdex.emulator.CoreLocator
 import com.dualdex.emulator.CoreProvenance
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.ShaderFilter
+import com.dualdex.emulator.TouchErgonomicsConfig
+import com.dualdex.emulator.TouchHapticStrength
+import com.dualdex.emulator.TouchLayoutPreset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -387,6 +390,62 @@ class SettingsScreenView(
         val opacity = segment("Touch Controls Opacity", model.opacitySteps.map(model::percentLabel)) {
             settingsManager.touchControlsOpacity = model.opacitySteps[it]
         }
+
+        fun updateErgonomics(change: TouchErgonomicsConfig.() -> TouchErgonomicsConfig) {
+            settingsManager.touchErgonomics = settingsManager.touchErgonomics.change()
+        }
+        val presetPicker = DualDexComponents.secondaryButton(context, "") {
+            if (writable) {
+                DualDexComponents.showChoicePicker(
+                    this, "Touch Layout Preset", TouchLayoutPreset.entries,
+                    settingsManager.touchErgonomics.preset, TouchLayoutPreset::label
+                ) { preset ->
+                    updateErgonomics { copy(preset = preset) }
+                    syncAdaptiveSettings()
+                }
+            }
+        }
+        presetPicker.isEnabled = writable
+        card.addView(presetPicker, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = pad
+        })
+        caption("One-Handed presets use Compact or Standard where the screen has no room for them.")
+        val shoulders = segment("L / R in Mirrored Presets", listOf("Swap With Layout", "Keep Sides")) {
+            updateErgonomics { copy(swapShouldersWithMirror = it == 0) }
+        }
+        val diagonal = segment("D-Pad Diagonals", model.diagonalLabels) {
+            updateErgonomics { copy(diagonalBiasDegrees = model.diagonalSteps[it]) }
+        }
+        caption("Cardinal narrows the diagonals, so menus and grid movement take fewer accidental ones.")
+        val deadzone = segment("D-Pad Dead Zone", model.deadzoneSteps.map(model::percentLabel)) {
+            updateErgonomics { copy(dpadDeadzoneFraction = model.deadzoneSteps[it]) }
+        }
+        fun offsetSegment(
+            title: String, negative: String, positive: String, shift: TouchErgonomicsConfig.(Float) -> TouchErgonomicsConfig
+        ) = segment(title, model.offsetSteps.map { model.offsetLabel(it, negative, positive) }) {
+            updateErgonomics { shift(model.offsetSteps[it]) }
+        }
+        val dpadX = offsetSegment("D-Pad Horizontal Offset (dp)", "Left", "Right") { copy(dpadOffsetXDp = it) }
+        val dpadY = offsetSegment("D-Pad Vertical Offset (dp)", "Up", "Down") { copy(dpadOffsetYDp = it) }
+        val faceX = offsetSegment("A/B Horizontal Offset (dp)", "Left", "Right") { copy(faceOffsetXDp = it) }
+        val faceY = offsetSegment("A/B Vertical Offset (dp)", "Up", "Down") { copy(faceOffsetYDp = it) }
+        caption("Offsets stop at the screen edge, the game picture and neighbouring buttons.")
+        val haptics = TouchHapticStrength.entries
+        val haptic = segment("Touch Haptics", haptics.map { it.label }) {
+            updateErgonomics { copy(hapticStrength = haptics[it]) }
+        }
+        val touchReset = DualDexComponents.secondaryButton(context, "Reset Touch Layout to Defaults") {
+            if (writable) {
+                settingsManager.resetTouchLayoutToDefaults()
+                syncAdaptiveSettings()
+                Toast.makeText(context, "Touch layout defaults restored", Toast.LENGTH_SHORT).show()
+            }
+        }
+        touchReset.isEnabled = writable
+        card.addView(touchReset, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = pad
+        })
+
         val shortcuts = CompanionToggleShortcut.entries
         val shortcut = segment("Companion Toggle Shortcut", shortcuts.map(model::shortcutLabel)) {
             settingsManager.companionToggleShortcut = shortcuts[it]
@@ -402,6 +461,16 @@ class SettingsScreenView(
             touch.setSelectedIndex(modes.indexOf(settingsManager.touchOverlayMode))
             scale.setSelectedIndex(model.scaleIndex(settingsManager.touchControlsScale))
             opacity.setSelectedIndex(model.opacityIndex(settingsManager.touchControlsOpacity))
+            val ergonomics = settingsManager.touchErgonomics
+            presetPicker.text = "Touch Layout Preset: ${ergonomics.preset.label} ▾"
+            shoulders.setSelectedIndex(if (ergonomics.swapShouldersWithMirror) 0 else 1)
+            diagonal.setSelectedIndex(model.diagonalIndex(ergonomics.diagonalBiasDegrees))
+            deadzone.setSelectedIndex(model.deadzoneIndex(ergonomics.dpadDeadzoneFraction))
+            dpadX.setSelectedIndex(model.offsetIndex(ergonomics.dpadOffsetXDp))
+            dpadY.setSelectedIndex(model.offsetIndex(ergonomics.dpadOffsetYDp))
+            faceX.setSelectedIndex(model.offsetIndex(ergonomics.faceOffsetXDp))
+            faceY.setSelectedIndex(model.offsetIndex(ergonomics.faceOffsetYDp))
+            haptic.setSelectedIndex(haptics.indexOf(ergonomics.hapticStrength))
             shortcut.setSelectedIndex(shortcuts.indexOf(settingsManager.companionToggleShortcut))
             pause.setSelectedIndex(if (settingsManager.isAutoPauseOnModalOverlayEnabled) 0 else 1)
         }

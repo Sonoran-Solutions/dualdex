@@ -3,6 +3,7 @@ package com.dualdex.companion.ui
 import com.dualdex.adaptive.AdaptivePresetPolicy
 import com.dualdex.adaptive.ExternalMonitorRole
 import com.dualdex.adaptive.UserLayoutOverride
+import com.dualdex.emulator.TouchErgonomicsConfig
 import com.dualdex.settings.CompanionToggleShortcut
 import kotlin.math.roundToInt
 
@@ -36,6 +37,24 @@ object AdaptiveSettingsDisplayModel {
     fun percentLabel(value: Float) = "${(value * 100).roundToInt()}%"
     fun scaleIndex(value: Float) = nearestIndex(scaleSteps, if (value.isNaN()) 1f else value)
     fun opacityIndex(value: Float) = nearestIndex(opacitySteps, if (value.isNaN()) 0.55f else value)
+
+    val deadzoneSteps = listOf(0.10f, 0.15f, 0.20f, 0.28f, 0.38f)
+    fun deadzoneIndex(value: Float) = nearestIndex(deadzoneSteps, TouchErgonomicsConfig.clampDeadzone(value))
+
+    /** Diagonal sector widths in degrees; [diagonalLabels] has the matching names. */
+    val diagonalSteps = listOf(22.5f, 45f, 60f)
+    val diagonalLabels = listOf("Cardinal", "Balanced", "Wide")
+    fun diagonalIndex(value: Float) = nearestIndex(diagonalSteps, TouchErgonomicsConfig.clampDiagonalBias(value))
+
+    val offsetSteps = listOf(-24f, -12f, 0f, 12f, 24f)
+    fun offsetIndex(value: Float) = nearestIndex(offsetSteps, TouchErgonomicsConfig.clampOffset(value))
+
+    /** Spells the direction out, since a bare sign says nothing about which way a control moves. */
+    fun offsetLabel(value: Float, negative: String, positive: String) = when {
+        value < 0f -> "$negative ${(-value).roundToInt()}"
+        value > 0f -> "$positive ${value.roundToInt()}"
+        else -> "0"
+    }
 
     // Compute midpoints from whole percentages so float addition cannot shift a tie.
     private fun nearestIndex(steps: List<Float>, value: Float): Int {

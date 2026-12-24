@@ -95,6 +95,7 @@ internal object CommunityTextPolicy {
         occidentale, afrique orientale, afrique septentrionale, afrique subsaharienne, agypten, al iraq, al
         jazair, al maghrib, aland, aland islands, alandinseln, albania, albanie, albanien, alemanha,
         alemania, algeria, algerie, algerien, algerije, allemagne, altre isole americane del pacifico,
+        america,
         america centrale, america del nord, america del norte, america del sud, america do norte, america do
         sul, america latina, america setentrional, american samoa, americas, americhe, amerika, amerikaans
         samoa, amerikaanse maagdeneilanden, amerikanisch samoa, amerikanische jungferninseln, amerikanische
@@ -118,7 +119,9 @@ internal object CommunityTextPolicy {
         bosna i hercegovina, bosnia, bosnia and herzegovina, bosnia e herzegovina, bosnia ed erzegovina,
         bosnia y herzegovina, bosnie en herzegovina, bosnie herzegovine, bosnien und herzegowina, botsuana,
         botswana, bouvet island, bouveteiland, bouvetinsel, brasil, brasile, brasilien, brazil, brazilie,
-        bresil, britische jungferninseln, british indian ocean territory, british isles, british virgin
+        bresil,
+        britain,
+        britische jungferninseln, british indian ocean territory, british isles, british virgin
         islands, brits indische oceaanterritorium, britse maagdeneilanden, brunei, brunei darussalam,
         bulgaria, bulgarie, bulgarien, bulgarije, bulgariya, bundesrepublik, bundesrepublik deutschland,
         burkina faso, burma, burquina faso, burundi, butan, butao, cabo verde, caicos islands, camaroes,
@@ -137,6 +140,7 @@ internal object CommunityTextPolicy {
         costa de marfil, costa do marfim, costa rica, cote d ivoire, crna gora, croacia, croatia, croatie,
         croazia, cuba, curacao, curazao, cymru, cyprus, czech republic, czechia, czechoslovakia, dach,
         daehan, daehan minguk, daenemark, dahomey, danemark, danimarca, danmark, denemarken, denmark,
+        deutschland,
         dinamarca, djibouti, djibuti, dominica, dominicaanse republiek, dominican republic, dominikanische
         republik, dominique, dprk, dr congo, dschibuti, duitsland, east africa, east asia, east germany,
         east timor, eastern africa, eastern asia, eastern europe, eastern republic of uruguay, ecosse,
@@ -144,7 +148,9 @@ internal object CommunityTextPolicy {
         elfenbeinkuste, ellada, emea, emirados arabes unidos, emirate, emirates, emirati arabi uniti,
         emiratos arabes, emiratos arabes unidos, emirats arabes unis, engeland, england, equador, equateur,
         equatoriaal guinea, equatorial guinea, eritrea, eritreia, erythree, escandinavia, escocia,
-        eslovaquia, eslovenia, espagne, espanha, espanya, essuatini, estados, estados unidos, estados unidos
+        eslovaquia, eslovenia, espagne,
+        espana,
+        espanha, espanya, essuatini, estados, estados unidos, estados unidos
         da america, estados unidos de america, estland, estonia, estonie, estremo oriente, esuatini,
         eswatini, etat de la cite du vatican, etats unis, etats unis d amerique, ethiopia, ethiopie,
         etiopia, eu, eua, eurasia, europa, europa meridional, europa meridionale, europa occidental, europa
@@ -259,7 +265,9 @@ internal object CommunityTextPolicy {
         santa lucia, santo tome y principe, sao bartolomeu, sao cristovao e nevis, sao martinho, sao pedro e
         miquelao, sao tome, sao tome and principe, sao tome e principe, sao tome et principe, sao tome und
         principe, sao vicente e granadinas, saoedi arabie, saudi, saudi arabia, saudiarabien, scandinavia,
-        scandinavie, schotland, schottland, schweden, schweiz, schwiiz, scozia, secam, seicheles, senegal,
+        scandinavie, schotland, schottland, schweden, schweiz, schwiiz,
+        scotland,
+        scozia, secam, seicheles, senegal,
         serbia, serbia and montenegro, serbie, serbien, serra leoa, servia, servie, severna makedonija,
         seychellen, seychelles, shqiperi, shqiperia, siam, sierra leona, sierra leone, simbabwe, singapore,
         singapour, singapur, singapura, sint eustatius, sint helena, sint maarten, sint maarten dutch part,
@@ -300,7 +308,9 @@ internal object CommunityTextPolicy {
         bolivarian republic of, vereinigte arabische emirate, vereinigte staaten, vereinigte staaten von
         amerika, vereinigtes koenigreich, vereinigtes konigreich, verenigd koninkrijk, verenigde arabische
         emiraten, verenigde staten, verenigde staten van amerika, verre oosten, vicino oriente, viet nam,
-        vietna, vietname, virgin islands, virgin islands british, virgin islands u s, wallis, wallis and
+        vietna, vietname, virgin islands, virgin islands british, virgin islands u s,
+        wales,
+        wallis, wallis and
         futuna, wallis e futuna, wallis et futuna, wallis und futuna, wallis y futuna, weihnachtsinsel,
         weissrussland, welt, wereld, west africa, west asia, west germany, west indies, westelijke sahara,
         western africa, western asia, western europe, western sahara, westsahara, wit rusland, world,
@@ -310,18 +320,22 @@ internal object CommunityTextPolicy {
         zuidoost azie, zweden, zwitserland, zypern
     """
 
-    /** Words that join geographic names. They count only as separate words. */
+    /** Words that join geographic names. Inside a longer word they count only next to a place or between full words. */
     internal const val GEOGRAPHIC_CONNECTORS = "and d da de del der des di die do dos du e ed el en et l la las le les los of the und van y"
 
     /** The shortest cut-off word recognized next to a geographic name. */
     private const val MIN_CUT_WORD = 4
+
+    /** The shortest place or word recognized as run together with a connector. */
+    private const val MIN_JOINED_WORD = 4
 
     private val allowed = ranges(ALLOWED_TEXT)
     private val marks = ranges(COMBINING_MARKS)
     private val decorativeMarks = characters(DECORATIVE_MARKS)
     private val circledMarks = characters(CIRCLED_MARKS)
     private val genericWords = tokens(GENERIC_WORDS)
-    private val wholeWords = genericWords + GEOGRAPHIC_NAMES.split(',').map { tokens(it).joinToString("") }
+    private val places = GEOGRAPHIC_NAMES.split(',').map { tokens(it).joinToString("") }.toSet()
+    private val wholeWords = (genericWords + places).toSet()
     private val geographicConnectors = tokens(GEOGRAPHIC_CONNECTORS).toSet()
     private val confusables: Map<Char, Char> = tokens(CONFUSABLES).flatMap { group ->
         group.substring(2).split(',').map { it.toInt(16).toChar() to group[0] }
@@ -410,29 +424,66 @@ internal object CommunityTextPolicy {
      * True when a keyword is only geographic names, generic words and connectors, such as "Pokemon Emerald
      * Romania". Names count only whole, spaced or run together, so "Malice" is not taken for "Mali". Only a
      * generic word of [MIN_CUT_WORD] letters or more may be cut off at either end, as in "eraldRomania".
+     *
+     * Detection ignores separators, so "EspanaYPortugal" is as geographic as "Espana y Portugal". Connectors
+     * inside a longer word must be attached to a place, or have full words attached on both sides. The latter
+     * excludes "ed", which is also an English ending: "Polished Crystal" is a real title.
      */
     fun isGeographicKeyword(text: String): Boolean {
         val words = fold(text).lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotEmpty() }
         val plain = words.joinToString("")
         val partial = plain.length >= RomHackDetector.MIN_SUBSTRING_KEYWORD
-        val connectors = HashMap<Int, Int>()
+        val separateWords = HashMap<Int, String>()
         var start = 0
         for (word in words) {
-            if (word in geographicConnectors) connectors[start] = word.length
+            separateWords[start] = word
             start += word.length
         }
         val reachable = BooleanArray(plain.length + 1)
+        val afterWord = BooleanArray(plain.length + 1) // A word of MIN_JOINED_WORD letters or more ends here.
+        val afterPlace = BooleanArray(plain.length + 1) // So does a place of that length.
+        fun reach(end: Int, word: String) {
+            reachable[end] = true
+            if (word.length < MIN_JOINED_WORD) return
+            afterWord[end] = true
+            if (word in places) afterPlace[end] = true
+        }
         reachable[0] = true
         for (i in plain.indices) {
             if (partial && i >= MIN_CUT_WORD && genericWords.any { it.endsWith(plain.substring(0, i)) }) reachable[i] = true
             if (!reachable[i]) continue
             val rest = plain.substring(i)
             if (partial && rest.length >= MIN_CUT_WORD && genericWords.any { it.startsWith(rest) }) return true
-            connectors[i]?.let { reachable[i + it] = true }
+            separateWords[i]?.let { if (it in geographicConnectors) reachable[i + it.length] = true }
             for (word in wholeWords) {
-                if (rest.startsWith(word)) reachable[i + word.length] = true
+                if (rest.startsWith(word)) reach(i + word.length, word)
+            }
+            val attachedBefore = i !in separateWords
+            for (end in connectorEnds(plain, i)) {
+                val attachedAfter = end !in separateWords
+                val betweenWords = attachedBefore && attachedAfter && afterWord[i] && plain.substring(i, end) != "ed"
+                for (word in wholeWords) {
+                    if (!plain.startsWith(word, end)) continue
+                    val long = word.length >= MIN_JOINED_WORD
+                    if (attachedBefore && afterPlace[i] || attachedAfter && long && word in places ||
+                        betweenWords && long) reach(end + word.length, word)
+                }
             }
         }
         return reachable[plain.length]
+    }
+
+    /** Where one or more connectors in a row, starting at [start], can end: "delas" ends after "de" or "las". */
+    private fun connectorEnds(plain: String, start: Int): Set<Int> {
+        val ends = LinkedHashSet<Int>()
+        val pending = ArrayDeque(listOf(start))
+        while (pending.isNotEmpty()) {
+            val from = pending.removeFirst()
+            for (connector in geographicConnectors) {
+                val end = from + connector.length
+                if (plain.startsWith(connector, from) && ends.add(end)) pending.add(end)
+            }
+        }
+        return ends
     }
 }

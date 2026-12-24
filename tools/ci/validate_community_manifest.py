@@ -66,6 +66,8 @@ ROM_NAME_EXTENSIONS = {"gba", "agb", "bin", "gb", "sgb", "gbc", "nds", "zip", "7
 MIN_SUBSTRING_KEYWORD = 6
 # The shortest cut-off word recognized next to a geographic name.
 MIN_CUT_WORD = 4
+# The shortest place or word recognized as run together with a connector.
+MIN_JOINED_WORD = 4
 
 DEFAULT_PROFILES_DIR = Path(__file__).resolve().parents[2] / "app/src/main/assets/profiles"
 
@@ -169,6 +171,7 @@ GEOGRAPHIC_NAMES = """
     occidentale, afrique orientale, afrique septentrionale, afrique subsaharienne, agypten, al iraq, al
     jazair, al maghrib, aland, aland islands, alandinseln, albania, albanie, albanien, alemanha,
     alemania, algeria, algerie, algerien, algerije, allemagne, altre isole americane del pacifico,
+    america,
     america centrale, america del nord, america del norte, america del sud, america do norte, america do
     sul, america latina, america setentrional, american samoa, americas, americhe, amerika, amerikaans
     samoa, amerikaanse maagdeneilanden, amerikanisch samoa, amerikanische jungferninseln, amerikanische
@@ -192,7 +195,9 @@ GEOGRAPHIC_NAMES = """
     bosna i hercegovina, bosnia, bosnia and herzegovina, bosnia e herzegovina, bosnia ed erzegovina,
     bosnia y herzegovina, bosnie en herzegovina, bosnie herzegovine, bosnien und herzegowina, botsuana,
     botswana, bouvet island, bouveteiland, bouvetinsel, brasil, brasile, brasilien, brazil, brazilie,
-    bresil, britische jungferninseln, british indian ocean territory, british isles, british virgin
+    bresil,
+    britain,
+    britische jungferninseln, british indian ocean territory, british isles, british virgin
     islands, brits indische oceaanterritorium, britse maagdeneilanden, brunei, brunei darussalam,
     bulgaria, bulgarie, bulgarien, bulgarije, bulgariya, bundesrepublik, bundesrepublik deutschland,
     burkina faso, burma, burquina faso, burundi, butan, butao, cabo verde, caicos islands, camaroes,
@@ -211,6 +216,7 @@ GEOGRAPHIC_NAMES = """
     costa de marfil, costa do marfim, costa rica, cote d ivoire, crna gora, croacia, croatia, croatie,
     croazia, cuba, curacao, curazao, cymru, cyprus, czech republic, czechia, czechoslovakia, dach,
     daehan, daehan minguk, daenemark, dahomey, danemark, danimarca, danmark, denemarken, denmark,
+    deutschland,
     dinamarca, djibouti, djibuti, dominica, dominicaanse republiek, dominican republic, dominikanische
     republik, dominique, dprk, dr congo, dschibuti, duitsland, east africa, east asia, east germany,
     east timor, eastern africa, eastern asia, eastern europe, eastern republic of uruguay, ecosse,
@@ -218,7 +224,9 @@ GEOGRAPHIC_NAMES = """
     elfenbeinkuste, ellada, emea, emirados arabes unidos, emirate, emirates, emirati arabi uniti,
     emiratos arabes, emiratos arabes unidos, emirats arabes unis, engeland, england, equador, equateur,
     equatoriaal guinea, equatorial guinea, eritrea, eritreia, erythree, escandinavia, escocia,
-    eslovaquia, eslovenia, espagne, espanha, espanya, essuatini, estados, estados unidos, estados unidos
+    eslovaquia, eslovenia, espagne,
+    espana,
+    espanha, espanya, essuatini, estados, estados unidos, estados unidos
     da america, estados unidos de america, estland, estonia, estonie, estremo oriente, esuatini,
     eswatini, etat de la cite du vatican, etats unis, etats unis d amerique, ethiopia, ethiopie,
     etiopia, eu, eua, eurasia, europa, europa meridional, europa meridionale, europa occidental, europa
@@ -333,7 +341,9 @@ GEOGRAPHIC_NAMES = """
     santa lucia, santo tome y principe, sao bartolomeu, sao cristovao e nevis, sao martinho, sao pedro e
     miquelao, sao tome, sao tome and principe, sao tome e principe, sao tome et principe, sao tome und
     principe, sao vicente e granadinas, saoedi arabie, saudi, saudi arabia, saudiarabien, scandinavia,
-    scandinavie, schotland, schottland, schweden, schweiz, schwiiz, scozia, secam, seicheles, senegal,
+    scandinavie, schotland, schottland, schweden, schweiz, schwiiz,
+    scotland,
+    scozia, secam, seicheles, senegal,
     serbia, serbia and montenegro, serbie, serbien, serra leoa, servia, servie, severna makedonija,
     seychellen, seychelles, shqiperi, shqiperia, siam, sierra leona, sierra leone, simbabwe, singapore,
     singapour, singapur, singapura, sint eustatius, sint helena, sint maarten, sint maarten dutch part,
@@ -374,7 +384,9 @@ GEOGRAPHIC_NAMES = """
     bolivarian republic of, vereinigte arabische emirate, vereinigte staaten, vereinigte staaten von
     amerika, vereinigtes koenigreich, vereinigtes konigreich, verenigd koninkrijk, verenigde arabische
     emiraten, verenigde staten, verenigde staten van amerika, verre oosten, vicino oriente, viet nam,
-    vietna, vietname, virgin islands, virgin islands british, virgin islands u s, wallis, wallis and
+    vietna, vietname, virgin islands, virgin islands british, virgin islands u s,
+    wales,
+    wallis, wallis and
     futuna, wallis e futuna, wallis et futuna, wallis und futuna, wallis y futuna, weihnachtsinsel,
     weissrussland, welt, wereld, west africa, west asia, west germany, west indies, westelijke sahara,
     western africa, western asia, western europe, western sahara, westsahara, wit rusland, world,
@@ -384,7 +396,7 @@ GEOGRAPHIC_NAMES = """
     zuidoost azie, zweden, zwitserland, zypern
 """
 
-# Words that join geographic names. They count only as separate words.
+# Words that join geographic names. Inside a longer word they count only next to a place or between full words.
 GEOGRAPHIC_CONNECTORS = "and d da de del der des di die do dos du e ed el en et l la las le les los of the und van y"
 
 
@@ -398,7 +410,8 @@ _MARKS = _ranges(COMBINING_MARKS)
 _DECORATIVE_MARKS = {int(cp, 16): None for cp in DECORATIVE_MARKS.split()}
 _CIRCLED_MARKS = {chr(int(cp, 16)) for cp in CIRCLED_MARKS.split()}
 _GENERIC_WORDS = tuple(GENERIC_WORDS.split())
-_WHOLE_WORDS = _GENERIC_WORDS + tuple("".join(name.split()) for name in GEOGRAPHIC_NAMES.split(","))
+_PLACES = frozenset("".join(name.split()) for name in GEOGRAPHIC_NAMES.split(","))
+_WHOLE_WORDS = _PLACES.union(_GENERIC_WORDS)
 _GEOGRAPHIC_CONNECTORS = frozenset(GEOGRAPHIC_CONNECTORS.split())
 _CONFUSABLES = {int(cp, 16): group[0] for group in CONFUSABLES.split() for cp in group[2:].split(",")}
 
@@ -491,17 +504,29 @@ def is_geographic_keyword(text: str) -> bool:
 
     Names count only whole, spaced or run together, so "Malice" is not taken for "Mali". Only a generic word of
     MIN_CUT_WORD letters or more may be cut off at either end, as in "eraldRomania".
+
+    Detection ignores separators, so "EspanaYPortugal" is as geographic as "Espana y Portugal". Connectors inside
+    a longer word must be attached to a place, or have full words attached on both sides. The latter excludes
+    "ed", which is also an English ending: "Polished Crystal" is a real title.
     """
     words = re.findall("[a-z0-9]+", _fold(text).lower())
     plain = "".join(words)
     partial = len(plain) >= MIN_SUBSTRING_KEYWORD
-    connectors = {}
+    separate_words = {}
     start = 0
     for word in words:
-        if word in _GEOGRAPHIC_CONNECTORS:
-            connectors[start] = len(word)
+        separate_words[start] = word
         start += len(word)
     reachable = [True] + [False] * len(plain)
+    after_word = [False] * len(reachable)  # A word of MIN_JOINED_WORD letters or more ends here.
+    after_place = [False] * len(reachable)  # So does a place of that length.
+
+    def reach(end: int, word: str) -> None:
+        reachable[end] = True
+        if len(word) >= MIN_JOINED_WORD:
+            after_word[end] = True
+            after_place[end] |= word in _PLACES
+
     for i in range(len(plain)):
         if partial and i >= MIN_CUT_WORD and any(word.endswith(plain[:i]) for word in _GENERIC_WORDS):
             reachable[i] = True
@@ -510,12 +535,37 @@ def is_geographic_keyword(text: str) -> bool:
         rest = plain[i:]
         if partial and len(rest) >= MIN_CUT_WORD and any(word.startswith(rest) for word in _GENERIC_WORDS):
             return True
-        if i in connectors:
-            reachable[i + connectors[i]] = True
+        if separate_words.get(i) in _GEOGRAPHIC_CONNECTORS:
+            reachable[i + len(separate_words[i])] = True
         for word in _WHOLE_WORDS:
             if rest.startswith(word):
-                reachable[i + len(word)] = True
+                reach(i + len(word), word)
+        attached_before = i not in separate_words
+        for end in _connector_ends(plain, i):
+            attached_after = end not in separate_words
+            between_words = attached_before and attached_after and after_word[i] and plain[i:end] != "ed"
+            for word in _WHOLE_WORDS:
+                if not plain.startswith(word, end):
+                    continue
+                long = len(word) >= MIN_JOINED_WORD
+                if (attached_before and after_place[i] or attached_after and long and word in _PLACES
+                        or between_words and long):
+                    reach(end + len(word), word)
     return reachable[-1]
+
+
+def _connector_ends(plain: str, start: int) -> set[int]:
+    """Where one or more connectors in a row, starting at start, can end: "delas" ends after "de" or "las"."""
+    ends = set()
+    pending = [start]
+    while pending:
+        begin = pending.pop()
+        for connector in _GEOGRAPHIC_CONNECTORS:
+            end = begin + len(connector)
+            if plain.startswith(connector, begin) and end not in ends:
+                ends.add(end)
+                pending.append(end)
+    return ends
 
 
 def load_builtins(profiles_dir: Path) -> list[BuiltIn]:

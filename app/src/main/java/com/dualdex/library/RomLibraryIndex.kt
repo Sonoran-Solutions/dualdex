@@ -147,6 +147,7 @@ object RomLibraryIndex {
     fun compatibilityBadge(status: RomCompatibilityStatus?): String = when (status) {
         RomCompatibilityStatus.VERIFIED -> "Verified"
         RomCompatibilityStatus.RECOGNIZED_UNVERIFIED -> "Unverified"
+        RomCompatibilityStatus.COMMUNITY_UNVERIFIED -> "Community"
         RomCompatibilityStatus.UNSUPPORTED -> "Unsupported"
         null -> "Not inspected"
     }

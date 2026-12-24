@@ -1,5 +1,6 @@
 package com.dualdex.library
 
+import com.dualdex.community.CommunityManifestFixtures
 import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.system.SystemId
@@ -16,15 +17,15 @@ class LibraryLogicTest {
 
     @Test fun scanCacheRejectsLegacyAndOldVersionEntries() {
         val file = File(tmp.root, "old-cache.json")
-        val entry = """{"p1":{"size":10,"mtime":100,"sha256":"aa","status":"VERIFIED","profile":"FireRed"}}"""
+        val entry = """{"p1":{"name":"p1.gba","size":10,"mtime":100,"sha256":"aa","status":"VERIFIED","profile":"FireRed"}}"""
         file.writeText(entry)
-        assertNull(RomScanCache(file, emptyList()).lookup("p1", 10, 100))
+        assertNull(RomScanCache(file, emptyList()).lookup("p1", "p1.gba", 10, 100))
         file.writeText("""{"version":${RomScanCache.FORMAT_VERSION - 1},"entries":$entry}""")
-        assertNull(RomScanCache(file, emptyList()).lookup("p1", 10, 100))
+        assertNull(RomScanCache(file, emptyList()).lookup("p1", "p1.gba", 10, 100))
         file.writeText("""{"version":${RomScanCache.FORMAT_VERSION},"entries":$entry}""")
-        assertNull(RomScanCache(file, emptyList()).lookup("p1", 10, 100))
+        assertNull(RomScanCache(file, emptyList()).lookup("p1", "p1.gba", 10, 100))
         file.writeText("""{"version":${RomScanCache.FORMAT_VERSION},"profileFingerprint":"${RomScanCache.fingerprint(emptyList())}","entries":$entry}""")
-        assertEquals("FireRed", RomScanCache(file, emptyList()).lookup("p1", 10, 100)?.profileName)
+        assertEquals("FireRed", RomScanCache(file, emptyList()).lookup("p1", "p1.gba", 10, 100)?.profileName)
     }
     @get:Rule val tmp = TemporaryFolder()
 
@@ -132,16 +133,51 @@ class LibraryLogicTest {
     @Test fun scanCacheInvalidatesOnSizeOrMtimeAndPrunes() {
         val file = File(tmp.root, "cache.json")
         RomScanCache(file, emptyList()).apply {
-            put(ScanVerdict("p1", 10, 100, "aa", RomCompatibilityStatus.VERIFIED, "Emerald"))
-            put(ScanVerdict("p2", 10, 100, "bb", RomCompatibilityStatus.UNSUPPORTED, ""))
+            put(ScanVerdict("p1", "p1.gba", 10, 100, "aa", RomCompatibilityStatus.VERIFIED, "Emerald"))
+            put(ScanVerdict("p2", "p2.gba", 10, 100, "bb", RomCompatibilityStatus.UNSUPPORTED, ""))
             retainAndSave(setOf("p1"))
         }
         val reloaded = RomScanCache(file, emptyList())
-        assertEquals("Emerald", reloaded.lookup("p1", 10, 100)?.profileName)
-        assertNull(reloaded.lookup("p1", 11, 100))
-        assertNull(reloaded.lookup("p1", 10, 101))
-        assertNull(reloaded.lookup("p2", 10, 100))
+        assertEquals("Emerald", reloaded.lookup("p1", "p1.gba", 10, 100)?.profileName)
+        assertNull(reloaded.lookup("p1", "p1.gba", 11, 100))
+        assertNull(reloaded.lookup("p1", "p1.gba", 10, 101))
+        assertNull(reloaded.lookup("p1", "renamed.gba", 10, 100))
+        assertNull(reloaded.lookup("p2", "p2.gba", 10, 100))
         assertTrue(RomScanCache.isRomName("x.GBA") && !RomScanCache.isRomName("x.sav"))
+    }
+
+    /** A provider may keep the URI, size and mtime of a renamed document, yet its name is detection evidence. */
+    @Test fun renamingADocumentBehindAStableUriRunsDetectionAgain() {
+        val community = CommunityManifestFixtures.manifest(
+            listOf("detection", mapOf("headerKeywords" to listOf("Starlight Saga")))
+        ).toProfile()
+        val profiles = CommunityManifestFixtures.builtIns + community
+        val uri = "content://prov/document/42"
+        for ((index, names) in listOf(
+            listOf("Starlight Saga.gba", "Other.gba"), listOf("Other.gba", "Starlight Saga.gba")
+        ).withIndex()) {
+            val file = File(tmp.root, "rename-$index.json")
+            var reads = 0
+            // Every scan starts from the cache file, as the app does.
+            fun scan(name: String): ScanVerdict {
+                val cache = RomScanCache(file, profiles)
+                val verdict = LibraryScanner.verdictFor(cache, profiles, uri, name, 4096, 100) {
+                    reads++
+                    ByteArray(4096).inputStream()
+                }
+                cache.retainAndSave(setOf(uri))
+                return requireNotNull(verdict)
+            }
+            for ((renames, name) in names.withIndex()) {
+                repeat(2) {
+                    val verdict = scan(name)
+                    val matches = name == "Starlight Saga.gba"
+                    assertEquals(name, if (matches) community.name else "", verdict.profileName)
+                    assertEquals(name, matches, verdict.status == RomCompatibilityStatus.COMMUNITY_UNVERIFIED)
+                }
+                assertEquals("only a rename reads the ROM again", renames + 1, reads)
+            }
+        }
     }
 
     @Test fun romNamesCoverEverySystemAndStillRejectNonRoms() {
@@ -164,10 +200,10 @@ class LibraryLogicTest {
         val profile = RomHackProfile.DEFAULT_FIRERED.copy(id = "unbound", gameDataPackId = "unbound_exact")
         val profiles = listOf(profile)
         RomScanCache(file, profiles).apply {
-            put(ScanVerdict("p1", 10, 100, "aa", RomCompatibilityStatus.RECOGNIZED_UNVERIFIED, "Unbound"))
+            put(ScanVerdict("p1", "p1.gba", 10, 100, "aa", RomCompatibilityStatus.RECOGNIZED_UNVERIFIED, "Unbound"))
             retainAndSave(setOf("p1"))
         }
-        assertEquals("Unbound", RomScanCache(file, profiles.map { it.copy() }).lookup("p1", 10, 100)?.profileName)
+        assertEquals("Unbound", RomScanCache(file, profiles.map { it.copy() }).lookup("p1", "p1.gba", 10, 100)?.profileName)
         val changed = listOf(
             profile.copy(id = "other"),
             profile.copy(sha256Hashes = listOf("aa")),
@@ -180,11 +216,11 @@ class LibraryLogicTest {
             profile.copy(headerTitles = listOf("NEW TITLE"))
         )
         for (revision in changed) {
-            assertNull("changed profile $revision", RomScanCache(file, listOf(revision)).lookup("p1", 10, 100))
+            assertNull("changed profile $revision", RomScanCache(file, listOf(revision)).lookup("p1", "p1.gba", 10, 100))
         }
-        assertNull(RomScanCache(file, emptyList()).lookup("p1", 10, 100))
-        assertNull(RomScanCache(file, profiles + profile.copy(id = "new")).lookup("p1", 10, 100))
-        assertEquals("Unbound", RomScanCache(file, profiles).lookup("p1", 10, 100)?.profileName)
+        assertNull(RomScanCache(file, emptyList()).lookup("p1", "p1.gba", 10, 100))
+        assertNull(RomScanCache(file, profiles + profile.copy(id = "new")).lookup("p1", "p1.gba", 10, 100))
+        assertEquals("Unbound", RomScanCache(file, profiles).lookup("p1", "p1.gba", 10, 100)?.profileName)
     }
 
     @Test fun scanCacheFingerprintNormalizesHashCaseAndOrderButKeepsProfilePriority() {

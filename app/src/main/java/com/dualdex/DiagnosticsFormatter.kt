@@ -1,5 +1,6 @@
 package com.dualdex
 
+import com.dualdex.community.CommunityManifestV1
 import com.dualdex.emulator.CoreProvenance
 import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackProfile
@@ -80,6 +81,10 @@ object DiagnosticsFormatter {
         val shaLine = normalizedSha ?: "none"
         val profileLine = if (!hasRom) {
             "none"
+        } else if (isCommunityProfile(snapshot.activeProfileId)) {
+            // Only the validated id: every other manifest string is free text from its author.
+            "community manifest " +
+                (CommunityManifestV1.manifestIdOf(snapshot.activeProfileId)?.let { "`$it`" } ?: "[redacted]")
         } else {
             val id = sanitizeField(snapshot.activeProfileId, "")
             val name = sanitizeField(snapshot.activeProfileName, "")
@@ -134,6 +139,9 @@ object DiagnosticsFormatter {
             append("  - Disabled: ${disabledCaps.ifEmpty { listOf("none") }.joinToString(", ")}")
         }
     }
+
+    private fun isCommunityProfile(profileId: String?): Boolean =
+        profileId?.startsWith(CommunityManifestV1.RUNTIME_ID_PREFIX) == true
 
     private fun formatDisplays(displays: List<DisplayDescriptor>): String {
         if (displays.isEmpty()) return "0 (none)"
@@ -193,7 +201,8 @@ object DiagnosticsFormatter {
 
     /**
      * Selects a privacy-safe ROM title strictly from the internal 12-byte GBA ROM header title
-     * or a known bundled [RomHackProfile] name. Never accepts raw user/library filenames.
+     * or a known bundled [RomHackProfile] name. Never accepts raw user/library filenames or a
+     * community manifest's display name.
      */
     fun selectSafeRomTitle(
         headerTitle: String?,
@@ -206,6 +215,7 @@ object DiagnosticsFormatter {
             return sanitizeRomTitle(cleanHeader, "").takeIf { it.isNotEmpty() }
         }
         val knownProfile = !profileId.isNullOrBlank() &&
+            !isCommunityProfile(profileId) &&
             profileId != RomHackProfile.UNSUPPORTED.id &&
             compatibilityStatus != null &&
             compatibilityStatus != RomCompatibilityStatus.UNSUPPORTED

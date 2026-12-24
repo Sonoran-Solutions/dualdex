@@ -2,6 +2,7 @@ package com.dualdex.emulator
 
 import android.net.FakeUri
 import android.net.Uri
+import com.dualdex.community.CommunityManifestFixtures
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackProfile
@@ -65,6 +66,56 @@ class RomSessionSystemRoutingTest {
 
     private fun resolvingManager(displayName: String?, opener: (Uri) -> InputStream?): RomSessionManager =
         ResolvingSessionManager(displayName, saveStateManager, settingsManager, cacheDir, bridge, opener)
+
+    /** Document ids are the provider's own, so one ending in a ROM extension is still not the file name. */
+    @Test
+    fun contentUrisUseTheProvidersNameBeforeTheirOwnPath() = runBlocking {
+        val community = CommunityManifestFixtures.manifest(
+            listOf("detection", mapOf("headerKeywords" to listOf("Starlight Saga")))
+        ).toProfile()
+        val queried = mutableListOf<String>()
+        var provider: () -> String? = { null }
+        val manager = object : RomSessionManager(
+            saveStateManager = saveStateManager, settingsManager = settingsManager, customRomCacheDir = cacheDir,
+            coreBridge = bridge, customStreamOpener = { ByteArrayInputStream(ByteArray(2048) { 0x33 }) }
+        ) {
+            override fun queryDisplayName(uri: Uri): String? { queried += uri.toString(); return provider() }
+        }
+        val profiles = profilesFromAssets() + community
+        suspend fun open(uri: String, loaded: List<RomHackProfile> = profiles, displayName: () -> String?): RomHackProfile {
+            provider = displayName
+            saveStateManager.activeIdentity = null // The fake core has no save to flush before the next switch.
+            return when (val result = manager.switchRom(FakeUri(uri), loaded, preferredTitle = "Any title")) {
+                is SwitchResult.Success -> result.profile
+                is SwitchResult.Failure -> throw AssertionError("$uri: ${result.reason}")
+            }
+        }
+        val opaque = "content://prov/document/a1b2.gba"
+        val named = "content://prov/document/primary%3AStarlight%20Saga.gba"
+        assertTrue(open(opaque) { "Starlight Saga.gba" }.isCommunityManifest)
+        assertFalse(open(named) { "Other.gba" }.isCommunityManifest)
+        assertEquals(listOf(opaque, named), queried)
+        // Without a reported name the path still chooses the console, but it is no file name evidence.
+        val gbcCommunity = CommunityManifestFixtures.manifest(
+            listOf("console", "gbc"), listOf("detection", mapOf("headerKeywords" to listOf("Starlight Saga")))
+        ).toProfile()
+        val sha = RomIdentity.calculateSha256(ByteArray(2048) { 0x33 }).lowercase()
+        for (unreported in listOf<() -> String?>({ null }, { " " }, { throw SecurityException("revoked") })) {
+            assertFalse(open(named, displayName = unreported).isCommunityManifest)
+            for (extension in listOf("gba", "gbc", "gb")) {
+                cacheDir.listFiles().orEmpty().forEach { it.delete() }
+                val uri = named.replace(".gba", ".$extension")
+                assertFalse(uri, open(uri, profiles + gbcCommunity, unreported).isCommunityManifest)
+                assertEquals(setOf("$sha.$extension"), cacheNames())
+            }
+        }
+        // Control: the same GBC manifest matches once the provider reports the name.
+        assertTrue(open(opaque, profiles + gbcCommunity) { "Starlight Saga.gbc" }.isCommunityManifest)
+        // Other schemes have no provider to ask.
+        queried.clear()
+        assertTrue(open("file:///sdcard/Starlight%20Saga.gba") { "Other.gba" }.isCommunityManifest)
+        assertEquals(emptyList<String>(), queried)
+    }
 
     /** Endless-looking source of zero bytes that records how much was actually read. */
     private class ZeroStream(private var remaining: Long) : InputStream() {

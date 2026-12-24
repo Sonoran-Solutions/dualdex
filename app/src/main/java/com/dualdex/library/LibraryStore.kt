@@ -137,7 +137,8 @@ internal class PatchRefreshTracker(initialHandledSavedKey: Any? = null) {
         triggerScan: (currentFolderUri: String?) -> Unit
     ): Boolean = when (status) {
         is PatchFlow.Status.Patching -> onPatching()
-        is PatchFlow.Status.Saved -> onSaved(status, currentFolderUri, triggerScan)
+        // The id, not the status: a compatibility refresh of the same save needs no new scan.
+        is PatchFlow.Status.Saved -> onSaved(status.saveId, currentFolderUri, triggerScan)
         PatchFlow.Status.Idle, is PatchFlow.Status.Failed -> false
     }
 
@@ -209,9 +210,10 @@ object LibraryScanner {
                 found.mapNotNull { doc ->
                     val key = doc.uri.toString()
                     seen += key
-                    val verdict = cache.lookup(key, doc.length(), doc.lastModified())
-                        ?: runCatching { inspect(context, doc, profiles) }.getOrNull()?.also { cache.put(it) }
                     val name = doc.name ?: return@mapNotNull null
+                    val verdict = verdictFor(cache, profiles, key, name, doc.length(), doc.lastModified()) {
+                        context.contentResolver.openInputStream(doc.uri)
+                    }
                     ScannedRomRecord(
                         title = name.substringBeforeLast('.'),
                         fileName = name,
@@ -250,12 +252,7 @@ object LibraryScanner {
                 val file = File(uri.path ?: uriStr)
                 val size = file.length()
                 val mtime = file.lastModified()
-                val verdict = cache.lookup(uriStr, size, mtime)
-                    ?: runCatching {
-                        val (header, sums) = headerAndChecksums(file.inputStream())
-                        val compat = RomHackDetector.detectCompatibilityFromBytes(header, sums.sha256, profiles, file.name, size)
-                        ScanVerdict(uriStr, size, mtime, sums.sha256, compat.status, compat.detectedProfile?.name.orEmpty())
-                    }.getOrNull()?.also { cache.put(it) }
+                val verdict = verdictFor(cache, profiles, uriStr, file.name, size, mtime) { file.inputStream() }
                 seen += uriStr
                 persistedRecords += ScannedRomRecord(
                     title = file.name.substringBeforeLast('.'),
@@ -275,8 +272,9 @@ object LibraryScanner {
                 }
                 val size = doc.length()
                 val mtime = doc.lastModified()
-                val verdict = cache.lookup(uriStr, size, mtime)
-                    ?: runCatching { inspect(context, doc, profiles) }.getOrNull()?.also { cache.put(it) }
+                val verdict = verdictFor(cache, profiles, uriStr, name, size, mtime) {
+                    context.contentResolver.openInputStream(uri)
+                }
                 seen += uriStr
                 persistedRecords += ScannedRomRecord(
                     title = name.substringBeforeLast('.'),
@@ -348,12 +346,7 @@ object LibraryScanner {
             seenKeys += uriString
             val size = file.length()
             val mtime = file.lastModified()
-            val verdict = cache.lookup(uriString, size, mtime)
-                ?: runCatching {
-                    val (header, sums) = headerAndChecksums(file.inputStream())
-                    val compat = RomHackDetector.detectCompatibilityFromBytes(header, sums.sha256, profiles, file.name, size)
-                    ScanVerdict(uriString, size, mtime, sums.sha256, compat.status, compat.detectedProfile?.name.orEmpty())
-                }.getOrNull()?.also { cache.put(it) }
+            val verdict = verdictFor(cache, profiles, uriString, file.name, size, mtime) { file.inputStream() }
             ScannedRomRecord(
                 title = file.name.substringBeforeLast('.'),
                 fileName = file.name,
@@ -394,14 +387,23 @@ object LibraryScanner {
         }
     }
 
-    private fun inspect(context: Context, doc: DocumentFile, profiles: List<RomHackProfile>): ScanVerdict? {
-        val (header, sums) = context.contentResolver.openInputStream(doc.uri)?.let(::headerAndChecksums) ?: return null
-        val compat = RomHackDetector.detectCompatibilityFromBytes(header, sums.sha256, profiles, doc.name.orEmpty(), doc.length())
+    /** The cached verdict for [key] while its name, size and mtime are unchanged, else a new one; null if unreadable. */
+    internal fun verdictFor(
+        cache: RomScanCache,
+        profiles: List<RomHackProfile>,
+        key: String,
+        name: String,
+        size: Long,
+        mtime: Long,
+        open: () -> InputStream?
+    ): ScanVerdict? = cache.lookup(key, name, size, mtime) ?: runCatching {
+        val (header, sums) = open()?.let(::headerAndChecksums) ?: return@runCatching null
+        val compat = RomHackDetector.detectCompatibilityFromBytes(header, sums.sha256, profiles, name, size)
         // No detected profile (unsupported, or a base-game hack with no profile): no profile name, so
         // the library never labels or searches cover art by the "Unsupported ROM" placeholder.
         val profileName = compat.detectedProfile?.name.orEmpty()
-        return ScanVerdict(doc.uri.toString(), doc.length(), doc.lastModified(), sums.sha256, compat.status, profileName)
-    }
+        ScanVerdict(key, name, size, mtime, sums.sha256, compat.status, profileName)
+    }.getOrNull()?.also { cache.put(it) }
 
     /** Reads the 192-byte header and checksums the whole stream; [input] is always closed. */
     internal fun headerAndChecksums(input: InputStream): Pair<ByteArray, RomChecksums> = input.use {

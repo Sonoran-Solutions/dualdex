@@ -98,21 +98,22 @@ open class RomSessionManager(
     }
 
     /**
-     * Display name used to decide the ROM's system. A URI string that already names a ROM file is
-     * used as is; an opaque SAF `content://` URI (`.../document/msf%3A1234`) is resolved through
-     * its provider's display name. Falls back to the URI string, which routes to GBA.
+     * Source name used to decide the ROM's system and to match community manifests. A `content://`
+     * URI is always resolved through its provider's display name first: a document id is the
+     * provider's own and may end in `.gba` without being the file name. Falls back to the URI string,
+     * which still chooses the system and title but is never file name evidence; see [sourceFileName].
      */
     protected open fun resolveSourceDisplayName(uri: Uri): String? {
-        val uriString = uri.toString()
-        if (SystemDescriptor.fromFilename(uriString) != null) return uriString
         if (uri.scheme.equals("content", ignoreCase = true)) {
-            val resolved = context?.let { ctx ->
-                runCatching { androidx.documentfile.provider.DocumentFile.fromSingleUri(ctx, uri)?.name }.getOrNull()
-            }
+            val resolved = runCatching { queryDisplayName(uri) }.getOrNull()
             if (!resolved.isNullOrBlank()) return resolved
         }
-        return uriString
+        return uri.toString()
     }
+
+    /** The provider's `DISPLAY_NAME` for a `content://` [uri], or null when it reports none. */
+    protected open fun queryDisplayName(uri: Uri): String? =
+        context?.let { androidx.documentfile.provider.DocumentFile.fromSingleUri(it, uri)?.name }
 
     /**
      * Executes a safe, serialized ROM switch transaction.
@@ -371,6 +372,9 @@ open class RomSessionManager(
                     cachedRomFile, targetSystem, finalHash, loadedProfiles, preferredTitle, sourceDisplayName
                 )
                 val profile = detection.profile
+                profile.communityManifest?.let {
+                    Log.i(TAG, "ROM matched community manifest '${it.manifestId}' (${detection.status}); live memory stays disabled")
+                }
                 val newIdentity = RomIdentity.fromFile(cachedRomFile, gameTitle)
 
                 if (!newIdentity.isValid || !newIdentity.sha256.equals(finalHash, ignoreCase = true) ||
@@ -652,10 +656,11 @@ open class RomSessionManager(
             "$hash.${targetSystemFor(sourceDisplayName, identifierStr).canonicalExtension}"
 
         /**
-         * Compatibility and session title for a verified cached ROM. GBA ROMs go through
-         * [RomHackDetector] exactly as before. Profiles and the 0xA0 header heuristics describe
-         * GBA cartridges only, so any other system is [RomCompatibility.unsupported] and titled by
-         * [preferredTitle] or its source file name, never matched to a GBA profile.
+         * Compatibility and session title for a verified cached ROM. [RomHackDetector] matches
+         * community manifests against the original source file name, never [preferredTitle], so a
+         * direct open, a renamed library entry and a library scan all agree. When the source has no
+         * known file name, only the ROM's hash and header can match one. A non-GBA ROM is
+         * titled by [preferredTitle] or its source file name, never by a GBA profile.
          */
         internal fun detectSessionCompatibility(
             cachedRomFile: File,
@@ -665,17 +670,37 @@ open class RomSessionManager(
             preferredTitle: String?,
             sourceDisplayName: String?
         ): Pair<RomCompatibility, String> {
+            val sourceFileName = sourceFileName(sourceDisplayName)
             if (system.id == SystemId.GBA) {
-                val detection = RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle)
+                val detection = RomHackDetector.detectCompatibility(
+                    cachedRomFile, loadedProfiles, preferredTitle, sourceFileName, system.id
+                )
                 return detection to sessionTitle(preferredTitle, detection)
             }
             val title = preferredTitle?.takeIf { it.isNotBlank() }
                 ?: sourceTitleStem(sourceDisplayName)
                 ?: cachedRomFile.nameWithoutExtension
-            return RomCompatibility.unsupported(
+            val detection = RomHackDetector.detectCompatibilityFromBytes(
+                headerBytes = ByteArray(0),
                 sha256 = sha256,
-                reason = "${system.displayName} ROMs have no DualDex game profiles; emulation only"
-            ) to title
+                profiles = loadedProfiles,
+                fileName = sourceFileName.orEmpty(),
+                system = system.id
+            )
+            return detection to title
+        }
+
+        /**
+         * The file name in [sourceDisplayName], which may also be a path or URI string. Null for a
+         * `content://` URI, which stands in for a name the provider did not report, and for any other
+         * URI that names no ROM file.
+         */
+        private fun sourceFileName(sourceDisplayName: String?): String? = when {
+            sourceDisplayName.isNullOrBlank() -> null
+            "://" !in sourceDisplayName -> sourceDisplayName.substringAfterLast('/')
+            sourceDisplayName.trimStart().startsWith("content://", ignoreCase = true) -> null
+            SystemDescriptor.fromFilename(sourceDisplayName) == null -> null
+            else -> SystemDescriptor.lastNameSegment(sourceDisplayName)
         }
 
         /** The source file name without a recognized ROM extension, or null when it names nothing. */

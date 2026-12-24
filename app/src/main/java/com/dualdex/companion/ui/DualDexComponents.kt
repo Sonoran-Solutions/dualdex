@@ -807,6 +807,12 @@ class DualDexSegmentedControl(
 
     fun getSelectedIndex(): Int = selectedIndex
 
+    /** The segments take the clicks, so disabling the control must disable them too. */
+    override fun setEnabled(enabled: Boolean) {
+        super.setEnabled(enabled)
+        itemViews.forEach { it.isEnabled = enabled }
+    }
+
     private fun applySelectionStyles() {
         itemViews.forEachIndexed { index, tv ->
             val isSelected = index == selectedIndex

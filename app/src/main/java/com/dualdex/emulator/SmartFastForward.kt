@@ -1,5 +1,8 @@
 package com.dualdex.emulator
 
+import com.dualdex.romhack.RomCompatibilityStatus
+import com.dualdex.romhack.RuntimeRomTrust
+
 /**
  * Smart fast-forward: tells the emulation loop to drop to 1x while a menu screen (party, bag,
  * summary, PC, dex, region map, options...) is open, and to stay fast on the overworld and in
@@ -24,6 +27,8 @@ class SmartFastForward(
     private val onLearned: (Learned) -> Unit = {},
     /** Read each frame so the settings toggle applies live; while off nothing is read or learned. */
     private val isEnabled: () -> Boolean = { true },
+    /** Trust of the running ROM, read each frame; see [mayScanMemory]. */
+    private val trust: () -> RuntimeRomTrust = { RuntimeRomTrust() },
 ) {
     fun interface Memory { fun read(address: Int, length: Int): ByteArray? }
 
@@ -59,8 +64,9 @@ class SmartFastForward(
 
     /** Call once per emulated frame. Returns true when the game should run at 1x. */
     fun onFrame(): Boolean {
-        // Off means no memory reads at all; re-baseline the counter check when switched back on.
-        if (!isEnabled()) { lastVerifyCounter = -1; return false }
+        // Off, or a community profile, means no memory reads at all; re-baseline the counter check
+        // when switched back on.
+        if (!isEnabled() || !mayScanMemory(trust())) { lastVerifyCounter = -1; return false }
         frame++
         val m = main ?: run { discover(); return false }
         if (frame - lastVerifyFrame >= VERIFY_INTERVAL || lastVerifyCounter < 0) {
@@ -150,8 +156,15 @@ class SmartFastForward(
     }
 
     companion object {
+        /**
+         * False for a community profile: DualDex promises "no live RAM read" for those, and the
+         * profile-independent `gMain` discovery is one. Other unverified ROMs keep that discovery.
+         */
+        fun mayScanMemory(trust: RuntimeRomTrust): Boolean =
+            trust.status != RomCompatibilityStatus.COMMUNITY_UNVERIFIED
+
         /** Profile addresses and location reads must belong to the currently loaded ROM. */
-        fun mayReadProfileMemory(trust: com.dualdex.romhack.RuntimeRomTrust, romSha256: String): Boolean =
+        fun mayReadProfileMemory(trust: RuntimeRomTrust, romSha256: String): Boolean =
             trust.mayReadLiveMemory && trust.activeRomSha256.equals(romSha256, ignoreCase = true)
 
         const val IWRAM_BASE = 0x03000000

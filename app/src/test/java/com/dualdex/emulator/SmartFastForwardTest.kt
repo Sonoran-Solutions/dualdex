@@ -1,5 +1,7 @@
 package com.dualdex.emulator
 
+import com.dualdex.romhack.RomCompatibilityStatus
+import com.dualdex.romhack.RuntimeRomTrust
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -128,6 +130,28 @@ class SmartFastForwardTest {
         on = true
         repeat(20) { ff.onFrame(); g.counter++ }
         assertTrue(reads > 0)
+    }
+
+    /** The community profile card promises "no live RAM read"; this feature must not break it. */
+    @Test
+    fun communitySessionReadsNoMemoryEvenWhenSwitchedOn() {
+        val g = Game()
+        var bytes = 0L
+        val counting = SmartFastForward.Memory { a, l -> bytes += l; g.mem.read(a, l) ?: ByteArray(l) }
+        var trust = RuntimeRomTrust(status = RomCompatibilityStatus.COMMUNITY_UNVERIFIED, activeRomSha256 = "a1".repeat(32), isCommunityManifest = true)
+        // A known main address and learned callbacks would otherwise be read on the first frame.
+        for (known in listOf(0, 0x03005BD8)) {
+            val ff = SmartFastForward(
+                counting, known, SmartFastForward.Learned(field, battle), { bytes++; 1L },
+                isEnabled = { true }, trust = { trust }
+            )
+            repeat(1000) { assertFalse(ff.onFrame()); g.counter++ }
+            assertEquals(0L, bytes)
+        }
+        // Control: any other unverified ROM keeps the profile-independent discovery.
+        trust = RuntimeRomTrust(status = RomCompatibilityStatus.RECOGNIZED_UNVERIFIED, activeRomSha256 = "a1".repeat(32))
+        SmartFastForward(counting, 0, SmartFastForward.Learned(), { null }, trust = { trust }).onFrame()
+        assertEquals(SmartFastForward.IWRAM_SIZE.toLong(), bytes)
     }
 
     @Test

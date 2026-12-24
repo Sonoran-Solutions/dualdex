@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import com.dualdex.community.CommunityManifestRegistry
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackDetector
@@ -28,6 +29,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 internal data class StagedDocument(val uriString: String, val name: String?)
@@ -54,8 +56,29 @@ object PatchFlow {
             val fileName: String,
             val linkedFolder: Uri?,
             val compatibility: RomCompatibility,
-            val saveId: Long = 0L
+            val saveId: Long = 0L,
+            /** What [compatibility] was detected from, so it can follow community manifest changes. */
+            val rom: PatchedRom? = null
         ) : Status
+    }
+
+    /** The detection inputs of a patched ROM saved as [fileName], without its bytes. */
+    class PatchedRom internal constructor(
+        outputBytes: ByteArray,
+        private val sha256: String,
+        private val fileName: String
+    ) {
+        private val header = outputBytes.copyOf(RomInfo.HEADER_SIZE)
+        private val length = outputBytes.size.toLong()
+
+        /** The same detection as the library and ROM sessions, for the output's own system. */
+        internal fun detect(profiles: List<RomHackProfile>): RomCompatibility = RomHackDetector.detectCompatibilityFromBytes(
+            headerBytes = header,
+            sha256 = sha256,
+            profiles = profiles,
+            fileName = fileName,
+            romLength = length
+        )
     }
 
     private val scope = CoroutineScope(Dispatchers.IO)
@@ -70,8 +93,10 @@ object PatchFlow {
         if (previous == Status.Patching || !mutableStatus.compareAndSet(previous, Status.Patching)) return
         val app = context.applicationContext
         scope.launch {
-            mutableStatus.value = try {
-                patch(app, uri)
+            val bundled = ProfileLoader.loadProfilesFromAssets(app)
+            val currentProfiles = { CommunityManifestRegistry.withCommunityProfiles(bundled) }
+            val outcome = try {
+                patch(app, uri, currentProfiles)
             } catch (e: IllegalArgumentException) {
                 Status.Failed(e.message ?: "Invalid patch.")
             } catch (e: IOException) {
@@ -83,10 +108,36 @@ object PatchFlow {
             } catch (_: OutOfMemoryError) {
                 Status.Failed("DualDex ran out of memory while patching this ROM.")
             }
+            publish(outcome, currentProfiles)
         }
     }
 
-    private fun patch(context: Context, uri: Uri): Status {
+    /**
+     * Held while the profiles are read *and* the status they produce is stored. Every manifest change
+     * is followed by a refresh, so whichever update runs last has seen the latest change.
+     */
+    private val statusLock = Any()
+
+    /** Shows [outcome], re-detected because a manifest may have changed while the ROM was being saved. */
+    internal fun publish(outcome: Status, currentProfiles: () -> List<RomHackProfile>) = synchronized(statusLock) {
+        mutableStatus.value = refreshed(outcome, currentProfiles())
+    }
+
+    /**
+     * Re-detects a saved patch, so its banner and play confirmation never keep a community profile
+     * that was since disabled or removed. [currentProfiles] must read the live registry, not a copy
+     * taken by the caller.
+     */
+    fun refreshCompatibility(currentProfiles: () -> List<RomHackProfile>) = synchronized(statusLock) {
+        mutableStatus.update { refreshed(it, currentProfiles()) }
+    }
+
+    internal fun refreshed(status: Status, profiles: List<RomHackProfile>): Status {
+        val rom = (status as? Status.Saved)?.rom ?: return status
+        return status.copy(compatibility = rom.detect(profiles))
+    }
+
+    private fun patch(context: Context, uri: Uri, currentProfiles: () -> List<RomHackProfile>): Status {
         val folder = SettingsManager(context).romsFolderUri?.let(Uri::parse)
             ?: return Status.Failed("Choose a ROM folder containing the base ROM first.")
         val root = DocumentFile.fromTreeUri(context, folder)?.takeIf { it.isDirectory }
@@ -113,21 +164,31 @@ object PatchFlow {
                 is PatchOutcome.Failure -> return Status.Failed(outcome.reason)
                 is PatchOutcome.Success -> outcome
             }
-            val compatibility = detectPatchedCompatibility(
-                outputBytes = result.outputBytes,
-                sha256 = result.sha256,
-                stem = outputStem,
-                extension = extension
-            ) { ProfileLoader.loadProfilesFromAssets(context) }
             val linkedOutput = saveToFolder(context, root, outputStem, result.outputBytes, extension)
             if (linkedOutput != null) {
-                return Status.Saved(linkedOutput.first, linkedOutput.second, folder, compatibility, nextSaveId.incrementAndGet())
+                return saved(linkedOutput.first, linkedOutput.second, folder, result.outputBytes, result.sha256, currentProfiles())
             }
             val output = savePrivately(context, outputStem, result.outputBytes, extension)
-            return Status.Saved(Uri.fromFile(output), output.name, null, compatibility, nextSaveId.incrementAndGet())
+            return saved(Uri.fromFile(output), output.name, null, result.outputBytes, result.sha256, currentProfiles())
         } finally {
             spoolFile.delete()
         }
+    }
+
+    /**
+     * The outcome for a ROM published as [fileName]. That is the name the library and a session will
+     * detect it by, and a SAF provider may have chosen another one than was asked for.
+     */
+    internal fun saved(
+        uri: Uri,
+        fileName: String,
+        linkedFolder: Uri?,
+        outputBytes: ByteArray,
+        sha256: String,
+        profiles: List<RomHackProfile>
+    ): Status.Saved {
+        val rom = PatchedRom(outputBytes, sha256, fileName)
+        return Status.Saved(uri, fileName, linkedFolder, rom.detect(profiles), nextSaveId.incrementAndGet(), rom)
     }
 
     private fun romDocuments(dir: DocumentFile, depth: Int = 0): Sequence<DocumentFile> = sequence {
@@ -172,31 +233,6 @@ object PatchFlow {
         } finally {
             if (!spooled) temporary.delete()
         }
-    }
-
-    /**
-     * Compatibility of a patched ROM. Profiles and the 0xA0 header heuristics describe GBA
-     * cartridges only, so any other system is [RomCompatibility.unsupported] without loading or
-     * consulting a profile.
-     */
-    internal fun detectPatchedCompatibility(
-        outputBytes: ByteArray,
-        sha256: String,
-        stem: String,
-        extension: String,
-        loadProfiles: () -> List<RomHackProfile>
-    ): RomCompatibility {
-        val ext = normalizedExtension(extension)
-        if (ext != SystemDescriptor.forSystem(SystemId.GBA).canonicalExtension) {
-            return RomCompatibility.unsupported(sha256 = sha256)
-        }
-        return RomHackDetector.detectCompatibilityFromBytes(
-            headerBytes = outputBytes,
-            sha256 = sha256,
-            profiles = loadProfiles(),
-            fileName = "$stem.$ext",
-            romLength = outputBytes.size.toLong()
-        )
     }
 
     /**

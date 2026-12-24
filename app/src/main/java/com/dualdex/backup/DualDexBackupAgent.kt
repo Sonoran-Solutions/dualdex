@@ -47,6 +47,7 @@ class DualDexBackupAgent : BackupAgent() {
         size = size,
         destination = destination,
         isDirectory = type == TYPE_DIRECTORY,
+        modifiedAtMillis = mtime,
         restoreInPlace = { super.onRestoreFile(data, size, destination, type, mode, mtime) }
     )
 

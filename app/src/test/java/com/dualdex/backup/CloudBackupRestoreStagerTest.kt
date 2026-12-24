@@ -1,9 +1,9 @@
 package com.dualdex.backup
 
 import com.dualdex.backup.CloudBackupRestoreStager.ApplyResult
-import com.dualdex.backup.CloudBackupRestoreStager.Resolution
 import com.dualdex.backup.CloudRestorePlan.Classification
 import com.dualdex.backup.CloudRestorePlan.Kind
+import com.dualdex.backup.CloudRestorePlan.UnitKey
 import com.dualdex.emulator.storage.SaveStateFiles
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -51,6 +51,8 @@ class CloudBackupRestoreStagerTest {
     }
 
     private fun CloudRestorePlan.of(rom: String, kind: Kind = Kind.SAVES) = items.single { it.romSha256 == rom && it.kind == kind }
+    private fun replace(rom: String) = stager.replaceConflicts(setOf(UnitKey(Kind.SAVES, rom)), null)
+        .entries.single { it.key.unit == UnitKey(Kind.SAVES, rom) }.value
     private fun live(path: String) = File(target.files, path)
 
     @Test fun stagingAndPlanningNeverTouchLiveSaves() {
@@ -91,9 +93,7 @@ class CloudBackupRestoreStagerTest {
         // Only the undecided conflict is left, and it survives a new instance.
         val remaining = CloudBackupRestoreStager(target.files).plan()
         assertEquals(listOf(romA), remaining.items.map { it.romSha256 })
-        assertEquals(ApplyResult.APPLIED, stager.resolveConflict(romA, Kind.SAVES, Resolution.KEEP_LOCAL, null))
         assertArrayEquals(local, live("saves_v2/$romA/battery.sav").readBytes())
-        assertTrue(stager.plan().items.isEmpty())
     }
 
     @Test fun anyLocalStateOrBackupCopyCountsAsAConflict() {
@@ -110,7 +110,7 @@ class CloudBackupRestoreStagerTest {
         val local = target.battery(romA, seed = 50).readBytes()
         val localState = target.file("saves_v2/$romA/auto_resume.state", target.bytes(5000, 77), 1_690_000_000_000).readBytes()
         receive()
-        assertEquals(ApplyResult.APPLIED, stager.resolveConflict(romA, Kind.SAVES, Resolution.REPLACE_WITH_RESTORED, null))
+        assertEquals(ApplyResult.APPLIED, replace(romA))
         assertArrayEquals(File(source.files, "saves_v2/$romA/battery.sav").readBytes(), live("saves_v2/$romA/battery.sav").readBytes())
         assertArrayEquals(local, live("saves_v2/$romA/battery.sav.bak").readBytes())
         assertArrayEquals(localState, live("saves_v2/$romA/auto_resume.state").readBytes())
@@ -118,12 +118,54 @@ class CloudBackupRestoreStagerTest {
         assertNull(SaveStateFiles.newestResumeState(live("saves_v2/$romA"), barrier))
     }
 
+    @Test fun retriedReplaceKeepsTheLocalSaveInBak() {
+        val local = target.battery(romA, seed = 50).readBytes()
+        receive()
+        // A directory where the barrier belongs makes the step after the battery swap fail.
+        val blocker = live("saves_v2/$romA/resume_barrier/x").apply { mkdirs() }
+        assertEquals(ApplyResult.FAILED, replace(romA))
+        assertEquals(Classification.CONFLICT_LOCAL_EXISTS, stager.plan().of(romA).classification)
+        blocker.parentFile!!.deleteRecursively()
+        assertEquals(ApplyResult.APPLIED, replace(romA))
+        assertArrayEquals(source.bytes(4096, 1), live("saves_v2/$romA/battery.sav").readBytes())
+        assertArrayEquals(local, live("saves_v2/$romA/battery.sav.bak").readBytes())
+    }
+
+    @Test fun localMetadataAloneDoesNotBlockAnImport() {
+        val localMetadata = target.metadata(romA, "Local name").readBytes()
+        receive()
+        assertEquals(setOf(ApplyResult.APPLIED), stager.applyNonConflicting(null).values.toSet())
+        assertArrayEquals(localMetadata, live("saves_v2/$romA/metadata.json").readBytes())
+        assertArrayEquals(source.bytes(4096, 1), live("saves_v2/$romA/battery.sav").readBytes())
+    }
+
+    @Test fun replacingWithOnlyCollidingStatesKeepsTheStagedCopy() {
+        val local = target.file("saves_v2/$romA/auto_resume.state", target.bytes(5000, 77)).readBytes()
+        assertTrue(File(source.files, "saves_v2/$romA/battery.sav").delete())
+        receive()
+        assertEquals(ApplyResult.NOT_APPLICABLE, replace(romA))
+        assertArrayEquals(local, live("saves_v2/$romA/auto_resume.state").readBytes())
+        assertEquals(Classification.CONFLICT_LOCAL_EXISTS, stager.plan().of(romA).classification)
+    }
+
+    @Test fun snapshotWithOnlyInvalidUnitsLeftIsSetAside() {
+        receive()
+        val saves = File(target.files, "saves_v2").apply { mkdirs() }
+        Files.createSymbolicLink(File(saves, romA).toPath(), temp.newFolder("outside").toPath())
+        stager.applyNonConflicting(null)
+        assertArrayEquals(source.bytes(4096, 2), live("saves_v2/$romB/battery.sav").readBytes())
+        assertEquals(listOf("rejected.zip"), stagingDir.list()!!.toList())
+        assertEquals(1, stager.plan().unusableFiles)
+        assertTrue(stager.discard())
+        assertFalse(stagingDir.exists())
+    }
+
     @Test fun loadedRomIsDeferredAndUnknownConflictsAreIgnored() {
         receive()
         val results = stager.applyNonConflicting(activeRomSha256 = romB.uppercase())
         assertEquals(ApplyResult.DEFERRED_ROM_ACTIVE, results.entries.single { it.key.romSha256 == romB }.value)
         assertFalse(live("saves_v2/$romB").exists())
-        assertEquals(ApplyResult.NOT_APPLICABLE, stager.resolveConflict(romB, Kind.SAVES, Resolution.REPLACE_WITH_RESTORED, null))
+        assertEquals(ApplyResult.NOT_APPLICABLE, replace(romB))
         assertEquals(setOf(ApplyResult.APPLIED), stager.applyNonConflicting(null).values.toSet())
     }
 

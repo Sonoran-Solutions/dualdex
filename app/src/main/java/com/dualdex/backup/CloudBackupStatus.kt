@@ -24,7 +24,9 @@ class CloudBackupStatus(filesDir: File, private val now: () -> Long = System::cu
         DEVICE_TRANSFER_PREPARED(false, "device transfer handed to Android"),
         DEVICE_TRANSFER_FAILED(false, "device transfer failed"),
         RESTORE_PENDING_IMPORT(true, "restored saves are staged and not yet imported"),
+        RESTORE_IMPORTED(true, "restored saves imported"),
         RESTORE_REJECTED(true, "restored snapshot failed validation and was not imported"),
+        RESTORE_DISCARDED(true, "staged restore discarded by the user"),
         RESTORE_FILES_WRITTEN(true, "device-transfer files restored")
     }
 
@@ -63,7 +65,7 @@ class CloudBackupStatus(filesDir: File, private val now: () -> Long = System::cu
             record.event.summary + if (counts.isEmpty()) "" else " ($counts)"
         }.ifEmpty { "not recorded" }
 
-    enum class Count { FILES, ROMS, BYTES, QUOTA_BYTES, LEFT_OUT, UNPROTECTED_ROMS, KEPT_LOCAL }
+    enum class Count { FILES, ROMS, BYTES, QUOTA_BYTES, LEFT_OUT, UNPROTECTED_ROMS, KEPT_LOCAL, IMPORTED, PENDING, CONFLICTS, REJECTED }
 
     private fun slot(restore: Boolean) = if (restore) "restore" else "backup"
     private fun load(): JSONObject = runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())

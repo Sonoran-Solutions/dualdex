@@ -18,7 +18,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.dualdex.backup.CloudBackupRestoreCoordinator
 import com.dualdex.backup.CloudBackupStatus
+import com.dualdex.backup.CloudRestoreUiModel
 import com.dualdex.BuildInfo
 import com.dualdex.BuildInfoFormatter
 import com.dualdex.CompanionCapabilitiesSummary
@@ -62,7 +64,8 @@ class SettingsScreenView(
     private val onStretchChanged: ((Boolean) -> Unit)? = null,
     private val onTabSelected: ((com.dualdex.companion.CompanionTab) -> Unit)? = null,
     private val onChooseSavesFolderRequested: (() -> Unit)? = null,
-    private val onVisualStyleChanged: (() -> Unit)? = null
+    private val onVisualStyleChanged: (() -> Unit)? = null,
+    private val onRestoredSavesImported: (() -> Unit)? = null
 ) : LinearLayout(context) {
 
     private val settingsManager = SettingsManager(context)
@@ -79,6 +82,14 @@ class SettingsScreenView(
     private lateinit var touchSegment: DualDexSegmentedControl
     private lateinit var touchDisclaimer: TextView
     private lateinit var coreAttributionTv: TextView
+    private val restoreCoordinator = CloudBackupRestoreCoordinator.create(context)
+    private lateinit var restoreStatusTv: TextView
+    private lateinit var restoreStagedTv: TextView
+    private lateinit var restoreImportBtn: TextView
+    private lateinit var restoreReplaceBtn: TextView
+    private lateinit var restoreDiscardBtn: TextView
+    /** What the card shows now. Null while loading or while an action runs, which also ignores taps. */
+    private var restoreModel: CloudRestoreUiModel? = null
     private var viewScope: CoroutineScope? = null
     private val speedValues = listOf(1, 2, 3, 4)
     private val triggerModes = TriggerShortcutMode.values().toList()
@@ -158,6 +169,82 @@ class SettingsScreenView(
         CoroutineScope(Dispatchers.IO).launch {
             val success = try { action() } catch (e: Exception) { false }
             withContext(Dispatchers.Main) { Toast.makeText(context, if (success) ok else failed, Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    /** One status line normally; the staged summary and its buttons appear only when needed. */
+    private fun buildAndroidBackupCard(): LinearLayout = DualDexComponents.surfaceCard(context, elevated = false).apply {
+        addView(DualDexComponents.sectionTitle(context, "Android Backup"))
+        restoreStatusTv = TextView(context).apply {
+            setTextColor(DualDexTheme.Color.textSecondary)
+            textSize = DualDexTheme.Type.meta
+            setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
+        }
+        addView(restoreStatusTv)
+        restoreStagedTv = TextView(context).apply {
+            setTextColor(DualDexTheme.Color.textPrimary)
+            textSize = DualDexTheme.Type.body
+            setPadding(0, context.dp(DualDexTheme.Spacing.compact), 0, 0)
+        }
+        addView(restoreStagedTv)
+        restoreImportBtn = DualDexComponents.secondaryButton(context, "Import New Saves") {
+            if (restoreModel?.canImport == true) {
+                runRestoreAction { restoreCoordinator.importNew().let { CloudRestoreUiModel.resultMessage(it) to (it.imported > 0) } }
+            }
+        }
+        restoreReplaceBtn = DualDexComponents.destructiveButton(context, "Replace Conflicting Saves") {
+            val shown = restoreModel?.takeIf { it.canReplace } ?: return@destructiveButton
+            DualDexComponents.confirm(context, "Replace saves on this device?", shown.replaceMessage, "Replace",
+                owner = this@SettingsScreenView, isCurrent = { restoreModel === shown }) {
+                runRestoreAction {
+                    restoreCoordinator.replaceConflicts(shown.conflicts)
+                        .let { CloudRestoreUiModel.resultMessage(it) to (it.imported > 0) }
+                }
+            }
+        }
+        restoreDiscardBtn = DualDexComponents.destructiveButton(context, "Discard Staged Restore") {
+            val shown = restoreModel?.takeIf { it.canDiscard } ?: return@destructiveButton
+            DualDexComponents.confirm(context, "Discard restored data?", shown.discardMessage, "Discard",
+                owner = this@SettingsScreenView, isCurrent = { restoreModel === shown }) {
+                runRestoreAction {
+                    (if (restoreCoordinator.discard()) "Restored data discarded" else "Could not discard all restored data") to false
+                }
+            }
+        }
+        for (button in listOf(restoreImportBtn, restoreReplaceBtn, restoreDiscardBtn)) {
+            addView(button, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
+                topMargin = context.dp(DualDexTheme.Spacing.compact)
+            })
+        }
+        showRestoreModel(null)
+    }
+
+    private fun showRestoreModel(model: CloudRestoreUiModel?) {
+        restoreModel = model
+        // While an action runs, keep the last text on screen and only take the buttons away.
+        if (model != null) {
+            restoreStatusTv.text = model.statusLine
+            restoreStagedTv.text = model.stagedLine.orEmpty()
+        }
+        fun show(view: View, visible: Boolean) { view.visibility = if (visible) View.VISIBLE else View.GONE }
+        show(restoreStagedTv, restoreStagedTv.text.isNotEmpty())
+        show(restoreImportBtn, model?.canImport == true)
+        show(restoreReplaceBtn, model?.canReplace == true)
+        show(restoreDiscardBtn, model?.canDiscard == true)
+    }
+
+    private suspend fun refreshRestoreCard() {
+        showRestoreModel(withContext(Dispatchers.IO) { restoreCoordinator.uiModel() })
+    }
+
+    /** [action] returns the message to show and whether saves were imported. It outlives this view. */
+    private fun runRestoreAction(action: () -> Pair<String, Boolean>) {
+        showRestoreModel(null)
+        CoroutineScope(Dispatchers.Main).launch {
+            val (message, imported) = withContext(Dispatchers.IO) { action() }
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            refreshRestoreCard()
+            if (imported) onRestoredSavesImported?.invoke()
         }
     }
 
@@ -299,6 +386,7 @@ class SettingsScreenView(
         viewScope = scope
         scope.launch { viewModel.coreCoordinator.raHardcoreChanges.collectLatest { syncHardcoreAndPolicyStatus() } }
         scope.launch { viewModel.runtimeRomTrust.collectLatest { syncHardcoreAndPolicyStatus() } }
+        scope.launch { refreshRestoreCard() }
         scope.launch {
             val cpuAbi = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().ifBlank { "unknown" }
             val nativeLibDir = context.applicationInfo?.nativeLibraryDir
@@ -754,6 +842,10 @@ class SettingsScreenView(
             addView(btnRow)
         }
         content.addView(storageCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(DualDexTheme.Spacing.section)
+        })
+
+        content.addView(buildAndroidBackupCard(), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
 

@@ -64,6 +64,7 @@ class CompanionScreenView(
     private val onStretchChanged: ((Boolean) -> Unit)? = null,
     private val onChooseSavesFolderRequested: (() -> Unit)? = null,
     private val onVisualStyleChanged: (() -> Unit)? = null,
+    private val onRestoredSavesImported: (() -> Unit)? = null,
     private val onCloseOrCollapseRequested: (() -> Unit)? = null,
     /** Single-window host only: 1-tap Clamshell ↔ Auto. Null on the external presentation. */
     private val onQuickClamshellToggle: (() -> Unit)? = null,
@@ -159,7 +160,8 @@ class CompanionScreenView(
             onStretchChanged,
             onTabSelected = ::switchTab,
             onChooseSavesFolderRequested = onChooseSavesFolderRequested,
-            onVisualStyleChanged = onVisualStyleChanged
+            onVisualStyleChanged = onVisualStyleChanged,
+            onRestoredSavesImported = onRestoredSavesImported
         )
     }
     private val retroAchievements = RetroAchievementsService.get(context)

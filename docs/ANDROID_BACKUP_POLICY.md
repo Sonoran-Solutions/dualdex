@@ -32,7 +32,7 @@ For device transfer the agent calls the platform's own `BackupAgent.onFullBackup
 | `filesDir/library_scan_cache.json` | Regenerable ROM scan metadata. | Excluded. |
 | `filesDir/nuzlocke/` | Per-ROM Nuzlocke run records. User data. | Outside the XML allowlist; included in the cloud snapshot. |
 | `filesDir/cloud_backup/` | The snapshot while a cloud backup is running; deleted afterwards. | Only the agent sends it. |
-| `filesDir/cloud_restore_staging/` | Restored data waiting for import. | Excluded; saves not yet imported are carried into the next cloud snapshot. |
+| `filesDir/cloud_restore_staging/` | Restored data waiting for import or a choice in Settings. | Excluded; saves not yet imported are carried into the next cloud snapshot. |
 | `filesDir/cloud_backup_status.json` | Last backup and restore outcome: fixed event names and numbers. | Excluded. |
 | `filesDir/covers/` | Regenerable cover-art cache. | Excluded. |
 | `filesDir/hns-coverage/log.json` (debug build) | Debug calculator observations. | Excluded. |
@@ -73,9 +73,9 @@ If battery saves and metadata alone exceed the budget (80% of the reported quota
 
 ## Restore behavior and limits
 
-**Cloud snapshot.** Restored snapshots go to `filesDir/cloud_restore_staging/` and are verified there. Live saves are not touched. Importing them needs a call to `CloudBackupRestoreStager`, and **no screen calls it yet**, so a cloud-restored save does not appear in the app until that import step ships. This includes a fresh install.
+**Cloud snapshot.** Restored snapshots go to `filesDir/cloud_restore_staging/` and are verified there. At the next app start, saves for ROMs with no local save are imported automatically. If a ROM already has a local save, that save is kept and the restored one waits in **Settings > Android Backup**, where you can replace the local save (it is kept as a `.bak` file) or discard the restored data. This is host-tested only; no Android transport has delivered a snapshot to it yet.
 
-**Device transfer, and cloud backups made before the agent existed.** Files are restored in place as before. Android does not clear app data before restoring an app that has its own backup agent, so a ROM that already has local saves keeps them, and its restored files are held in `cloud_restore_staging/device_tree/`.
+**Device transfer, and cloud backups made before the agent existed.** Files are restored in place as before. Android does not clear app data before restoring an app that has its own backup agent, so a ROM that already has local saves keeps them, and its restored files are held in `cloud_restore_staging/device_tree/`. The same Settings card offers to replace the local save with them; they are never imported automatically.
 
 Restore does not require the original ROM to be present: save files and metadata remain in the restored hash-keyed directory. DualDex loads a battery save only after a ROM is selected and computes that ROM's SHA-256. Selecting the same bytes resolves to the same identity; ROMs with similar names but different bytes have separate directories. If the ROM is absent, the save remains stored but cannot be loaded yet. Legacy candidates remain available for explicit review/migration; the included catalog preserves assignments when present.
 

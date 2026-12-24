@@ -38,7 +38,8 @@ class CompanionPresentation(
     private val onPlayRomRequested: ((Uri, String) -> Unit)? = null,
     private val onStretchChanged: ((Boolean) -> Unit)? = null,
     private val onChooseSavesFolderRequested: (() -> Unit)? = null,
-    private val onVisualStyleChanged: (() -> Unit)? = null
+    private val onVisualStyleChanged: (() -> Unit)? = null,
+    private val onRestoredSavesImported: (() -> Unit)? = null
 ) : Presentation(context, display) {
 
     var companionScreenView: CompanionScreenView? = null
@@ -107,7 +108,8 @@ class CompanionPresentation(
             onPlayRomRequested = onPlayRomRequested,
             onStretchChanged = onStretchChanged,
             onChooseSavesFolderRequested = onChooseSavesFolderRequested,
-            onVisualStyleChanged = onVisualStyleChanged
+            onVisualStyleChanged = onVisualStyleChanged,
+            onRestoredSavesImported = onRestoredSavesImported
         ).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,

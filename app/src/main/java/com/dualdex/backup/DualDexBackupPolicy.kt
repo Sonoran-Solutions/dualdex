@@ -123,6 +123,7 @@ internal class DualDexBackupPolicy(
         size: Long,
         destination: File,
         isDirectory: Boolean,
+        modifiedAtMillis: Long = 0,
         restoreInPlace: () -> Unit
     ) {
         val path = relativePath(destination)
@@ -136,7 +137,7 @@ internal class DualDexBackupPolicy(
             isDirectory -> restoreInPlace()
             hasLiveCounterpart(path) -> {
                 filesKeptLocal++
-                stager.quarantineDeviceFile(path, input, size)
+                stager.quarantineDeviceFile(path, input, size, modifiedAtMillis)
             }
             else -> {
                 filesRestored++

@@ -780,6 +780,33 @@ class CloudBackupRestoreStagerTest {
         assertTrue(CloudBackupSnapshotCodec.verify(next).entries.any { it.relativePath == "saves_v2/$romB/battery.sav" })
     }
 
+    @Test fun cloudBackupIsRefusedWhileTheZipDirectoryOfStagedSavesHasADamagedLength() {
+        val staged = "saves_v2/$romA/battery.sav"
+        target.battery(romB, seed = 50)
+        val good = target.archiveOf(staged to target.bytes(4096, 7))
+        assertNull(receive(good).rejection)
+        val pending = File(stagingDir, "pending.zip")
+        val damaged = target.withDamagedDirectoryLengths(good)
+        assertTrue("record 2, comment +1" in damaged && "record 0, comment +1" in damaged)
+        for ((label, bytes) in damaged) {
+            pending.writeBytes(bytes)
+            target.withZipFault(pending, lasting = true) {
+                assertFalse(label, stager.plan().isComplete)
+                assertThrows(label, IOException::class.java) { target.cloudBackup() }
+            }
+            assertEquals(label, CloudBackupStatus.Event.CLOUD_FAILED, target.status.last(restore = false)?.event)
+            assertArrayEquals(label, bytes, pending.readBytes())
+        }
+        // The review's case needs no fault.
+        pending.writeBytes(damaged.getValue("record 2, comment +1"))
+        assertThrows(IOException::class.java) { target.cloudBackup() }
+        assertEquals(CloudBackupStatus.Event.CLOUD_FAILED, target.status.last(restore = false)?.event)
+
+        pending.writeBytes(good)
+        val next = File(temp.root, "next.zip").apply { writeBytes(target.cloudBackup()) }
+        assertTrue(CloudBackupSnapshotCodec.verify(next).entries.any { it.relativePath == staged })
+    }
+
     @Test fun truncatedOrOversizedStreamsAreNotStaged() {
         val bytes = snapshotBytes()
         assertFalse(stager.receiveSnapshot(bytes.copyOf(100).inputStream(), bytes.size.toLong()))

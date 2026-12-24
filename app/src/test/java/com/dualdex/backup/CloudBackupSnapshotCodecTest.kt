@@ -514,6 +514,31 @@ class CloudBackupSnapshotCodecTest {
         }
     }
 
+    @Test fun damagedLengthInTheZipDirectoryIsNotCalledDamage() {
+        val entry = build().entries.first()
+        val good = archive.readBytes()
+        val damaged = tree.withDamagedDirectoryLengths(good)
+        assertEquals((sources().size + 2) * 18, damaged.size)
+        assertTrue("record 4, comment +1" in damaged)
+        // The same in front of ZIP64 end records, for the lengths that do not lead to the end of the archive.
+        val zip64 = damaged.filterKeys { !it.endsWith("+22") }.mapKeys { "zip64, ${it.key}" }.mapValues { withZip64End(it.value) }
+        for ((label, bytes) in damaged + zip64) {
+            archive.writeBytes(bytes)
+            // `ZipFile` may ignore the damage, depending on the Java version. Without it, only the copy in memory is left.
+            for (read in listOf({ CloudBackupSnapshotCodec.verify(archive) }, { CloudBackupSnapshotCodec.readEntry(archive, entry) })) {
+                try {
+                    read()
+                } catch (e: IOException) {
+                    assertFalse(label, e is InvalidSnapshotException)
+                }
+                assertInconclusive(label) { tree.withZipFault(archive, lasting = true) { read() } }
+            }
+        }
+        // What the review of the last record's comment length reproduced, without any fault.
+        archive.writeBytes(damaged.getValue("record 4, comment +1"))
+        assertUnreadable(archive, entry)
+    }
+
     @Test fun contentChecksBindIdentityAndKeepOtherPreferenceValuesOut() {
         fun valid(path: String, text: String) = CloudBackupSnapshotCodec.isContentValid(path, text.toByteArray())
         val metadata = tree.metadata(rom).readText()

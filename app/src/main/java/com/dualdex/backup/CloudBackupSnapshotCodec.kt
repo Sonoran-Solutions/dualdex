@@ -12,6 +12,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.channels.Channels
 import java.nio.channels.FileChannel
 import java.nio.charset.CharacterCodingException
@@ -387,16 +388,16 @@ object CloudBackupSnapshotCodec {
     private fun verifyBytes(bytes: ByteArray, maxArchiveBytes: Long, requireValidContent: Boolean) {
         var entryCount = 0
         var directoryOffset = 0L
-        var minDirectoryBytes = 0L
+        var builtDirectoryBytes = 0L
         try {
             ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
                 val entries = generateSequence { zip.nextEntry }.map { entry ->
                     // `ZipInputStream` accepts neither gaps nor, for a stored entry, a trailing data
                     // descriptor, so these sizes add up to exactly where the directory starts.
-                    val nameBytes = entry.name.toByteArray().size
+                    val variableBytes = entry.name.toByteArray().size + (entry.extra?.size ?: 0)
                     entryCount++
-                    directoryOffset += ZIP_LOCAL_HEADER_BYTES + nameBytes + (entry.extra?.size ?: 0) + entry.size
-                    minDirectoryBytes += ZIP_DIRECTORY_HEADER_BYTES + nameBytes
+                    directoryOffset += ZIP_LOCAL_HEADER_BYTES + variableBytes + entry.size
+                    builtDirectoryBytes += ZIP_DIRECTORY_HEADER_BYTES + variableBytes
                     entry to { maxBytes: Int -> readBounded(zip, maxBytes) }
                 }
                 verifyEntries(bytes.size.toLong(), maxArchiveBytes, requireValidContent, entries)
@@ -408,43 +409,77 @@ object CloudBackupSnapshotCodec {
         } catch (_: StackOverflowError) {
             throw InvalidSnapshotException("Snapshot is malformed")
         }
-        if (isCutOff(bytes, entryCount, directoryOffset, minDirectoryBytes)) throw InvalidSnapshotException("Snapshot is cut off")
+        if (isCutOff(bytes, entryCount, directoryOffset, builtDirectoryBytes)) throw InvalidSnapshotException("Snapshot is cut off")
     }
 
     /**
-     * Whether [bytes] end inside the ZIP directory at [directoryOffset], or no end record is left
-     * behind it whose comment ends exactly with [bytes]. Entry data, extra fields and comments may
-     * contain anything, also what looks like such a record, so this steps over all [entryCount]
-     * directory records first. If one of them is not recognizable, the directory is damaged rather
-     * than cut off, and only the [minDirectoryBytes] it needs at least are skipped. The other fields
-     * are not interpreted: readers differ in what they accept there.
+     * Whether [bytes] end inside the ZIP directory at [directoryOffset] or the end record behind it,
+     * rather than being complete with a damaged directory. Entry data, extra fields and comments may
+     * contain anything, also what looks like an end record, so where the [entryCount] directory
+     * records lead decides. Only if that is nowhere sensible, one of them must be damaged, and an end
+     * record that fits everything else known about the archive shows that nothing is missing.
+     *
+     * A damaged length can also lead exactly to the end of [bytes], as if the end record were cut
+     * off. It is not if it follows a directory of [builtDirectoryBytes], the size [build] gives it:
+     * records with the name and extra field of the local headers, and no comments.
      */
-    private fun isCutOff(bytes: ByteArray, entryCount: Int, directoryOffset: Long, minDirectoryBytes: Long): Boolean {
-        var endOffset = directoryOffset
-        for (record in 1..entryCount) {
-            if (endOffset + ZIP_DIRECTORY_SIGNATURE.size > bytes.size) return true
-            val at = endOffset.toInt()
-            if (!hasSignature(bytes, at, ZIP_DIRECTORY_SIGNATURE)) {
-                endOffset = directoryOffset + minDirectoryBytes
-                break
-            }
-            if (endOffset + ZIP_DIRECTORY_HEADER_BYTES > bytes.size) return true
-            // The sizes of the name, the extra field and the comment.
-            endOffset += ZIP_DIRECTORY_HEADER_BYTES + uint16(bytes, at + 28) + uint16(bytes, at + 30) + uint16(bytes, at + 32)
-            if (endOffset > bytes.size) return true
-        }
+    private fun isCutOff(bytes: ByteArray, entryCount: Int, directoryOffset: Long, builtDirectoryBytes: Long): Boolean {
         val latest = bytes.size - ZIP_END_BYTES
-        return (latest.toLong() downTo maxOf(endOffset, latest.toLong() - ZIP_MAX_COMMENT_BYTES)).none { offset ->
-            val at = offset.toInt()
-            at + uint16(bytes, at + 20) == latest && hasSignature(bytes, at, ZIP_END_SIGNATURE)
+        val end = directoryEnd(bytes, entryCount, directoryOffset)
+        if (end == bytes.size) {
+            val built = directoryOffset + builtDirectoryBytes
+            return built > latest || !isMatchingEnd(bytes, built.toInt(), entryCount, directoryOffset)
         }
+        if (end != null && hasSignature(bytes, end, ZIP_END_SIGNATURE)) return !isEnd(bytes, end)
+        if (end != null && hasSignature(bytes, end, ZIP64_END_SIGNATURE)) return (end..latest).none { isEnd(bytes, it) }
+        val earliest = maxOf(directoryOffset, latest.toLong() - ZIP_MAX_COMMENT_BYTES)
+        return (latest.toLong() downTo earliest).none { isMatchingEnd(bytes, it.toInt(), entryCount, directoryOffset) }
+    }
+
+    /** Where the [entryCount] directory records from [directoryOffset] on end, or null if they are not all in [bytes]. */
+    private fun directoryEnd(bytes: ByteArray, entryCount: Int, directoryOffset: Long): Int? {
+        var end = directoryOffset
+        repeat(entryCount) {
+            if (end + ZIP_DIRECTORY_HEADER_BYTES > bytes.size) return null
+            val at = end.toInt()
+            if (!hasSignature(bytes, at, ZIP_DIRECTORY_SIGNATURE)) return null
+            // The sizes of the name, the extra field and the comment.
+            end += ZIP_DIRECTORY_HEADER_BYTES + uint16(bytes, at + 28) + uint16(bytes, at + 30) + uint16(bytes, at + 32)
+        }
+        return if (end <= bytes.size) end.toInt() else null
+    }
+
+    /** Whether an end record is [at] this offset whose comment ends exactly with [bytes]. */
+    private fun isEnd(bytes: ByteArray, at: Int): Boolean =
+        hasSignature(bytes, at, ZIP_END_SIGNATURE) && at + ZIP_END_BYTES <= bytes.size &&
+            at + ZIP_END_BYTES + uint16(bytes, at + 20) == bytes.size
+
+    /**
+     * [isEnd], for an archive on one disk with [entryCount] entries, whose directory starts at
+     * [directoryOffset] and reaches up to this record, or up to the ZIP64 one it belongs to.
+     */
+    private fun isMatchingEnd(bytes: ByteArray, at: Int, entryCount: Int, directoryOffset: Long): Boolean {
+        if (!isEnd(bytes, at) || uint16(bytes, at + 4) != 0 || uint16(bytes, at + 6) != 0) return false
+        if (listOf(at + 8, at + 10).any { uint16(bytes, it) != entryCount && uint16(bytes, it) != 0xFFFF }) return false
+        val fields = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        fun uint32(offset: Int) = fields.getInt(offset).toLong() and 0xFFFFFFFFL
+        if (uint32(at + 16) == directoryOffset && uint32(at + 12) == at - directoryOffset) return true
+
+        val locator = at - ZIP64_LOCATOR_BYTES
+        if (locator < directoryOffset || !hasSignature(bytes, locator, ZIP64_LOCATOR_SIGNATURE)) return false
+        val zip64 = fields.getLong(locator + 8)
+        if (zip64 !in directoryOffset..locator.toLong() - ZIP64_END_BYTES) return false
+        val zip64At = zip64.toInt()
+        return hasSignature(bytes, zip64At, ZIP64_END_SIGNATURE) &&
+            fields.getLong(zip64At + 24) == entryCount.toLong() && fields.getLong(zip64At + 32) == entryCount.toLong() &&
+            fields.getLong(zip64At + 40) == zip64 - directoryOffset && fields.getLong(zip64At + 48) == directoryOffset
     }
 
     private fun uint16(bytes: ByteArray, at: Int): Int =
         (bytes[at].toInt() and 0xFF) or ((bytes[at + 1].toInt() and 0xFF) shl 8)
 
     private fun hasSignature(bytes: ByteArray, at: Int, signature: ByteArray): Boolean =
-        signature.indices.all { bytes[at + it] == signature[it] }
+        at + signature.size <= bytes.size && signature.indices.all { bytes[at + it] == signature[it] }
 
     /** All bytes of [archive]. Throws a plain [IOException] unless exactly its size could be read. */
     private fun readWhole(archive: File, maxArchiveBytes: Long): ByteArray =
@@ -522,8 +557,12 @@ object CloudBackupSnapshotCodec {
     private const val ZIP_DIRECTORY_HEADER_BYTES = 46
     private const val ZIP_END_BYTES = 22
     private const val ZIP_MAX_COMMENT_BYTES = 0xFFFF
+    private const val ZIP64_END_BYTES = 56
+    private const val ZIP64_LOCATOR_BYTES = 20
     private val ZIP_DIRECTORY_SIGNATURE = byteArrayOf(0x50, 0x4B, 0x01, 0x02)
     private val ZIP_END_SIGNATURE = byteArrayOf(0x50, 0x4B, 0x05, 0x06)
+    private val ZIP64_END_SIGNATURE = byteArrayOf(0x50, 0x4B, 0x06, 0x06)
+    private val ZIP64_LOCATOR_SIGNATURE = byteArrayOf(0x50, 0x4B, 0x06, 0x07)
     private val SHA256_HEX = Regex("[0-9a-f]{64}")
     private val ASSIGNMENT = Regex("<string name=\"assigned_[0-9a-f]{64}\">[0-9a-fA-F]{64}</string>")
     private val EMPTY_PREFERENCES = Regex("\\s*<\\?xml[^<>]*\\?>\\s*<map\\s*(/>|>\\s*</map>)\\s*")

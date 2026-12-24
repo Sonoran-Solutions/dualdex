@@ -111,6 +111,7 @@ internal class BackupTestTree(root: File) {
      * [zip] with 5,000 more bytes in the directory record of every entry, as its extra field or its
      * [asComment]. They contain ZIP end records whose comments end exactly where the archive does
      * without its last byte, without its own end record, and cut off inside the last directory record.
+     * The first two in the last extra field also match the archive in every other field.
      */
     fun withEndRecordsInDirectory(zip: ByteArray, asComment: Boolean = false): ByteArray {
         val filler = ByteArray(5000)
@@ -135,8 +136,41 @@ internal class BackupTestTree(root: File) {
             }
         }
         val bytes = out.toByteArray()
-        check(bytes.copyOfRange(bytes.size - 22 - filler.size, bytes.size - 22).contentEquals(filler))
+        val lastFiller = bytes.size - 22 - filler.size
+        check(bytes.copyOfRange(lastFiller, bytes.size - 22).contentEquals(filler))
+        val end = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val (counts, directory) = end.getInt(bytes.size - 14) to end.getInt(bytes.size - 6)
+        // `ZipFile` rejects comments that are not UTF-8, which these numbers are not.
+        if (!asComment) for (at in listOf(4920, 4960).map { lastFiller + it }) {
+            end.putInt(at + 8, counts).putInt(at + 12, at - directory).putInt(at + 16, directory)
+        }
         return bytes
+    }
+
+    /**
+     * [zip], as [CloudBackupSnapshotCodec.build] writes it, with one length in its directory changed
+     * at a time. No other byte differs, so every save and the end record are intact.
+     */
+    fun withDamagedDirectoryLengths(zip: ByteArray): Map<String, ByteArray> {
+        val fields = ByteBuffer.wrap(zip).order(ByteOrder.LITTLE_ENDIAN)
+        val end = zip.size - 22
+        val records = generateSequence(fields.getInt(end + 16)) { at ->
+            at + 46 + fields.getShort(at + 28) + fields.getShort(at + 30) + fields.getShort(at + 32)
+        }.takeWhile { it < end }.toList()
+        check(records.size == fields.getShort(end + 10).toInt() && records.all { fields.getInt(it) == 0x02014b50 })
+        val damaged = LinkedHashMap<String, ByteArray>()
+        for ((index, record) in records.withIndex()) {
+            for ((name, field) in listOf("name" to 28, "extra" to 30, "comment" to 32)) {
+                // For the last record, 22 leads exactly to the end of the archive and 23 beyond it.
+                for (more in listOf(1, 4, 21, 22, 23, 0x4000)) {
+                    val length = (fields.getShort(record + field) + more).toShort()
+                    damaged["record $index, $name +$more"] = zip.copyOf().also {
+                        ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).putShort(record + field, length)
+                    }
+                }
+            }
+        }
+        return damaged
     }
 
     fun source(path: String, bytes: ByteArray, modified: Long = 1_700_000_000_000) =

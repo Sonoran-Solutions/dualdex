@@ -112,7 +112,11 @@ internal fun parseCalcResponseJson(
         )
     }
 
-    val rangeArray = resObj.optJSONArray(if (isAddon) "damage" else "range") ?: JSONArray()
+    // `damage` lists every roll (16, or Psywave's 101); `range` is only its two endpoints. The generic
+    // engine can also answer with a scalar or with one array per hit, which are not a flat roll list.
+    val damageArray = resObj.optJSONArray("damage")
+        ?.takeIf { rolls -> isAddon || (0 until rolls.length()).none { rolls.opt(it) !is Int } }
+    val rangeArray = damageArray ?: (if (isAddon) null else resObj.optJSONArray("range")) ?: JSONArray()
     val rangeList = mutableListOf<Int>()
     for (i in 0 until rangeArray.length()) {
         if (isAddon) {

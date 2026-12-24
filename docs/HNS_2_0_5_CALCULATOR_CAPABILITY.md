@@ -3541,10 +3541,10 @@ Full record: [HNS_POST_BETA_CALC_SLICE.md](HNS_POST_BETA_CALC_SLICE.md) section 
 
 | Mechanic | Now | Required observed operands |
 |---|---|---|
-| Guillotine, Horn Drill, Fissure, Sheer Cold | target's current HP if it lands; exact zero for a higher-level target, effective Sturdy or type immunity; accuracy excluded and stated | both levels, target HP, both effective abilities |
+| Guillotine, Horn Drill, Fissure, Sheer Cold | target's current HP if the hit succeeds and no survival effect applies; exact zero for a higher-level target, effective Sturdy or type immunity; accuracy excluded and stated (No Guard skips it) | both levels, target HP, both effective abilities |
 | Psywave | 101 equally likely values, `max(1, level * 50..150 / 100)` | attacker level |
 | Multi-strike moves | 28 more abilities accepted on the attacker only | unchanged from slices 12–14 |
-| Contact multi-strikes before the foe commits a move | accepted when the foe's own party record rules out Beak Blast | slot- and personality-matched record, untransformed foe, no protection |
+| Contact multi-strikes before the foe commits a move | accepted when the foe's own party record rules out Beak Blast, Mimic, Sketch and Mirror Move | slot- and personality-matched record, untransformed foe, no protection |
 
 Singles only for the multi-strike rows. The census lead coverage on its neutral baseline is 1202/1302
 (92.3%); part of the change from 78.6% is the baseline now expressing the observed

@@ -72,7 +72,8 @@ object HnsRepeatedStrikeAuthority {
     /**
      * `gChosenMoveByBattler` is only ever written from the battler's own move slots, and those are
      * copied from its party record. Transform, Mimic and Sketch are the only paths that make them
-     * differ, so an untransformed defender whose record holds none of those moves cannot select Beak Blast.
+     * differ, and Mirror Move is the only move that can call Mimic. An untransformed defender whose
+     * record holds none of those moves therefore cannot select Beak Blast.
      */
     private fun selectableMovesExcludeBeakBlast(live: CalcHnsLiveBattleState): Boolean {
         val moves = live.defenderRecordMoves ?: return false

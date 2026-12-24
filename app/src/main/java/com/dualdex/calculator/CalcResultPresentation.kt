@@ -26,6 +26,21 @@ data class CalcResultPresentation(
         fun criticalHitSuffix(request: DamageCalculationRequest): String =
             if (request.move.isCrit) " [Critical Hit!]" else ""
 
+        private const val LISTED_ROLLS = 16
+
+        /**
+         * The roll list with its real count. Up to 16 rolls are listed in full; a longer list
+         * (Psywave's 101) shows its interval and evenly spaced samples, since every roll is equally likely.
+         */
+        fun rollSummary(response: DamageCalculationResponse): String {
+            val rolls = response.repeatedStrike?.firstStrikeRolls ?: response.range
+            val label = "${if (response.repeatedStrike != null) "First-strike rolls" else "Damage Rolls"} (${rolls.size})"
+            if (rolls.size <= LISTED_ROLLS) return "$label: [${rolls.joinToString(", ")}]"
+            val step = (rolls.size - 1) / 10
+            val samples = (rolls.indices step step).joinToString(", ") { rolls[it].toString() }
+            return "$label: ${rolls.first()}–${rolls.last()}, equally likely (every ${step}th: $samples)"
+        }
+
         /** Prefix used for a calculation whose inputs and rules are both fully covered. */
         const val VERIFIED_PREFIX = "✅ Verified"
 

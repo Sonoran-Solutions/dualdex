@@ -8,7 +8,8 @@ re-derives that from the pinned source and refuses to emit an ability any handle
 between-strike window names.
 
 It also emits the facts behind the MOVE_NONE contact proof: which moves have Beak Blast's effect,
-and which moves can rewrite a battler's own move slots (so the party record stops describing them).
+and which moves can rewrite a battler's own move slots (so the party record stops describing them),
+either directly (Mimic, Sketch) or by calling a move that does (Mirror Move).
 
     generate_hns_strike_role_stability.py --upstream-dir DIR           # regenerate
     generate_hns_strike_role_stability.py --upstream-dir DIR --check   # byte-for-byte source check
@@ -23,7 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from generate_hns_move_effects import (  # noqa: E402
-    PINNED_COMMIT, _entry_body, _extract_c_function, parse_move_enum, verify_git_commit)
+    PINNED_COMMIT, _entry_body, _extract_c_function, _source_macro, parse_move_enum, verify_git_commit)
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT = ROOT / "tools/hns-move-mechanics/hns_strike_role_stability.json"
@@ -50,6 +51,34 @@ CHOSEN_MOVE_WRITERS = {
     "src/battle_main.c": ["MOVE_NONE", "MOVE_NONE", "gBattleMons[battler].volatiles.encoredMove", "GetBattlerChosenMove(battler)"],
     "src/recorded_battle.c": ["GetBattlerChosenMove(battler)"],
 }
+# Every assignment to a battle move slot in src/: AI simulation, the player's own reorder (live and
+# replayed), a script command nothing uses, then Mimic and Sketch. Transform copies the whole struct.
+MOVE_SLOT_WRITERS = {
+    "src/battle_ai_util.c": ["0", "gAiThinkingStruct->saved[battlerId].moves[moveIndex]"],
+    "src/battle_controller_player.c": ["moveInfo->moves[i]"],
+    "src/battle_script_commands.c": ["bufferPoke->moves[i]", "gLastMoves[gBattlerTarget]", "gLastPrintedMoves[gBattlerTarget]"],
+    "src/recorded_battle.c": ["movePp.moves[j]"],
+}
+# The only effects whose script runs one of those two commands.
+SLOT_WRITER_EFFECTS = {"mimicattackcopy": "EFFECT_MIMIC", "copymovepermanently": "EFFECT_SKETCH"}
+# Every way one move runs another: the disobedience slot pick (own slots), CancelerCallSubmove, Dancer, Instruct.
+CALLED_MOVE_WRITERS = {
+    "src/battle_move_resolution.c": ["gBattleMons[ctx->battlerAtk].moves[gCurrMovePos]", "calledMove"],
+    "src/battle_script_commands.c": ["move"],
+    "src/battle_util.c": ["move"],
+}
+# CancelerCallSubmove's callers: (function that filters the called move, the ban flag it reads).
+SUBMOVE_CALLERS = {
+    "EFFECT_MIRROR_MOVE": ("MoveEndMirrorMove", "mirrorMoveBanned"),
+    "EFFECT_METRONOME": ("InvalidMetronomeMove", "metronomeBanned"),
+    "EFFECT_ASSIST": ("GetAssistMove", "assistBanned"),
+    "EFFECT_SLEEP_TALK": ("GetSleepTalkMove", "sleepTalkBanned"),
+    "EFFECT_COPYCAT": ("GetCopycatMove", "copycatBanned"),
+    "EFFECT_ME_FIRST": ("GetMeFirstMove", None),  # refuses every status move
+    "EFFECT_NATURE_POWER": ("GetNaturePowerMove", None),  # a fixed table
+}
+# Flags through which Dancer, Instruct, Snatch and Magic Coat/Bounce could run a move for another battler.
+FOREIGN_USE_FLAGS = ("danceMove", "snatchAffected", "magicCoatAffected")
 
 
 def digest(text):
@@ -86,15 +115,80 @@ def between_strike_window(resolution, util):
     return [state for state, _ in window], bodies
 
 
-def chosen_move_writers(upstream):
+def writers(upstream, target):
+    """Every right-hand side assigned to the lvalue matching `target`, by source file."""
     found = {}
     for path in sorted((upstream / "src").rglob("*.c")):
         text = path.read_text(encoding="utf-8", errors="replace")
-        values = re.findall(r"gChosenMoveByBattler\[[^\]]+\]\s*=(?!=)\s*([^;]+);", text)
-        values = [re.sub(r"\s+", " ", v).strip() for v in values if v.strip() != "{0}"]  # the definition
+        values = re.findall(target + r"\s*=(?!=)\s*([^;]+);", text)
+        values = [re.sub(r"\s+", " ", v).strip() for v in values if v.strip() != "{0}"]  # a definition
         if values:
             found[str(path.relative_to(upstream))] = values
     return found
+
+
+def move_flag(body, name):
+    """A gMovesInfo boolean under B_UPDATED_MOVE_FLAGS = GEN_LATEST; anything not understood is an error."""
+    values = re.findall(r"^\s*\." + name + r"\s*=\s*(.+?),\s*(?://.*)?$", body, re.M)
+    if not values:
+        return False
+    if len(values) != 1:
+        raise ValueError(f"Duplicate .{name}")
+    if values[0] in ("TRUE", "FALSE"):
+        return values[0] == "TRUE"
+    comparison = r"B_UPDATED_MOVE_FLAGS (>=|<) GEN_[1-9]"
+    if not re.fullmatch(comparison + r"|\(" + comparison + r"(?: \|\| " + comparison + r")*\)", values[0]):
+        raise ValueError(f"Unreviewed .{name} expression: {values[0]}")
+    # GEN_LATEST is at least every named generation, so `>=` holds and `<` does not.
+    return ">=" in values[0]
+
+
+def slot_rewriting_callers(bodies, effects, rewriters):
+    """Submove callers that can end up running one of `rewriters`, directly or through another caller."""
+    callers = {effects[effect][0]: flag for effect, (_, flag) in SUBMOVE_CALLERS.items() if flag}
+    reached = set(rewriters)
+    while True:
+        found = {caller for caller, flag in callers.items()
+                 if any(not move_flag(bodies[move], flag) for move in reached - {caller})}
+        if found <= reached:
+            return sorted(reached - set(rewriters))
+        reached |= found
+
+
+def audit_submoves(upstream, resolution, bodies, effects):
+    """Prove the caller table above is the whole set and return the moves that can rewrite a slot indirectly."""
+    called = writers(upstream, r"\bgCalledMove")
+    called.pop("src/battle_main.c", None)  # the definition, checked below
+    if called != CALLED_MOVE_WRITERS:
+        raise ValueError(f"Changed gCalledMove writers: {called}")
+    if not re.search(r"\bgCalledMove = 0;", (upstream / "src/battle_main.c").read_text(encoding="utf-8")):
+        raise ValueError("Changed gCalledMove definition")
+    canceler = _extract_c_function(resolution, "CancelerCallSubmove")
+    if sorted(re.findall(r"case (EFFECT_\w+):", canceler)) != sorted(SUBMOVE_CALLERS):
+        raise ValueError("Changed submove-calling effects")
+    filters = {name: _extract_c_function(resolution, name) for name, _ in SUBMOVE_CALLERS.values()}
+    for effect, (name, flag) in SUBMOVE_CALLERS.items():
+        if len(effects.get(effect, [])) != 1:
+            raise ValueError(f"{effect} must belong to exactly one move")
+        if flag and f"IsMove{flag[0].upper()}{flag[1:]}(" not in filters[name]:
+            raise ValueError(f"{name} no longer reads .{flag}")
+    if not re.search(r"if \(IsBattleMoveStatus\(move\)[^{]*\)\s*return MOVE_NONE;", filters["GetMeFirstMove"]):
+        raise ValueError("Me First no longer refuses status moves")
+    rewriters = [move for effect in SLOT_WRITER_EFFECTS.values() for move in effects.get(effect, [])]
+    if len(rewriters) != 2:
+        raise ValueError(f"Changed move-slot rewriting moves: {rewriters}")
+    callers = slot_rewriting_callers(bodies, effects, rewriters)
+    environments = (upstream / "src/data/battle_environment.h").read_text(encoding="utf-8")
+    for move in rewriters + callers:
+        if re.search(r"\b" + move + r"\b", filters["GetNaturePowerMove"] + environments):
+            raise ValueError(f"Nature Power can call {move}")
+        if not re.search(r"\.category\s*=\s*DAMAGE_CATEGORY_STATUS,", bodies[move]):
+            raise ValueError(f"Me First can call {move}")
+        if flags := [flag for flag in FOREIGN_USE_FLAGS if move_flag(bodies[move], flag)]:
+            raise ValueError(f"Another battler can run {move}: {flags}")
+        if not move_flag(bodies[move], "instructBanned"):
+            raise ValueError(f"Instruct can repeat {move}")
+    return rewriters, callers, {"CancelerCallSubmove": canceler, **filters}
 
 
 def derive(upstream):
@@ -115,26 +209,35 @@ def derive(upstream):
     if missing := [a for a in sorted(claimed) if not re.search(r"\b" + a + r"\b", ability_enum)]:
         raise ValueError(f"Unknown pinned abilities: {missing}")
 
-    if chosen_move_writers(upstream) != CHOSEN_MOVE_WRITERS:
-        raise ValueError(f"Changed gChosenMoveByBattler writers: {chosen_move_writers(upstream)}")
-    # Mimic and Sketch are the only scripted replacements of a battler's own slot; Transform is a volatile.
-    if len(re.findall(r"gBattleMons\[gBattlerAttacker\]\.moves\[gCurrMovePos\]\s*=(?!=)", scripts)) != 2:
-        raise ValueError("Changed battle move-slot writers")
+    if (found := writers(upstream, r"gChosenMoveByBattler\[[^\]]+\]")) != CHOSEN_MOVE_WRITERS:
+        raise ValueError(f"Changed gChosenMoveByBattler writers: {found}")
+    if (found := writers(upstream, r"gBattleMons\[[^\]]+\]\.moves\[[^\]]+\]")) != MOVE_SLOT_WRITERS:
+        raise ValueError(f"Changed battle move-slot writers: {found}")
+    battle_scripts = "\n".join(p.read_text(encoding="utf-8") for p in sorted((upstream / "data").glob("battle_scripts*.s")))
+    for command, uses in (*((command, 1) for command in SLOT_WRITER_EFFECTS), ("updatebattlermoves", 0)):
+        if len(re.findall(r"^\s*" + command + r"\b", battle_scripts, re.M)) != uses:
+            raise ValueError(f"Changed uses of {command}")
+    if _source_macro(read("include/config/battle.h"), "B_UPDATED_MOVE_FLAGS") != "GEN_LATEST":
+        raise ValueError("Changed B_UPDATED_MOVE_FLAGS")
     ids = parse_move_enum(read("include/constants/moves.h"))
     lines = read("src/data/moves_info.h").splitlines()
+    move_bodies = {name: "\n".join(body) for name, body in _entry_body(lines, 0, len(lines))}
     by_effect = {}
-    for name, body in _entry_body(lines, 0, len(lines)):
-        if match := re.search(r"\.effect\s*=\s*(EFFECT_\w+)", "\n".join(body)):
-            by_effect.setdefault(match.group(1), []).append(ids[name])
-    moves = lambda *effects: sorted(i for effect in effects for i in by_effect.get(effect, []))
-    beak, rewriters = moves("EFFECT_BEAK_BLAST"), moves("EFFECT_MIMIC", "EFFECT_SKETCH")
-    if len(beak) != 1 or len(rewriters) != 2:
-        raise ValueError(f"Changed Beak Blast or move-slot rewriting moves: {beak} {rewriters}")
+    for name, body in move_bodies.items():
+        if match := re.search(r"\.effect\s*=\s*(EFFECT_\w+)", body):
+            by_effect.setdefault(match.group(1), []).append(name)
+    beak = [ids[name] for name in by_effect.get("EFFECT_BEAK_BLAST", [])]
+    if len(beak) != 1:
+        raise ValueError(f"Changed Beak Blast moves: {beak}")
+    rewriters, callers, submove_bodies = audit_submoves(upstream, resolution, move_bodies, by_effect)
     return {
         "pinnedCommit": PINNED_COMMIT,
         "attackerStableAbilityIds": ability_ids(),
         "beakBlastMoveIds": beak,
-        "moveSlotRewritingMoveIds": rewriters,
+        # Everything the MOVE_NONE proof must bar; the caller subset is listed separately for review.
+        "moveSlotRewritingMoveIds": sorted(ids[name] for name in rewriters + callers),
+        "moveSlotRewritingCallerIds": sorted(ids[name] for name in callers),
+        "submoveCallerSha256": {name: digest(body) for name, body in submove_bodies.items()},
         "betweenStrikeStates": states,
         "attackerAbilityDispatch": sorted(ATTACKER_DISPATCH),
         "windowExceptions": WINDOW_EXCEPTIONS,
@@ -163,7 +266,7 @@ object Hns205StrikeRoleStability {{
     /** Abilities that change no damage operand between strikes when the ATTACKER holds them. */
     val attackerStableAbilityIds: Set<Int> = setOf({ints("attackerStableAbilityIds")})
     val beakBlastMoveIds: Set<Int> = setOf({ints("beakBlastMoveIds")})
-    /** Mimic and Sketch: a battler knowing one may hold moves its party record does not list. */
+    /** Mimic, Sketch and every move that can call one (Mirror Move): a battler knowing one may hold moves its party record does not list. */
     val moveSlotRewritingMoveIds: Set<Int> = setOf({ints("moveSlotRewritingMoveIds")})
 }}
 """

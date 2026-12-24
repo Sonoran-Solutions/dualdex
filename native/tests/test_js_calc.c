@@ -4812,9 +4812,26 @@ static const hns_wave4_case HNS_WAVE4[] = {
     {"w5_guillotine_ghost", W5_GUILLOTINE, 0, "", W5_TYPES("Ghost"), "", 0, 0, 1.0, 0, 0},
     {"w5_fissure_flying", W5_FISSURE, 0, "", W5_TYPES("Flying"), "", 0, 0, 1.0, 0, 0},
     {"w5_sheer_cold_ice", W5_SHEER_COLD, 0, "", W5_TYPES("Ice"), "", 0, 0, 1.0, 0, 0},
+    /* Iron Ball removes only the Flying immunity (src/battle_util.c:8410), never the level or Sturdy check. */
+#define W5_GROUNDED W5_TYPES("Flying") W4_HELD("484", "HOLD_EFFECT_IRON_BALL")
+    {"w5_fissure_iron_ball_higher_level", W5_FISSURE, 0, "", W5_GROUNDED "\"level\":51,", "", 0, 0, 1.0, 0, 0},
+    {"w5_fissure_iron_ball_sturdy", W5_FISSURE, 0, "", W5_GROUNDED W5_STURDY, "", 0, 0, 1.0, 0, 0},
+    {"w5_fissure_iron_ball_higher_level_sturdy", W5_FISSURE, 0, "", W5_GROUNDED W5_STURDY "\"level\":51,", "", 0, 0, 1.0, 0, 0},
+    {"w5_fissure_iron_ball", W5_FISSURE, 0, "", W5_GROUNDED, "", W4_FIXED(200), 0, 1.0, 0, 0},
     {"w5_fissure_forged_id", W5_OHKO("89", "Fissure", "false", "Ground", "Physical"), 0, "", "", "", -1, 0, 1.0, 0, 0},
     {"w5_fissure_level_out_of_domain", W5_FISSURE, 0, "", "\"level\":101,", "", -1, 0, 1.0, 0, 0},
     {"w5_fissure_hp_unread", W5_FISSURE, 0, "", "\"hpAtHit\":null,", "", -1, 0, 1.0, 0, 0},
+    /* An unread level is never level 50. */
+    {"w5_fissure_target_level_null", W5_FISSURE, 0, "", "\"level\":null,", "", -1, 0, 1.0, 0, 0},
+    {"w5_fissure_target_level_zero", W5_FISSURE, 0, "", "\"level\":0,", "", -1, 0, 1.0, 0, 0},
+    {"w5_fissure_level_absent", W5_FISSURE, 0, "", "", "", -1, 0, 1.0, 0, 0, "\"level\":50,"},
+#define W5_PSYWAVE \
+    W4_MOVE("149", "Psywave", "EFFECT_PSYWAVE", W4_FAM("FIXED_SINGLE_HIT_FIXED_DAMAGE"), "false", "false", "", "", "1", "Psychic", "Special")
+    {"w5_psywave_level_null", W5_PSYWAVE, 0, "\"level\":null,", "", "", -1, 0, 1.0, 0, 0},
+    {"w5_psywave_level_zero", W5_PSYWAVE, 0, "\"level\":0,", "", "", -1, 0, 1.0, 0, 0},
+    {"w5_psywave_level_absent", W5_PSYWAVE, 0, "", "", "", -1, 0, 1.0, 0, 0, "\"level\":50,"},
+    {"w5_guillotine_live_max_invalid", W5_GUILLOTINE, 0, "", "\"maxHpAtHit\":199,", "", -1, 0, 1.0, 0, 0},
+    {"w5_guillotine_no_guard", W5_GUILLOTINE, 0, "", W4_ABILITY("99", "No Guard"), "", W4_FIXED(200), 0, 1.0, 0, 0},
 };
 
 /* CalcMoveBasePower as the response reports it: never the placeholder, and before every modifier. */
@@ -4825,11 +4842,18 @@ static const struct { const char* id; long power; } HNS_WAVE4_POWER[] = {
     {"w4_return_102", 102}, {"w4_knock_off_item", 65}, {"w4_dragon_tail_doubles_helped", 60},
 };
 
+/* What a one-hit KO result says about itself: the observed 200 HP maximum and a conditional scope. */
+static const struct { const char* id; const char* percent; int accuracy; } HNS_WAVE5_REPORT[] = {
+    {"w5_guillotine", "200-200 (100.0 - 100.0%)", 1},
+    {"w5_horn_drill_wounded", "137-137 (68.5 - 68.5%)", 1},
+    {"w5_guillotine_no_guard", "200-200 (100.0 - 100.0%)", 0},
+};
+
 /* json_lite and QuickJS both keep the LAST duplicate member, so each case's extra members are
  * appended after the neutral ones they override. */
 static void check_hns_wave4_moves(void) {
     static char request[8192];
-    size_t powers_checked = 0;
+    size_t powers_checked = 0, reports_checked = 0;
     for (size_t i = 0; i < sizeof(HNS_WAVE4) / sizeof(HNS_WAVE4[0]); i++) {
         const hns_wave4_case* c = &HNS_WAVE4[i];
         g_fixture = c->id;
@@ -4874,6 +4898,17 @@ static void check_hns_wave4_moves(void) {
             if (success && !rolls_equal(engine, expected))
                 printf("    got %g..%g, expected %ld..%ld\n", engine[0], engine[15], expected[0], expected[15]);
         }
+        for (size_t p = 0; success && p < sizeof(HNS_WAVE5_REPORT) / sizeof(HNS_WAVE5_REPORT[0]); p++) {
+            if (strcmp(HNS_WAVE5_REPORT[p].id, c->id) != 0) continue;
+            const char* desc = jl_str(jl_get(doc, "desc"));
+            const char* scope = jl_str(jl_get(doc, "damageScope"));
+            check_number("observed maximum HP", 200, jl_get(doc, "defenderMaxHP"));
+            check_condition("percentage of the observed maximum HP", desc && strstr(desc, HNS_WAVE5_REPORT[p].percent));
+            check_condition("scope is conditional on the hit", scope && strncmp(scope, "If the hit succeeds", 19) == 0);
+            check_condition("scope states accuracy only when it is rolled",
+                            scope && (strstr(scope, "Accuracy is") != NULL) == HNS_WAVE5_REPORT[p].accuracy);
+            reports_checked++;
+        }
         for (size_t p = 0; p < sizeof(HNS_WAVE4_POWER) / sizeof(HNS_WAVE4_POWER[0]); p++) {
             if (strcmp(HNS_WAVE4_POWER[p].id, c->id) != 0) continue;
             check_number("movePower", HNS_WAVE4_POWER[p].power, jl_get(doc, "movePower"));
@@ -4885,6 +4920,9 @@ static void check_hns_wave4_moves(void) {
     g_fixture = "w4_reported_power";
     check_condition("every reported-power case ran",
                     powers_checked == sizeof(HNS_WAVE4_POWER) / sizeof(HNS_WAVE4_POWER[0]));
+    g_fixture = "w5_reported_scope";
+    check_condition("every one-hit KO report case ran",
+                    reports_checked == sizeof(HNS_WAVE5_REPORT) / sizeof(HNS_WAVE5_REPORT[0]));
 }
 
 static void check_unbound_cfru(void) {

@@ -65,11 +65,25 @@
     "MOVEEND_HP_THRESHOLD_ITEMS_TARGET",
     "MOVEEND_MULTIHIT_MOVE"
   ],
+  "moveSlotRewritingCallerIds": [
+    119
+  ],
   "moveSlotRewritingMoveIds": [
     102,
+    119,
     166
   ],
   "pinnedCommit": "1f42b74dff0e9fe942419845d040663dd829a973",
+  "submoveCallerSha256": {
+    "CancelerCallSubmove": "20749121652606c024ee5fdada3ff8f84a557c94ffc687df10acbb6d6ef98434",
+    "GetAssistMove": "155a505ab680f40253b04a7fba943d3f5c830a6d7247aebe027ddebfe58cac16",
+    "GetCopycatMove": "6336ecf8c0ec73f0ca88f53ed0c60cfd6033f1d190f5b17aa8ac58e369357a2a",
+    "GetMeFirstMove": "ada237b45b87f6fd6aaafa19543adb269cc36a94908286893e28855a01b3982f",
+    "GetNaturePowerMove": "f1c382dc67fc7e26d3743d383157a2fab3b4c3b74d36b9aa33f76e034a936fc3",
+    "GetSleepTalkMove": "84f1b55a4e7d39a2aa5798f2f2dba1fc90780f3a88a0056a300635d157900a54",
+    "InvalidMetronomeMove": "b35b0134d71ab5aed998ee96ff588f1dc49fbdb47a1486d78978a182107a46c2",
+    "MoveEndMirrorMove": "da7661619e5a31b6b227645955b87563e60b6b9d4522a95cc892cd0d2208f8f9"
+  },
   "windowExceptions": {
     "ABILITY_VITAL_SPIRIT": "TryImmunityAbilityHealStatus cures sleep only; a sleeping attacker is refused"
   },

@@ -533,6 +533,7 @@ data class DamageCalculationResponse(
     val repeatedStrike: RepeatedStrikeResult? = null,
     val minDamage: Int = 0,
     val maxDamage: Int = 0,
+    /** Every damage roll the engine listed; only its two endpoints when it gave no flat roll list. */
     val range: List<Int> = emptyList(),
     val desc: String = "",
     val moveName: String = "",

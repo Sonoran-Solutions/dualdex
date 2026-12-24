@@ -58,13 +58,17 @@ class HnsPostBetaWave5Test {
     }
 
     private fun engine(requests: List<JSONObject>): List<JSONObject> {
-        val p = ProcessBuilder("node", File(root, "tools/calc-bundler/run_production_request.js").path,
-            File(root, "app/src/main/assets/calc_bundle.js").path).redirectErrorStream(true).start()
-        p.outputStream.bufferedWriter().use { it.write(JSONArray(requests).toString()) }
-        val text = p.inputStream.bufferedReader().readText()
-        assertEquals(text.take(500), 0, p.waitFor())
-        return JSONArray(text).let { a -> List(a.length(), a::getJSONObject) }
+        val answers = ArrayList<JSONObject>()
+        ShippedBundleStream.run(root, requests.asSequence().map { it.toString() }) { _, line -> answers += JSONObject(line) }
+        assertEquals("one answer per request", requests.size, answers.size)
+        return answers
     }
+
+    /** The response the app's own parser and execution gate hand to the screen. */
+    private fun shown(outcome: CalcRequestOutcome): DamageCalculationResponse =
+        CalcAuthorizedExecution.calculate(ready(outcome).verdict) { request ->
+            parseCalcResponseJson(request, engine(listOf(JSONObject(buildCalcRequestJson(request)))).single().toString())
+        }.also { assertTrue(it.error, it.success) }
 
     private fun json(outcome: CalcRequestOutcome) = JSONObject(buildCalcRequestJson(ready(outcome).request))
     private fun result(outcome: CalcRequestOutcome) =
@@ -101,14 +105,25 @@ class HnsPostBetaWave5Test {
     // ------------------------------------------------------------------ one-hit KO moves
 
     @Test
-    fun `one-hit KO moves remove exactly the current HP and say accuracy is excluded`() {
+    fun `one-hit KO moves deal exactly the current HP and say what the number is conditional on`() {
         for (move in ohkoMoves) {
             assertEquals(HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_FIXED_DAMAGE,
                 HnsMoveMechanicsRegistry.classify(checkNotNull(HeartAndSoul205DataPack.getMoveByName(move)).id).category)
             for (hp in listOf(1, 137, 200)) {
                 val answer = result(build(move, d = observation(false) { it.copy(hp = hp) }))
                 assertEquals(move, hp to hp, answer.getInt("minDamage") to answer.getInt("maxDamage"))
-                assertTrue(answer.getString("damageScope").contains("Accuracy"))
+                val scope = answer.getString("damageScope")
+                assertTrue(scope, scope.startsWith("If the hit succeeds") && scope.contains("not protected by a survival effect"))
+                assertTrue(scope, scope.contains("Accuracy is usually low and is not included"))
+                // The denominator is the observed maximum, never the one rebuilt from assumed IVs and EVs.
+                assertEquals(move, 200, answer.getInt("defenderMaxHP"))
+                val percent = String.format(java.util.Locale.ROOT, "%.1f", hp / 2.0)
+                assertTrue(answer.getString("desc"), answer.getString("desc").endsWith("$hp-$hp ($percent - $percent%)"))
+            }
+            for (noGuard in listOf(build(move, a = observation(true, "No Guard")), build(move, d = observation(false, "No Guard")))) {
+                val answer = result(noGuard)
+                assertEquals(200, answer.getInt("minDamage"))
+                assertFalse(answer.getString("damageScope"), answer.getString("damageScope").contains("Accuracy is"))
             }
             // No stat, item or power modifier reaches the fixed value.
             assertEquals(move, List(16) { 200 }, damage(build(move, a = observation(true, "Technician", "Life Orb"))))
@@ -136,6 +151,34 @@ class HnsPostBetaWave5Test {
             assertEquals("$move into $type", 0, damage(build(move, d = observation(false, types = listOf(type)))).last())
     }
 
+    /** Iron Ball removes only the Flying immunity (src/battle_util.c:8410); level and Sturdy still decide the KO. */
+    @Test
+    fun `Fissure into a grounded Flying target still obeys level and Sturdy`() {
+        fun fissure(level: Int, ability: String, item: String? = "Iron Ball") =
+            build("Fissure", d = observation(false, ability, item, listOf("Flying")), defenderLevel = level)
+        assertEquals(List(16) { 0 }, damage(fissure(51, "Insomnia")))
+        assertEquals(List(16) { 0 }, damage(fissure(50, "Sturdy")))
+        assertEquals(List(16) { 0 }, damage(fissure(51, "Sturdy")))
+        assertEquals(List(16) { 200 }, damage(fissure(50, "Insomnia")))
+        assertEquals("without the item", List(16) { 0 }, damage(fissure(50, "Insomnia", null)))
+        assertEquals(listOf("higher-level target", "Sturdy"), shown(fissure(51, "Sturdy")).immunityCauses.map { it.name })
+    }
+
+    @Test
+    fun `an absent or impossible level is refused instead of becoming level 50`() {
+        val requests = listOf("Guillotine", "Psywave", "Tackle").flatMap { move ->
+            listOf("attacker", "defender").flatMap { side ->
+                listOf(null, JSONObject.NULL, 0, -1, 101, 50.5, "50").map { level ->
+                    json(build(move)).apply { getJSONObject(side).put("level", level) }
+                }
+            }
+        }
+        for (answer in engine(requests)) {
+            assertFalse(answer.toString(), answer.getBoolean("success"))
+            assertTrue(answer.toString(), answer.getString("error").contains("level must be an integer from 1 to 100"))
+        }
+    }
+
     @Test
     fun `one-hit KO moves refuse unread operands`() {
         for (move in ohkoMoves) {
@@ -158,12 +201,33 @@ class HnsPostBetaWave5Test {
     fun `Psywave lists its 101 equally likely values`() {
         for (level in listOf(1, 50, 77, 100))
             assertEquals("L$level", (50..150).map { maxOf(1, level * it / 100) }, damage(build("Psywave", attackerLevel = level)))
-        val outcome = build("Psywave")
-        val response = CalcAuthorizedExecution.calculate(ready(outcome).verdict) { request ->
-            parseCalcResponseJson(request, engine(listOf(JSONObject(buildCalcRequestJson(request)))).single().toString())
-        }
-        assertEquals(response.error, listOf(25, 75), response.range)
+        val response = shown(build("Psywave"))
+        assertEquals("the app keeps every roll", (50..150).map { 50 * it / 100 }, response.range)
+        assertEquals(25 to 75, response.minDamage to response.maxDamage)
+        assertEquals(200, response.defenderMaxHP)
+        assertEquals("Damage Rolls (101): 25–75, equally likely (every 10th: 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75)",
+            CalcResultPresentation.rollSummary(response))
         assertEquals(0, damage(build("Psywave", d = observation(false, types = listOf("Dark")))).last())
+    }
+
+    @Test
+    fun `the roll summary counts the rolls it was given`() {
+        val tackle = shown(build("Tackle"))
+        assertEquals(damage(build("Tackle")), tackle.range)
+        assertEquals("Damage Rolls (16): [${tackle.range.joinToString(", ")}]", CalcResultPresentation.rollSummary(tackle))
+        val kick = shown(build("Double Kick"))
+        assertTrue(kick.range.isEmpty())
+        assertTrue(CalcResultPresentation.rollSummary(kick).startsWith("First-strike rolls (16): ["))
+        // The generic engine answers a fixed-damage move with one value, and may nest one list per hit.
+        val vanilla = DamageCalculationRequest(attacker = CalcPokemonInput("Gengar"), defender = CalcPokemonInput("Snorlax"),
+            move = CalcMoveInput("Night Shade"))
+        fun parsed(damage: String) = parseCalcResponseJson(vanilla,
+            """{"success":true,"damage":$damage,"range":[40,50],"minDamage":40,"maxDamage":50}""").range
+        assertEquals(listOf(50), parsed("[50]"))
+        assertEquals("a scalar falls back to the endpoints", listOf(40, 50), parsed("50"))
+        assertEquals("nested hits fall back to the endpoints", listOf(40, 50), parsed("[[20,25],[20,25]]"))
+        assertEquals("Damage Rolls (1): [50]",
+            CalcResultPresentation.rollSummary(DamageCalculationResponse(success = true, range = listOf(50))))
     }
 
     // ------------------------------------------------------------------ multi-strike stability
@@ -204,6 +268,8 @@ class HnsPostBetaWave5Test {
                 build(move, d = observation(false) { it.copy(personality = 1234) }), unknown)
             refused("$move transformed", build(move, d = observation(false) { it.copy(volatileTransformed = true) }))
             for ((label, moves) in listOf("Beak Blast" to record(33, 653, 0, 0), "Mimic" to record(33, 102, 0, 0),
+                // Mirror Move can call a failed Mimic and copy Beak Blast over its own battle slot.
+                "Mirror Move" to record(119, 33, 0, 0),
                 "Sketch" to record(166, 0, 0, 0), "empty" to record(0, 0, 0, 0), "out of domain" to record(33, 5000, 0, 0)))
                 refused("$move $label", build(move, record = moves), unknown)
             // A committed selection still decides on its own, and protection is still required to be absent.
@@ -215,6 +281,7 @@ class HnsPostBetaWave5Test {
         val forgeries = listOf<(JSONObject) -> Unit>({ it.remove("hnsRecordMoves") },
             { it.put("hnsRecordMoves", JSONArray(listOf(33, 653, 0, 0))) },
             { it.put("hnsRecordMoves", JSONArray(listOf(33, 102, 0, 0))) },
+            { it.put("hnsRecordMoves", JSONArray(listOf(119, 33, 0, 0))).put("hnsChosenMove", 0).put("hnsTransformed", false) },
             { it.put("hnsRecordMoves", JSONArray(listOf(33))) }, { it.put("hnsTransformed", true) })
         for (answer in engine(forgeries.map { edit -> JSONObject(base.toString()).apply { edit(getJSONObject("defender")) } }))
             assertFalse(answer.toString(), answer.getBoolean("success"))

@@ -39,7 +39,7 @@ MOVES = {  # id: (symbol, name, type, category, contact)
 }
 HP_VALUES = (1, 7, 100, 200, 714)
 LEVEL_PAIRS = ((1, 1), (50, 50), (50, 51), (51, 50), (100, 1), (1, 100), (100, 100), (99, 100))
-STURDY, MOLD_BREAKER, INSOMNIA = 5, 104, 15
+STURDY, MOLD_BREAKER, INSOMNIA, NO_GUARD = 5, 104, 15, 99
 
 HARNESS = r"""
 #include <stdint.h>
@@ -150,17 +150,20 @@ def generate(upstream: Path) -> dict:
 
 
 def request(move_id: int, atk_level: int, def_level: int, hp: int, def_ability: int, *, mold_breaker=False,
-            shield=False, def_types=("Water",)) -> dict:
+            shield=False, iron_ball=False, no_guard=False, def_types=("Water",)) -> dict:
     _, name, move_type, category, contact = MOVES[move_id]
-    shield_item = {"hnsRawItemId": 758, "hnsEmbargo": False} if shield else {}
+    item, item_id, effect = (("Ability Shield", 758, "HOLD_EFFECT_ABILITY_SHIELD") if shield else
+                             ("Iron Ball", 484, "HOLD_EFFECT_IRON_BALL") if iron_ball else (None, None, None))
+    atk_ability, atk_ability_id = (("Mold Breaker", MOLD_BREAKER) if mold_breaker else
+                                   ("No Guard", NO_GUARD) if no_guard else ("Insomnia", INSOMNIA))
     req = make_req(
         move_id=move_id, move_name=name, move_effect="EFFECT_PSYWAVE" if move_id == 149 else "EFFECT_OHKO",
         move_family="FIXED_SINGLE_HIT_FIXED_DAMAGE", move_type=move_type, move_category=category, move_power=1,
         makes_contact=contact, atk_level=atk_level, def_hp=hp, def_max_hp=max(hp, 714), def_types=list(def_types),
-        atk_ability="Mold Breaker" if mold_breaker else "Insomnia", atk_ability_id=MOLD_BREAKER if mold_breaker else INSOMNIA,
+        atk_ability=atk_ability, atk_ability_id=atk_ability_id,
         def_ability="Sturdy" if def_ability == STURDY else "Insomnia", def_ability_id=def_ability or INSOMNIA,
-        def_ability_shield=shield, def_hold_effect="HOLD_EFFECT_ABILITY_SHIELD" if shield else None,
-        def_item="Ability Shield" if shield else None, extra_defender=shield_item)
+        def_ability_shield=shield, def_hold_effect=effect, def_item=item,
+        extra_defender={"hnsRawItemId": item_id, "hnsEmbargo": False} if item else {})
     req["defender"]["level"] = def_level
     return req
 
@@ -180,6 +183,9 @@ def replays(doc: dict) -> tuple[list[dict], list[tuple[str, list[int] | None]]]:
             "attackerLevel", "defenderLevel", "defenderHp", "effectiveDefenderAbility", "damage"))
         for move_id in (12, 32, 90, 329):
             add(f"{MOVES[move_id][1]} {row}", request(move_id, a, d, hp, ability), [damage] * 16)
+        # Iron Ball grounds a Flying target for the type check alone; the pinned eligibility result stands.
+        add(f"Fissure vs Flying with Iron Ball {row}",
+            request(90, a, d, hp, ability, iron_ball=True, def_types=("Flying",)), [damage] * 16)
         if ability == 0:
             # Mold Breaker makes GetBattlerAbility return ABILITY_NONE for a breakable Sturdy...
             add(f"Mold Breaker {row}", request(12, a, d, hp, STURDY, mold_breaker=True), [damage] * 16)
@@ -199,8 +205,14 @@ def replays(doc: dict) -> tuple[list[dict], list[tuple[str, list[int] | None]]]:
     base = lambda move_id=12: request(move_id, 50, 50, 200, 0)
     add("unread target HP", without(base(), "defender", "hpAtHit"), None)
     add("unread target ability", without(base(), "defender", "hnsEffectiveAbilityId"), None)
-    add("target level out of domain", request(12, 100, 101, 200, 0), None)
-    add("Psywave level out of domain", request(149, 101, 50, 200, 0), None)
+    for bad in (101, 0, -1, 50.5, None):
+        add(f"target level {bad}", request(12, 100, bad, 200, 0), None)
+        add(f"Psywave level {bad}", request(149, bad, 50, 200, 0), None)
+    add("absent target level", without(base(), "defender", "level"), None)
+    add("absent Psywave level", without(base(149), "attacker", "level"), None)
+    unordered = base()
+    unordered["defender"]["maxHpAtHit"] = 199
+    add("target HP above its maximum", unordered, None)
     forged = base()
     forged["move"]["hnsMoveEffect"] = "EFFECT_LEVEL_DAMAGE"
     add("forged effect", forged, None)
@@ -214,11 +226,15 @@ process.stdout.write(JSON.stringify(JSON.parse(fs.readFileSync(0, 'utf8')).map(r
 """
 
 
-def check(doc: dict) -> str:
-    requests, expected = replays(doc)
+def run_bundle(requests: list[dict]) -> list[dict]:
     out = subprocess.run(["node", "-e", BATCH, str(BUNDLE_PATH)], input=json.dumps(requests), capture_output=True,
                          text=True, check=True, timeout=60).stdout
-    responses = json.loads(out)
+    return json.loads(out)
+
+
+def check(doc: dict) -> str:
+    requests, expected = replays(doc)
+    responses = run_bundle(requests)
     if len(responses) != len(expected):
         raise SystemExit("the shipped bundle did not answer every case")
     refused = 0
@@ -229,6 +245,8 @@ def check(doc: dict) -> str:
                 raise SystemExit(f"{label}: must be refused, got {response}")
         elif not response.get("success") or response["damage"] != damage or response["range"] != [damage[0], damage[-1]]:
             raise SystemExit(f"{label}: pinned {damage}, shipped {response}")
+        elif response["defenderMaxHP"] != 714:  # every request observes this maximum
+            raise SystemExit(f"{label}: reported a maximum HP nobody observed: {response}")
     return f"{len(expected) - refused} pinned-C cases match the shipped bundle exactly, {refused} malformed cases refused"
 
 

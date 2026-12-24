@@ -839,23 +839,27 @@ class HnsCalcCensusTest {
     /** A displayable tier is only a promise until the shipped engine really answers the same request. */
     @Test
     fun `every displayable census request calculates in the shipped bundle`() {
-        val displayable = artifacts().run.requests.filter { it.outcome.displayable }
-        val byJson = displayable.groupBy {
-            com.dualdex.calculator.buildCalcRequestJson(requireNotNull(it.outcome.authorizedRequest) { it.key })
+        // Serialized requests are streamed, never retained: together they do not fit the default test heap.
+        // Identical ones are recognised by digest, and only the census key of each sent request is kept.
+        val sha256 = java.security.MessageDigest.getInstance("SHA-256")
+        val seen = HashSet<java.nio.ByteBuffer>()
+        val sentKeys = java.util.Collections.synchronizedList(ArrayList<String>())
+        var displayable = 0
+        val requests = artifacts().run.requests.asSequence().filter { it.outcome.displayable }.mapNotNull {
+            displayable++
+            val json = com.dualdex.calculator.buildCalcRequestJson(requireNotNull(it.outcome.authorizedRequest) { it.key })
+            json.takeIf { seen.add(java.nio.ByteBuffer.wrap(sha256.digest(json.toByteArray()))) }
+                ?.also { _ -> sentKeys.add(it.key) }
         }
-        val unique = byJson.keys.toList()
-        val process = ProcessBuilder("node", File(root, "tools/calc-bundler/run_production_request.js").path,
-            File(root, "app/src/main/assets/calc_bundle.js").path).redirectErrorStream(true).start()
-        // The script reads all of its input before it answers, so writing first cannot deadlock.
-        process.outputStream.bufferedWriter().use { it.write(unique.joinToString(",", "[", "]")) }
-        val text = process.inputStream.bufferedReader().readText()
-        assertEquals(text.take(500), 0, process.waitFor())
-        val answers = org.json.JSONArray(text)
-        assertEquals(unique.size, answers.length())
-        val failures = unique.indices.filterNot { answers.getJSONObject(it).getBoolean("success") }
-            .map { "${byJson.getValue(unique[it]).first().key}: ${answers.getJSONObject(it).optString("error")}" }
+        val failures = ArrayList<String>()
+        val answered = com.dualdex.calculator.ShippedBundleStream.run(root, requests) { index, line ->
+            val answer = org.json.JSONObject(line)
+            if (!answer.getBoolean("success")) failures += "${sentKeys[index]}: ${answer.optString("error")}"
+        }
+        assertTrue("the census must display something", displayable > 0)
+        assertEquals("every distinct request gets exactly one answer", sentKeys.size, answered)
         assertEquals("displayable but refused by the engine: ${failures.take(10)}", 0, failures.size)
-        println("census requests executed: ${displayable.size} displayable, ${unique.size} distinct")
+        println("census requests executed: $displayable displayable, $answered distinct")
     }
 
     @Test

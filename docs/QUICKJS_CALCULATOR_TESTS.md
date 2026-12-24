@@ -283,9 +283,9 @@ oracle/fixture disagreement is investigated, never resolved by editing whichever
 
 | Check | Expected values come from |
 |---|---|
-| `w5_*` in `native/tests/test_js_calc.c` | the target's HP, or an exact zero, hand-derived from `DoesOHKOMoveMissTarget`; three forged or unread requests must refuse |
-| `fixed_damage_evidence.py check` | `DoFixedDamageMoveCalc` and `DoesOHKOMoveMissTarget`, lifted verbatim from the pinned source, compiled on the host and executed (Psywave at levels 1..100 with all 101 rolls; one-hit KO by level, HP and Sturdy) |
-| `HnsCalcCensusTest`, "every displayable census request calculates in the shipped bundle" | no numbers: it asserts that the engine accepts everything the policy displays |
+| `w5_*` in `native/tests/test_js_calc.c` | the target's HP, or an exact zero, hand-derived from `DoesOHKOMoveMissTarget`; forged, unread and out-of-domain requests (including absent, null and zero levels) must refuse |
+| `fixed_damage_evidence.py check` | `DoFixedDamageMoveCalc` and `DoesOHKOMoveMissTarget`, lifted verbatim from the pinned source, compiled on the host and executed (Psywave at levels 1..100 with all 101 rolls; one-hit KO by level, HP and Sturdy, also into an Iron Ball Flying target) |
+| `HnsCalcCensusTest`, "every displayable census request calculates in the shipped bundle" | no numbers: it asserts that the engine accepts everything the policy displays. Requests are streamed as NDJSON through one Node process, so neither side holds the whole census |
 
 `check` needs no upstream checkout. `./ci.sh source-check` re-executes the pinned C and compares it with
 the committed JSON. To regenerate:

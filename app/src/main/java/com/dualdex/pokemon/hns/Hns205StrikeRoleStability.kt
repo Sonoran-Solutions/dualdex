@@ -8,6 +8,6 @@ object Hns205StrikeRoleStability {
     /** Abilities that change no damage operand between strikes when the ATTACKER holds them. */
     val attackerStableAbilityIds: Set<Int> = setOf(5, 8, 10, 11, 21, 22, 31, 33, 34, 38, 39, 47, 48, 49, 50, 51, 52, 53, 55, 56, 62, 69, 72, 75, 99, 134, 141, 153)
     val beakBlastMoveIds: Set<Int> = setOf(653)
-    /** Mimic and Sketch: a battler knowing one may hold moves its party record does not list. */
-    val moveSlotRewritingMoveIds: Set<Int> = setOf(102, 166)
+    /** Mimic, Sketch and every move that can call one (Mirror Move): a battler knowing one may hold moves its party record does not list. */
+    val moveSlotRewritingMoveIds: Set<Int> = setOf(102, 119, 166)
 }

@@ -23,6 +23,19 @@ class FixedDamageEvidenceTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 evidence.check(doc)
 
+    def test_iron_ball_grounding_never_revives_a_failed_one_hit_ko(self):
+        cases = [(51, 0, 0), (50, evidence.STURDY, 0), (51, evidence.STURDY, 0), (50, 0, 200)]
+        answers = evidence.run_bundle([evidence.request(90, 50, level, 200, ability, iron_ball=True, def_types=("Flying",))
+                                       for level, ability, _ in cases])
+        self.assertEqual([[damage] * 16 for *_, damage in cases], [answer["damage"] for answer in answers])
+
+    def test_one_hit_ko_scope_is_conditional_and_silent_on_accuracy_under_no_guard(self):
+        rolled, sure = evidence.run_bundle([evidence.request(12, 50, 50, 200, 0, no_guard=flag) for flag in (False, True)])
+        for answer in (rolled, sure):
+            self.assertTrue(answer["damageScope"].startswith("If the hit succeeds and the target is not protected"))
+        self.assertIn("Accuracy is", rolled["damageScope"])
+        self.assertNotIn("Accuracy is", sure["damageScope"])
+
 
 if __name__ == "__main__":
     unittest.main()

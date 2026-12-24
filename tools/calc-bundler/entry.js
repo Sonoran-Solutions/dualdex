@@ -226,8 +226,15 @@ globalThis.DualDexCalc = {
 
       const isHns = input.typeSystem === 'hns_2_0_5';
 
+      // @smogon/calc defaults an absent level to 100 and `||` would hide a zero; neither is an observation.
+      for (const side of ['attacker', 'defender']) {
+        const level = input[side]?.level;
+        if (!Number.isInteger(level) || level < 1 || level > 100)
+          throw new Error(side + ' level must be an integer from 1 to 100');
+      }
+
       const attackerOptions = {
-        level: input.attacker.level || 50
+        level: input.attacker.level
       };
       if (input.attacker.item) attackerOptions.item = input.attacker.item;
       if (input.attacker.nature) attackerOptions.nature = input.attacker.nature;
@@ -294,7 +301,7 @@ globalThis.DualDexCalc = {
       }
 
       const defenderOptions = {
-        level: input.defender.level || 50
+        level: input.defender.level
       };
       if (input.defender.item) defenderOptions.item = input.defender.item;
       if (input.defender.nature) defenderOptions.nature = input.defender.nature;
@@ -404,7 +411,8 @@ const HNS_BREAKABLE_DEFENDER_ABILITIES = new Set([
 
 // Post-beta H&S 2.0.5 fixed/level/HP-scaled/situational/Mortal Spin descriptor specs.
 // Every move ID, effect, contact, Sheer Force, and base power matches pinned src/data/moves_info.h.
-const HNS_OHKO_SCOPE = 'One-hit KO if it lands: removes all current target HP. Accuracy is low and not included.';
+// Conditional on purpose: Focus Sash, Focus Band and similar are caveated separately and can still leave 1 HP.
+const HNS_OHKO_SCOPE = 'If the hit succeeds and the target is not protected by a survival effect, deals its current HP.';
 const HNS_FIXED_DAMAGE_SPECS = {
   49:  { name: 'sonic boom',   effect: 'EFFECT_FIXED_HP_DAMAGE',      makesContact: false, kind: 'fixed_hp',      amount: 20, scope: 'Fixed HP damage (20 HP).' },
   69:  { name: 'seismic toss', effect: 'EFFECT_LEVEL_DAMAGE',         makesContact: true,  kind: 'level',         amount: 0,  scope: 'Fixed level-based damage (equals attacker level).' },
@@ -866,8 +874,8 @@ function hnsContactAuthority(move, attacker, input) {
 }
 
 // gChosenMoveByBattler is only written from the battler's own slots, which equal its party record
-// unless it transformed or knows Mimic/Sketch. An uncommitted (MOVE_NONE) selection is harmless
-// only when none of those moves can be Beak Blast.
+// unless it transformed or knows Mimic, Sketch or a move that calls one (Mirror Move). An uncommitted
+// (MOVE_NONE) selection is harmless only when none of those moves can be Beak Blast.
 function hnsSelectableMovesExcludeBeakBlast(defender) {
   const moves = defender?.hnsRecordMoves;
   const barred = [...hnsStrikeRoleStability.beakBlastMoveIds, ...hnsStrikeRoleStability.moveSlotRewritingMoveIds];
@@ -1276,6 +1284,11 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
       }
     }
     postBetaDamageScope = fixedDamageSpec.scope;
+    if (fixedDamageSpec.kind === 'ohko') {
+      // No Guard on either side replaces the accuracy roll (src/battle_util.c:10605).
+      postBetaDamageScope += [attacker.ability, defender.ability].includes('No Guard')
+        ? ' No Guard skips the accuracy check.' : ' Accuracy is usually low and is not included.';
+    }
   }
 
   // Post-beta HP-ratio scaled moves: Flail, Reversal, Eruption, Water Spout.
@@ -1917,12 +1930,15 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     const sharesType = defender.types.filter(isRealType).some(t => atkSet.has(String(t).toLowerCase()));
     if (!sharesType) addImmunity('move', 'src/battle_script_commands.c:Synchronoise', 'Synchronoise');
   }
-  // DoesOHKOMoveMissTarget and the pinned same-type immunity: the KO never happens, at any accuracy.
+  // DoesOHKOMoveMissTarget: the KO never happens, at any accuracy. This is not type effectiveness, so it is
+  // kept apart and applied only after every type adjustment (Iron Ball grounding resets that value).
+  const ohkoFailures = [];
   if (fixedDamageSpec?.kind === 'ohko') {
     if (defender.level > attacker.level)
-      addImmunity('move', 'src/battle_util.c:10591', 'higher-level target');
+      ohkoFailures.push(['move', 'src/battle_util.c:10591', 'higher-level target']);
     if (defenderAbility === 'Sturdy' && !defenderAbilitySuppressed)
-      addImmunity('ability', 'src/battle_util.c:10597', 'Sturdy');
+      ohkoFailures.push(['ability', 'src/battle_util.c:10597', 'Sturdy']);
+    // The pinned same-type immunity (Sheer Cold) IS part of type effectiveness.
     if (defender.types?.some(t => String(t).toLowerCase() === fixedDamageSpec.immuneType))
       addImmunity('move', 'src/battle_util.c:8397', 'same-type target');
   }
@@ -2004,7 +2020,16 @@ function calculateHnsDamage(gen, attacker, defender, move, field, input) {
     }
   }
 
-  const maxHP = defender.maxHP();
+  for (const failure of ohkoFailures) addImmunity(...failure);
+
+  // Fixed damage is compared with the live maximum HP when it was observed; the reconstructed one ignores
+  // the target's real IVs and EVs.
+  const liveMaxHP = input.defender?.maxHpAtHit;
+  const fixedMaxHP = (fixedDamageFamily || endeavorFamily) && liveMaxHP !== undefined && liveMaxHP !== null;
+  if (fixedMaxHP && (!Number.isInteger(liveMaxHP) || liveMaxHP < 1 || liveMaxHP > 65535 ||
+      input.defender.hpAtHit > liveMaxHP))
+    throw new Error('H&S live defender maximum HP is invalid');
+  const maxHP = fixedMaxHP ? liveMaxHP : defender.maxHP();
 
   if (move.category === 'Status' || move.bp === 0 || typeEffectiveness === 0) {
     const zeroRolls = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];

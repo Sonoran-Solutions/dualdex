@@ -402,6 +402,55 @@ boundaries, fail-closed inputs, and ruleset isolation, cleanup and
 cross-thread calls. The Gen 1-2 bundle evaluates in its own context, so the
 Gen III / H&S goldens and `calc_bundle.js` are untouched.
 
+## Gen 4-5 calculator (`gen45_calc_bundle.js`)
+
+`tools/calc-bundler/gen45_entry.js` is a strict contract in front of
+@smogon/calc 0.11.0's `calculateDPP` (Gen 4) and `calculateBWXY` (Gen 5), and
+runs in its own context, `JS_CALC_RULESET_GEN45`. Its header lists the library
+defaults it corrects or refuses. Results are always labelled as estimates.
+
+```bash
+cd tools/calc-bundler && npm run build:gen45     # esbuild --bundle --minify --format=iife; rebuild twice and compare sha256sum
+node tools/calc-bundler/test_gen45_calc.js       # the shipped artifact in a vm sandbox
+python3 tools/ci/test_check_profiles_schema.py   # DS profile verification rules
+```
+
+**Golden provenance.** The expected rolls are not engine output. Two reference
+chains in `test_gen45_calc.js` are written from the Gen 4 and Gen 5 damage
+formulas, share no code or data with the bundle, and take hand-written operands
+for each case. `native/tests/test_js_calc_gen45.c` holds the same requests and
+vectors as literals and runs them through the real QuickJS engine. To add a
+golden, add the case with its operands to `CASES`, then copy its line from
+`node tools/calc-bundler/test_gen45_calc.js --dump` into the C fixtures.
+`Gen45CalcIntegrationTest` covers the Kotlin side against the same bundle.
+
+**Multi-hit rolls.** `hitDamage` has one 16-roll vector per hit. `damage` adds
+them at equal roll index: its first and last values are the exact minimum and
+maximum, but each hit rolls on its own, so it leaves out possible totals (two
+hits of 37 or 38 can total 75). `synchronizedRolls: true` marks such an answer,
+and the Calc tab shows the rolls of each hit and the total range instead.
+
+**Critical hits.** `requestedIsCrit` echoes the request and `isCrit` is what was
+applied. They differ for Frost Breath and Storm Throw, which always crit, and
+when Battle Armor, Shell Armor or an immunity prevents a critical hit. Lucky
+Chant is not an input.
+
+**Held items the library does not list** (Exp. Share, Lucky Egg and similar) are
+sent as `hasInertHeldItem: true`. They change nothing except Acrobatics, which
+is 55 power while anything is held. Fling and Natural Gift are refused.
+
+**Refused rather than approximated:** Gen 5 operands that would wrap around the
+16- or 32-bit intermediate values, a type override on a move that is always
+typeless (Struggle; Future Sight and Doom Desire in Gen 4), and names that only
+exist on `Object.prototype`.
+
+**Drayano hacks.** `NdsDrayanoOverrides` holds no hack's own tables. It only
+knows which hacks have the Fairy type (Renegade Platinum and Blaze Black 2 /
+Volt White 2 Redux) and supplies the main-series Fairy typings and six Fairy
+moves for them. All other stats, types, abilities and moves are the original
+game's unless they are typed in. Every result for a hack says so, with the Fairy
+option on or off.
+
 ## Scope
 
 This suite establishes calculator execution and regression coverage for the

@@ -22,6 +22,11 @@
 //     the turn order that Payback and Analytic depend on.
 //  6. Moves whose damage the library does not compute would report 0. They fail.
 //  7. Fan-made (CAP) species, moves and abilities are listed. They are unknown here.
+//  8. Its tables are plain objects, so "constructor" finds Object.prototype's. record() refuses it.
+//  9. The Gen 5 path wraps at 16 and 32 bits like the cartridge, which turns extreme operands into
+//     plausible small numbers. guardOverflow() refuses the request instead.
+// 10. Moves that are always typeless ignore a type override. That override fails here.
+// 11. Held items it does not list cannot be passed on. hasInertHeldItem says that one is held.
 //
 // Drayano-style hacks change data, not formulas. `overrides` on a Pokemon or move
 // carries that data for one request. "Fairy" additionally needs the top-level
@@ -31,6 +36,9 @@
 
 import { calculate, Generations, Pokemon, Move, Field } from '@smogon/calc';
 
+// The exports object the mechanics read at every call. An ES import would be a read-only copy.
+const mechanics = require('@smogon/calc/dist/mechanics/util');
+
 const STATS = ['hp', 'atk', 'def', 'spa', 'spd', 'spe'];
 const BOOST_STATS = ['atk', 'def', 'spa', 'spd', 'spe'];
 const STATUSES = ['', 'brn', 'par', 'psn', 'tox', 'slp', 'frz'];
@@ -39,7 +47,7 @@ const GAME_TYPES = ['Singles', 'Doubles'];
 const TARGETS = ['normal', 'allAdjacent', 'allAdjacentFoes'];
 const INPUT_KEYS = ['gen', 'attacker', 'defender', 'move', 'field', 'allowFairyOverride'];
 const POKEMON_KEYS = [
-  'species', 'level', 'nature', 'ability', 'abilityOn', 'item', 'gender', 'friendship',
+  'species', 'level', 'nature', 'ability', 'abilityOn', 'item', 'hasInertHeldItem', 'gender', 'friendship',
   'ivs', 'evs', 'boosts', 'status', 'curHP', 'liveStats', 'overrides',
 ];
 const FIELD_FLAGS = ['isGravity', 'isTrickRoom'];
@@ -77,6 +85,10 @@ const COMPUTED_POWER_MOVES = new Set([
 ]);
 // The library may replace the type of these, so a type override would be ignored.
 const COMPUTED_TYPE_MOVES = new Set(['Weather Ball', 'Judgment', 'Techno Blast', 'Natural Gift']);
+
+// Stands in for a held item the library does not list. Neither generation's mechanics nor the KO
+// chance ever reads it, but "is anything held?" (Acrobatics) is answered correctly.
+const INERT_ITEM = 'Quick Claw';
 
 const PLATE_TYPES = {
   'Flame Plate': 'Fire', 'Splash Plate': 'Water', 'Zap Plate': 'Electric', 'Meadow Plate': 'Grass',
@@ -122,10 +134,16 @@ function oneOf(where, value, allowed) {
   return value;
 }
 
+/** The genuine record behind `id`, never a property inherited from Object.prototype. */
+function record(table, id) {
+  const found = table.get(id);
+  return found && found.id === id && typeof found.name === 'string' ? found : undefined;
+}
+
 function lookup(where, table, kind, gen, value, excluded) {
   if (typeof value !== 'string' || value.trim() === '') fail(where + ' must be a non-empty string');
   const id = toID(value);
-  const found = excluded && excluded.has(id) ? undefined : table.get(id);
+  const found = excluded && excluded.has(id) ? undefined : record(table, id);
   if (!found) fail('Unknown Gen ' + gen + ' ' + kind + ': ' + JSON.stringify(value));
   return found;
 }
@@ -148,7 +166,7 @@ function parseType(where, value, ctx) {
     if (!ctx.allowFairy) fail(where + ': "Fairy" does not exist in Gen ' + ctx.gen + ' unless allowFairyOverride is true');
     return value;
   }
-  const found = typeof value === 'string' && ctx.gens.types.get(toID(value));
+  const found = typeof value === 'string' && record(ctx.gens.types, toID(value));
   if (!found || found.name === '???' || found.name !== value) {
     fail(where + ' is not a Gen ' + ctx.gen + ' type: ' + JSON.stringify(value));
   }
@@ -173,9 +191,34 @@ function withFairy(gens) {
     });
   }
   own.fairy = modern.get('fairy');
-  const types = { get: (id) => own[id], [Symbol.iterator]: () => Object.values(own)[Symbol.iterator]() };
+  const types = { get: (id) => (hasOwn(own, id) ? own[id] : undefined), [Symbol.iterator]: () => Object.values(own)[Symbol.iterator]() };
   return Object.create(gens, { types: { value: types, enumerable: true } });
 }
+
+/** Makes every step of the Gen 5 chain that would wrap around fail instead; other values are untouched. */
+function guardOverflow() {
+  const within = (max) => (value) => {
+    if (!(value <= max)) fail('These values exceed the damage range the Gen 5 calculation can represent');
+    return value;
+  };
+  const u16 = within(0xFFFF);
+  const u32 = within(0xFFFFFFFF);
+  const { getBaseDamage, getFinalDamage, pokeRound } = mechanics;
+  mechanics.OF16 = u16;
+  mechanics.OF32 = u32;
+  mechanics.getBaseDamage = (level, basePower, attack, defense) => {
+    u32(Math.floor((2 * level) / 5 + 2) * basePower * attack);
+    return getBaseDamage(level, basePower, attack, defense);
+  };
+  mechanics.getFinalDamage = (base, roll, effectiveness, isBurned, stab, final, protect) => {
+    let damage = Math.floor(u32(base * (85 + roll)) / 100);
+    damage = Math.floor(u32(pokeRound(u32(damage * stab) / 4096) * effectiveness));
+    if (isBurned) damage = Math.floor(damage / 2);
+    u16(pokeRound(u32(damage * final) / 4096));
+    return getFinalDamage(base, roll, effectiveness, isBurned, stab, final, protect);
+  };
+}
+guardOverflow();
 
 const libraryClone = Pokemon.prototype.clone;
 
@@ -219,6 +262,9 @@ function buildPokemon(where, raw, ctx) {
 
   const item = given(raw, 'item') && raw.item !== ''
     ? lookup(where + '.item', ctx.gens.items, 'item', gen, raw.item).name : undefined;
+  const hasInertHeldItem = given(raw, 'hasInertHeldItem')
+    ? bool(where + '.hasInertHeldItem', raw.hasInertHeldItem) : false;
+  if (hasInertHeldItem && item) fail(where + '.hasInertHeldItem contradicts ' + where + '.item');
   if (species.name === 'Giratina' && item === 'Griseous Orb') {
     fail(where + ': Giratina holding a Griseous Orb is in its Origin Forme; use species "Giratina-Origin"');
   }
@@ -240,7 +286,8 @@ function buildPokemon(where, raw, ctx) {
   else if (species.name === 'Arceus' && ability === 'Multitype' && PLATE_TYPES[item]) types = [PLATE_TYPES[item]];
 
   const pokemon = new Pokemon(ctx.gens, species.name, {
-    level, nature, ivs, evs, boosts, status, item, abilityOn,
+    level, nature, ivs, evs, boosts, status, abilityOn,
+    item: hasInertHeldItem ? INERT_ITEM : item,
     ability: ability || undefined,
     gender: gender || 'N',
     overrides: { baseStats },
@@ -256,7 +303,7 @@ function buildPokemon(where, raw, ctx) {
   const spec = { rawStats, curHP, types, ability: ability === 'Download' && !abilityOn ? '' : ability };
   return {
     pokemon: installSpec(pokemon, spec),
-    spec, ability, item, gender, friendship,
+    spec, ability, item, hasInertHeldItem, gender, friendship,
     ivs: STATS.every((stat) => given(raw, 'ivs') && hasOwn(raw.ivs, stat)) ? ivs : undefined,
     isLive: Object.keys(live).length > 0,
   };
@@ -301,7 +348,7 @@ function buildMove(raw, ctx, attacker, defender) {
     ? ['type', 'basePower', 'category', 'target'] : ['type', 'basePower', 'category']);
 
   const id = toID(raw.name);
-  const known = NON_GAME_MOVES.has(id) ? undefined : ctx.gens.moves.get(id);
+  const known = NON_GAME_MOVES.has(id) ? undefined : record(ctx.gens.moves, id);
   const overrides = {};
   if (given(requested, 'type')) overrides.type = parseType('move.overrides.type', requested.type, ctx);
   if (given(requested, 'basePower')) {
@@ -313,7 +360,7 @@ function buildMove(raw, ctx, attacker, defender) {
 
   if (isCustom) {
     // A move the hack added. The library has no record of it, so nothing may be left to a default.
-    if (id === '' || known || NON_GAME_MOVES.has(id)) fail('move.isCustom: ' + JSON.stringify(raw.name) + ' is not a new move name');
+    if (id === '' || ctx.gens.moves.get(id) || NON_GAME_MOVES.has(id)) fail('move.isCustom: ' + JSON.stringify(raw.name) + ' is not a new move name');
     for (const key of ['type', 'basePower', 'category', 'target']) {
       if (!given(requested, key)) fail('move.overrides.' + key + ' is required for a custom move');
     }
@@ -355,14 +402,18 @@ function buildMove(raw, ctx, attacker, defender) {
   } else if (name === 'Natural Gift' && !(attacker.item && attacker.item.endsWith('Berry'))) {
     fail('Natural Gift needs a held Berry');
   } else if (name === 'Fling' && !attacker.item) {
-    fail('Fling needs a held item');
+    fail('Fling needs a held item whose power is known');
   } else if (known.basePower === 0 && !COMPUTED_POWER_MOVES.has(name) && !hasOwn(overrides, 'basePower')) {
     fail('move.overrides.basePower is required for ' + JSON.stringify(name));
   }
 
   const options = { isCrit, hits: resolveHits(known, raw, attacker), ability: attacker.ability, item: attacker.item };
   if (Object.keys(overrides).length) options.overrides = overrides;
-  return new Move(ctx.gens, name, options);
+  const move = new Move(ctx.gens, name, options);
+  if (hasOwn(overrides, 'type') && move.type !== overrides.type) {
+    fail('move.overrides.type: ' + JSON.stringify(name) + ' is always typeless in Gen ' + gen);
+  }
+  return move;
 }
 
 function buildField(raw, ctx) {
@@ -402,13 +453,15 @@ const sum = (values) => values.reduce((total, value) => total + value, 0);
 
 /**
  * One 16-roll vector per hit. The combined vector adds the hits at equal roll index: its ends are
- * the true minimum and maximum, values between them assume every hit rolled the same.
+ * the true minimum and maximum, but every hit rolls on its own, so it is not the list of possible
+ * totals. The answer says so in synchronizedRolls.
  */
 function normaliseDamage(damage) {
   const isRolls = (d) => Array.isArray(d) && d.length === 16 && d.every((v) => Number.isInteger(v) && v >= 0);
   if (Number.isInteger(damage) && damage >= 0) damage = new Array(16).fill(damage);
   const hits = isRolls(damage) ? [damage] : damage;
   if (!Array.isArray(hits) || !hits.length || !hits.every(isRolls)) fail('Unexpected damage result');
+  if (hits.some((rolls) => rolls.some((roll, i) => i > 0 && roll < rolls[i - 1]))) fail('Damage rolls are not ascending');
   return { hits, rolls: hits[0].map((_, i) => sum(hits.map((rolls) => rolls[i]))) };
 }
 
@@ -469,13 +522,17 @@ function calculateRequest(input) {
     maxDamage,
     hits: hits.length,
     hitDamage: hits,
+    synchronizedRolls: hits.length > 1,
     attackerName,
     defenderName,
     moveName: move.name,
     moveType: result.move.type,
     moveCategory: result.move.category,
     movePower: result.rawDesc.moveBP || result.move.bp,
-    isCrit: result.move.isCrit,
+    // What was asked for, and what the calculation applied: Frost Breath and Storm Throw always crit,
+    // and Battle Armor, an immunity or fixed damage leaves no critical hit.
+    requestedIsCrit: input.move.isCrit === true,
+    isCrit: maxDamage > 0 && result.rawDesc.isCritical === true,
     defenderMaxHP: maxHP,
     attackerRawStats: attacker.spec.rawStats,
     defenderRawStats: defender.spec.rawStats,
@@ -485,6 +542,8 @@ function calculateRequest(input) {
     defenderAbility: defender.ability || null,
     attackerItem: attacker.item || null,
     defenderItem: defender.item || null,
+    attackerHasInertHeldItem: attacker.hasInertHeldItem,
+    defenderHasInertHeldItem: defender.hasInertHeldItem,
     usedLiveStats: attacker.isLive || defender.isLive,
     fairyOverride: allowFairy,
     ignoredFieldEffects: unused,

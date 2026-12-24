@@ -1219,7 +1219,8 @@ data class CalcCapabilityVerdict(
             CalcLimitation.GEN45_ESTIMATED_ENGINE ->
                 "Gen 4/5 damage is an estimate"
             CalcLimitation.GEN45_HACK_DATA_NOT_INCLUDED ->
-                "this hack's own stats, types and moves are only used where you enter them"
+                "this hack's own stats, types, abilities and moves are not included: the original game's values are " +
+                    "assumed wherever you do not enter the hack's"
             CalcLimitation.GEN45_FAIRY_VALUES_ASSUMED ->
                 "Fairy types and moves use the main-series values"
             CalcLimitation.GEN45_ABILITY_NOT_SET ->
@@ -1586,6 +1587,8 @@ object CalcCapabilityPolicy {
         if (Gen45CalcInputs.isGen45(capability.ruleset)) {
             val limitations = LinkedHashSet(capability.alwaysLimitations)
             limitations += request.preparationLimitations
+            // Read from the request itself, so no caller can leave a field the game did not give out of the list.
+            if (request.unknownLiveFields().isNotEmpty()) limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
             // Defence in depth: the boundary applies the stricter in-battle gate as well.
             if (request.isFromLiveRead() && !Gen45CalcInputs.mayReadLive(profile, trust)) {
                 limitations += CalcLimitation.LIVE_INPUTS_NOT_VERIFIED

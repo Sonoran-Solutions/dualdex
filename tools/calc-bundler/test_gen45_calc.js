@@ -283,6 +283,22 @@ const CASES = [
   ['liveStats replace derived stats and stages still apply',
     req(4, mon('Garchomp', { liveStats: { atk: 300 }, boosts: { atk: 1 } }), mon('Swampert', { liveStats: { hp: 400, def: 200 }, curHP: 399 }), 'Outrage'),
     gen4({ bp: 120, a: 450, d: 200, stab: 1 })],
+  // --- held items, critical hits and hits ----------------------------------
+  ['g5 Acrobatics with nothing held is 110 BP',
+    req(5, mon('Crobat', { level: 50 }), mon('Blissey', { level: 50 }), 'Acrobatics'),
+    gen5({ level: 50, bp: 110, a: stat(90, 0, 10, 50), d: stat(10, 0, 10, 50), stab: 1 })],
+  ['g5 Acrobatics with an inert held item is 55 BP',
+    req(5, mon('Crobat', { level: 50, hasInertHeldItem: true }), mon('Blissey', { level: 50 }), 'Acrobatics'),
+    gen5({ level: 50, bp: 55, a: stat(90, 0, 10, 50), d: stat(10, 0, 10, 50), stab: 1 })],
+  ['g5 Frost Breath crits unasked',
+    req(5, mon('Cloyster', { level: 50 }), mon('Blissey', { level: 50 }), { name: 'Frost Breath', isCrit: false }),
+    gen5({ level: 50, bp: 40, a: stat(85, 0, 10, 50), d: stat(135, 0, 10, 50), crit: 1, stab: 1 })],
+  ['g5 Storm Throw crits unasked',
+    req(5, mon('Cloyster', { level: 50 }), mon('Blissey', { level: 50 }), { name: 'Storm Throw', isCrit: false }),
+    gen5({ level: 50, bp: 40, a: stat(95, 0, 10, 50), d: stat(10, 0, 10, 50), crit: 1, type: [2] })],
+  ['g5 Battle Armor stops the Storm Throw crit',
+    req(5, mon('Cloyster', { level: 50 }), mon('Blissey', { level: 50, ability: 'Battle Armor' }), { name: 'Storm Throw', isCrit: false }),
+    gen5({ level: 50, bp: 40, a: stat(95, 0, 10, 50), d: stat(10, 0, 10, 50), type: [2] })],
 ];
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -367,7 +383,76 @@ check('Gravity grounds a Flying defender',
 }
 check('immunity is zero damage', same(damage(req(4, chomp(), mon('Gengar', { ability: 'Levitate' }), 'Earthquake')), new Array(16).fill(0)));
 
+{
+  const cloyster = mon('Cloyster', { level: 50 });
+  const blissey = (x) => mon('Blissey', Object.assign({ level: 50 }, x));
+  const flags = (out) => [out.requestedIsCrit, out.isCrit];
+  for (const name of ['Frost Breath', 'Storm Throw']) {
+    check(name + ' reports the crit it was not asked for', same(flags(calc(req(5, cloyster, blissey(), { name, isCrit: false }))), [false, true]));
+    check(name + ' vs Battle Armor reports none', same(flags(calc(req(5, cloyster, blissey({ ability: 'Battle Armor' }), name))), [false, false]));
+  }
+  check('a requested crit that Shell Armor stops', same(flags(calc(req(5, cloyster, blissey({ ability: 'Shell Armor' }), { name: 'Surf', isCrit: true }))), [true, false]));
+  check('an ordinary move does not crit unasked', same(flags(calc(req(5, cloyster, blissey(), 'Surf'))), [false, false]));
+
+  // Two hits of 37 or 38 can total 75, which the sums at equal roll index skip.
+  const blast = calc(req(5, cloyster, blissey(), { name: 'Rock Blast', hits: 2 }));
+  const hit = gen5({ level: 50, bp: 25, a: stat(95, 0, 10, 50), d: stat(10, 0, 10, 50) });
+  check('multi-hit answers carry each hit and mark the sums as synchronized', blast.synchronizedRolls === true
+    && same(blast.hitDamage, [hit, hit]) && same(blast.range, [2 * hit[0], 2 * hit[15]])
+    && hit.includes(37) && hit.includes(38) && !blast.damage.includes(75), JSON.stringify(blast));
+  check('a single hit is not synchronized', calc(req(5, cloyster, blissey(), 'Surf')).synchronizedRolls === false);
+
+  const held = calc(req(5, mon('Crobat', { hasInertHeldItem: true }), blissey({ hasInertHeldItem: true }), 'Knock Off'));
+  check('inert held items are echoed as such, never as an item', held.success && held.attackerItem === null && held.defenderItem === null
+    && held.attackerHasInertHeldItem === true && held.defenderHasInertHeldItem === true, JSON.stringify(held));
+  for (const gen of [4, 5]) {
+    const plain = req(gen, chomp(), mon('Metagross'), 'Outrage');
+    const inert = req(gen, chomp({ hasInertHeldItem: true }), mon('Metagross', { hasInertHeldItem: true }), 'Outrage');
+    const [a, b] = [calc(plain), calc(inert)];
+    check('an inert held item changes nothing else in Gen ' + gen, same(a.damage, b.damage) && a.koChanceText === b.koChanceText);
+  }
+}
+
+// Gen 4 has no 16-bit limit, so the same extreme operands that Gen 5 refuses are exact there.
+const extreme = (gen) => req(gen, mon('Garchomp', { ability: 'Huge Power', boosts: { atk: 6 }, liveStats: { atk: 999 } }),
+  mon('Blissey', { liveStats: { def: 1 } }), { name: 'Earthquake', isCrit: true, overrides: { basePower: 255 } });
+check('extreme Gen 4 values are exact', same(calc(extreme(4)).range, [4365313, 5135664]), JSON.stringify(calc(extreme(4))));
+{
+  // Every roll above 65535 and by less than one more wrap: wrapping would leave an ascending vector.
+  const r = req(5, mon('Garchomp', { liveStats: { atk: 999 } }), mon('Blissey', { liveStats: { def: 1 } }),
+    { name: 'Earthquake', overrides: { basePower: 90 } });
+  const exact = gen5({ bp: 90, a: 999, d: 1, stab: 1 });
+  const wrapped = exact.map((v) => v % 65536);
+  check('a wrap that keeps the rolls ascending is refused too', exact[0] > 65535 && wrapped.every((v, i) => i === 0 || v >= wrapped[i - 1])
+    && /exceed the damage range/.test(calc(r).error), exact + ' / ' + JSON.stringify(calc(r)));
+}
+check('Gen 5 Future Sight takes a type override', calc(req(5, chomp(), mon('Swampert'), { name: 'Future Sight', overrides: { type: 'Fire' } })).moveType === 'Fire');
+
+const INHERITED = ['constructor', 'toString', '__proto__', 'valueOf', 'hasOwnProperty', 'Object'];
+const inheritedCases = [4, 5].flatMap((gen) => INHERITED.flatMap((name) => [
+  ['species ' + name, patched(gen, (r) => { r.defender.species = name; }), /Unknown Gen/],
+  ['move ' + name, patched(gen, (r) => { r.move.name = name; }), /Unknown Gen/],
+  ['ability ' + name, patched(gen, (r) => { r.attacker.ability = name; }), /Unknown Gen/],
+  ['override ability ' + name, patched(gen, (r) => { r.attacker.overrides = { ability: name }; }), /Unknown Gen/],
+  ['item ' + name, patched(gen, (r) => { r.attacker.item = name; }), /Unknown Gen/],
+  ['nature ' + name, patched(gen, (r) => { r.attacker.nature = name; }), /Unknown Gen/],
+  ['type ' + name, patched(gen, (r) => { r.allowFairyOverride = true; r.defender.overrides = { types: [name] }; }), /not a Gen/],
+]));
+
+const typeless = (gen, name) => ['type override on ' + name + ' in Gen ' + gen,
+  patched(gen, (r) => { r.move = { name, overrides: { type: 'Normal' } }; }), /always typeless/];
+
 const REJECTED = [
+  ...inheritedCases,
+  typeless(4, 'Future Sight'), typeless(4, 'Doom Desire'), typeless(4, 'Struggle'), typeless(5, 'Struggle'),
+  ['extreme Gen 5 values', extreme(5), /exceed the damage range/],
+  ['custom move named constructor', patched(4, (r) => {
+    r.move = { name: 'constructor', isCustom: true, overrides: { type: 'Dragon', basePower: 1, category: 'Special', target: 'normal' } };
+  }), /not a new move/],
+  ['an item and an inert item', patched(5, (r) => { r.attacker.item = 'Leftovers'; r.attacker.hasInertHeldItem = true; }), /contradicts/],
+  ['non-boolean hasInertHeldItem', patched(5, (r) => { r.attacker.hasInertHeldItem = 1; }), /boolean/],
+  ['Fling with an unknown item', patched(5, (r) => { r.attacker.hasInertHeldItem = true; r.move.name = 'Fling'; }), /Fling needs/],
+  ['Natural Gift with an unknown item', patched(5, (r) => { r.attacker.hasInertHeldItem = true; r.move.name = 'Natural Gift'; }), /held Berry/],
   ['invalid JSON', '{', /JSON/],
   ['null input', 'null', /object/],
   ['gen 3', patched(3, () => {}), /gen must be/],

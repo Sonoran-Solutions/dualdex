@@ -402,6 +402,31 @@ static const gen45_fixture FIXTURES[] = {
      "\"defender\":{\"species\":\"Swampert\",\"level\":100,\"liveStats\":{\"hp\":400,\"def\":200},\"curHP\":399},"
      "\"move\":{\"name\":\"Outrage\"},\"field\":{}}", 4, 0,
      {289, 294, 297, 300, 303, 307, 310, 313, 318, 321, 324, 327, 331, 334, 337, 342}},
+    {"g5 Acrobatics with nothing held is 110 BP",
+     "{\"gen\":5,\"attacker\":{\"species\":\"Crobat\",\"level\":50},"
+     "\"defender\":{\"species\":\"Blissey\",\"level\":50},"
+     "\"move\":{\"name\":\"Acrobatics\"},\"field\":{}}", 5, 0,
+     {228, 229, 232, 235, 238, 241, 243, 246, 249, 252, 255, 256, 259, 262, 265, 268}},
+    {"g5 Acrobatics with an inert held item is 55 BP",
+     "{\"gen\":5,\"attacker\":{\"species\":\"Crobat\",\"level\":50,\"hasInertHeldItem\":true},"
+     "\"defender\":{\"species\":\"Blissey\",\"level\":50},"
+     "\"move\":{\"name\":\"Acrobatics\"},\"field\":{}}", 5, 0,
+     {114, 115, 117, 118, 120, 121, 121, 123, 124, 126, 127, 129, 130, 132, 133, 135}},
+    {"g5 Frost Breath crits unasked",
+     "{\"gen\":5,\"attacker\":{\"species\":\"Cloyster\",\"level\":50},"
+     "\"defender\":{\"species\":\"Blissey\",\"level\":50},"
+     "\"move\":{\"name\":\"Frost Breath\",\"isCrit\":false},\"field\":{}}", 5, 0,
+     {33, 33, 33, 33, 34, 34, 34, 34, 36, 36, 36, 36, 37, 37, 37, 39}},
+    {"g5 Storm Throw crits unasked",
+     "{\"gen\":5,\"attacker\":{\"species\":\"Cloyster\",\"level\":50},"
+     "\"defender\":{\"species\":\"Blissey\",\"level\":50},"
+     "\"move\":{\"name\":\"Storm Throw\",\"isCrit\":false},\"field\":{}}", 5, 0,
+     {234, 236, 240, 242, 244, 248, 250, 252, 256, 258, 262, 264, 266, 270, 272, 276}},
+    {"g5 Battle Armor stops the Storm Throw crit",
+     "{\"gen\":5,\"attacker\":{\"species\":\"Cloyster\",\"level\":50},"
+     "\"defender\":{\"species\":\"Blissey\",\"level\":50,\"ability\":\"Battle Armor\"},"
+     "\"move\":{\"name\":\"Storm Throw\",\"isCrit\":false},\"field\":{}}", 5, 0,
+     {116, 118, 120, 120, 122, 124, 124, 126, 128, 128, 130, 132, 132, 134, 136, 138}},
 };
 #define FIXTURE_COUNT ((int)(sizeof(FIXTURES) / sizeof(FIXTURES[0])))
 
@@ -453,6 +478,25 @@ static const char* const REJECTED_REQUESTS[] = {
     "{\"gen\":5," CHOMP("") GROSS(",\"overrides\":{\"types\":[\"Fairy\"]}") OUTRAGE ",\"allowFairyOverride\":false}",
     "{\"gen\":4," CHOMP("") GROSS("") "\"move\":{\"name\":\"Psyshock\"}}",
     "{\"gen\":4," CHOMP("") GROSS("") "\"move\":{\"name\":\"Swords Dance\"}}",
+    /* Names inherited from Object.prototype are not records. */
+    "{\"gen\":4," CHOMP("") GROSS("") "\"move\":{\"name\":\"constructor\"}}",
+    "{\"gen\":5," CHOMP("") GROSS("") "\"move\":{\"name\":\"constructor\"}}",
+    "{\"gen\":5," CHOMP("") GROSS("") "\"move\":{\"name\":\"__proto__\"}}",
+    "{\"gen\":4," CHOMP(",\"ability\":\"constructor\"") GROSS("") OUTRAGE "}",
+    "{\"gen\":5," CHOMP(",\"ability\":\"toString\"") GROSS("") OUTRAGE "}",
+    "{\"gen\":4," CHOMP(",\"item\":\"constructor\"") GROSS("") OUTRAGE "}",
+    "{\"gen\":5," CHOMP(",\"item\":\"valueOf\"") GROSS("") OUTRAGE "}",
+    "{\"gen\":5," CHOMP(",\"nature\":\"constructor\"") GROSS("") OUTRAGE "}",
+    "{\"gen\":5,\"attacker\":{\"species\":\"constructor\"}," GROSS("") OUTRAGE "}",
+    /* Always typeless. */
+    "{\"gen\":4," CHOMP("") GROSS("") "\"move\":{\"name\":\"Future Sight\",\"overrides\":{\"type\":\"Normal\"}}}",
+    "{\"gen\":4," CHOMP("") GROSS("") "\"move\":{\"name\":\"Doom Desire\",\"overrides\":{\"type\":\"Normal\"}}}",
+    "{\"gen\":5," CHOMP("") GROSS("") "\"move\":{\"name\":\"Struggle\",\"overrides\":{\"type\":\"Normal\"}}}",
+    /* Would wrap around 16 bits. */
+    "{\"gen\":5," CHOMP(",\"ability\":\"Huge Power\",\"boosts\":{\"atk\":6},\"liveStats\":{\"atk\":999}")
+        "\"defender\":{\"species\":\"Blissey\",\"liveStats\":{\"def\":1}},"
+        "\"move\":{\"name\":\"Earthquake\",\"isCrit\":true,\"overrides\":{\"basePower\":255}}}",
+    "{\"gen\":5," CHOMP(",\"item\":\"Leftovers\",\"hasInertHeldItem\":true") GROSS("") OUTRAGE "}",
 };
 #define REJECTED_COUNT ((int)(sizeof(REJECTED_REQUESTS) / sizeof(REJECTED_REQUESTS[0])))
 

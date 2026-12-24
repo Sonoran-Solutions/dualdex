@@ -206,6 +206,112 @@ class Gen45CalcIntegrationTest {
         )
     }
 
+    private val lv50Blissey = Gen45ManualSide(species = "Blissey")
+
+    @Test
+    fun acrobaticsCountsAHeldItemTheEngineDoesNotKnow() {
+        fun crobat(item: String, move: String = "Acrobatics") =
+            outcome(manual(CalcRuleset.GEN5_NDS, Gen45ManualSide(species = "Crobat", item = item), lv50Blissey, move))
+
+        val leftovers = run(crobat("Leftovers"))
+        assertEquals(listOf(114, 135, 55), leftovers.let { listOf(it.minDamage, it.maxDamage, it.movePower) })
+        val empty = run(crobat(""))
+        assertEquals(listOf(228, 268, 110), empty.let { listOf(it.minDamage, it.maxDamage, it.movePower) })
+        for (item in listOf("Exp. Share", "Lucky Egg", "Soothe Bell", "amulet coin")) {
+            val sent = json(ready(crobat(item))).getJSONObject("attacker")
+            assertTrue(item, sent.getBoolean("hasInertHeldItem"))
+            assertFalse(item, sent.has("item"))
+            assertEquals(item, leftovers.range, run(crobat(item)).range)
+        }
+        // What Fling and Natural Gift do depends on which item it is.
+        for (move in listOf("Fling", "Natural Gift")) {
+            assertRefused(crobat("Lucky Egg", move), CalcLimitation.GEN45_MOVE_INPUT_MISSING)
+        }
+    }
+
+    @Test
+    fun movesThatAlwaysCritAreAcceptedAndSaidToCrit() {
+        fun input(move: String, defender: Gen45ManualSide = lv50Blissey, isCrit: Boolean = false) =
+            manual(CalcRuleset.GEN5_NDS, Gen45ManualSide(species = "Cloyster"), defender, move).copy(isCrit = isCrit)
+
+        for ((move, range) in mapOf("Frost Breath" to (33 to 39), "Storm Throw" to (234 to 276))) {
+            val result = run(outcome(input(move)))
+            assertEquals(move, range, result.minDamage to result.maxDamage)
+            assertTrue(move, result.isCrit)
+            val text = Gen45ManualCalc.evaluate(input(move), calculate = ::engine)
+            assertTrue(text, "Critical Hit: always, for this move" in text)
+        }
+        val armored = input("Storm Throw", lv50Blissey.copy(ability = "Battle Armor"))
+        assertFalse(run(outcome(armored)).isCrit)
+        val prevented = Gen45ManualCalc.evaluate(armored.copy(isCrit = true), calculate = ::engine)
+        assertTrue(prevented, "Critical Hit: not possible here" in prevented)
+
+        // Any other move that comes back as an unrequested critical hit is not the one asked for.
+        val surf = ready(outcome(input("Surf")))
+        val answer = JSONObject(runBundle(buildCalcRequestJson(surf.request)))
+        assertFalse(parseCalcResponseJson(surf.request, answer.put("isCrit", true).toString()).success)
+    }
+
+    @Test
+    fun multiHitMovesShowEachHitInsteadOfSynchronizedTotals() {
+        val input = manual(CalcRuleset.GEN5_NDS, Gen45ManualSide(species = "Cloyster"), lv50Blissey, "Rock Blast").copy(hits = "2")
+        val result = run(outcome(input))
+        assertEquals(74 to 88, result.minDamage to result.maxDamage)
+        assertEquals(2, result.hitRolls.size)
+        assertTrue(result.hitRolls.all { 37 in it && 38 in it })
+        assertFalse("37 + 38 is possible but not a sum at equal roll index", 75 in result.range)
+
+        val text = Gen45ManualCalc.evaluate(input, calculate = ::engine)
+        assertTrue(text, "Rolls of each of the 2 hits: ${result.hitRolls.first()}" in text)
+        assertTrue(text, "Total of 2 hits: 74 to 88. Each hit rolls separately" in text)
+        assertFalse(text, "Damage Rolls" in text || "${result.range}" in text)
+    }
+
+    @Test
+    fun extremeValuesNeitherWrapNorOverflow() {
+        fun extreme(ruleset: CalcRuleset) = manual(
+            ruleset,
+            mon("Garchomp").copy(
+                ability = "Huge Power", stages = mapOf(Gen45Stat.ATK to "6"), directStats = mapOf(Gen45Stat.ATK to "999")
+            ),
+            mon("Blissey").copy(directStats = mapOf(Gen45Stat.DEF to "1")), "Earthquake"
+        ).copy(isCrit = true, movePower = "255")
+
+        val gen4 = run(outcome(extreme(CalcRuleset.GEN4_NDS)))
+        assertEquals(4_365_313 to 5_135_664, gen4.minDamage to gen4.maxDamage)
+        assertEquals(651, gen4.defenderMaxHP)
+        val text = Gen45ManualCalc.damageText(gen4)
+        assertEquals("4365313 - 5135664 HP (670554.9 - 788888.4%)", text)
+        assertTrue("same percentages as the engine", "(670554.9 - 788888.4%)" in gen4.desc)
+
+        val gen5 = CalcAuthorizedExecution.calculate(ready(outcome(extreme(CalcRuleset.GEN5_NDS))).verdict, ::engine)
+        assertFalse(gen5.success)
+        assertTrue("${gen5.error}", "exceed the damage range" in gen5.error.orEmpty())
+    }
+
+    // --- hacks ---------------------------------------------------------------------------------
+
+    @Test
+    fun aHackStaysNamedWhetherOrNotFairyIsUsed() {
+        val hacks = listOf("nds_sacred_gold_storm_silver", "nds_platinum_kaizo", "nds_renegade_platinum")
+        for (id in hacks) {
+            val hack = NdsDrayanoOverrides.forProfile(id)!!
+            assertEquals(id, Gen45CalcInputs.manualProfile(CalcRuleset.GEN4_NDS, hack = hack).id)
+            val input = manual(CalcRuleset.GEN4_NDS, garchomp, mon("Metagross"), "Outrage").copy(hack = hack)
+            assertTrue(id, CalcLimitation.GEN45_HACK_DATA_NOT_INCLUDED in ready(outcome(input)).verdict.limitations)
+            val text = Gen45ManualCalc.evaluate(input, calculate = ::engine)
+            assertTrue(text, "stats, types, abilities and moves are not included: the original game's values" in text)
+        }
+        // Fairy asked for in a hack without it means the hack of that generation that has it.
+        val sacredGold = NdsDrayanoOverrides.forProfile("nds_sacred_gold_storm_silver")
+        val withFairy = manual(CalcRuleset.GEN4_NDS, garchomp, mon("Metagross"), "Outrage", field = fairy).copy(hack = sacredGold)
+        assertTrue(CalcLimitation.GEN45_HACK_DATA_NOT_INCLUDED in ready(outcome(withFairy)).verdict.limitations)
+        // A hack of the other generation has no say, and a retail game has nothing to disclose.
+        assertEquals("nds_black2", Gen45CalcInputs.manualProfile(CalcRuleset.GEN5_NDS, hack = sacredGold).id)
+        val retail = ready(outcome(manual(CalcRuleset.GEN4_NDS, garchomp, mon("Metagross"), "Outrage")))
+        assertFalse(CalcLimitation.GEN45_HACK_DATA_NOT_INCLUDED in retail.verdict.limitations)
+    }
+
     // --- Fairy overrides -----------------------------------------------------------------------
 
     private val fairy = CalcGen45Field(hasFairyType = true)
@@ -292,10 +398,15 @@ class Gen45CalcIntegrationTest {
         )
     )
 
-    /** A shipped profile as it would look once its ROM hash and layouts were proven. */
-    private fun proven(id: String, battle: Boolean = true) = profiles.getValue(id).copy(
-        sha256Hashes = listOf(sha), isVerified = true, memoryLayoutVerified = true, battleStateReadVerified = battle
-    )
+    /** A shipped profile as the production loader returns it once its ROM hash and layouts were proven. */
+    private fun proven(id: String, battle: Boolean = true): RomHackProfile {
+        val json = JSONObject(File(root, "app/src/main/assets/profiles/$id.json").readText())
+            .put("sha256Hashes", listOf(sha)).put("isVerified", true).put("memoryLayoutVerified", true)
+            .put("battleStateReadVerified", battle)
+        val loaded = ProfileLoader.loadAllProfilesValidated(mapOf("$id.json" to json.toString()))
+        assertTrue("$id: $loaded", loaded.profiles.size == 1)
+        return loaded.profiles.single()
+    }
 
     private fun exactTrust(profile: RomHackProfile, hash: String = profile.sha256Hashes.first()) =
         RuntimeRomTrust.from(RomCompatibility.verified(profile, hash), hash)
@@ -415,6 +526,68 @@ class Gen45CalcIntegrationTest {
     }
 
     @Test
+    fun aZeroStatReadFromTheGameIsNeverReplacedByAComputedOne() {
+        val platinum = proven("nds_platinum")
+        val trust = exactTrust(platinum)
+        val zeroes = listOf(
+            NdsStats(0, 226, 240, 196, 206), NdsStats(300, 0, 240, 196, 206), NdsStats(300, 226, 0, 196, 206),
+            NdsStats(300, 226, 240, 0, 206), NdsStats(300, 226, 240, 196, 0)
+        )
+        for (stats in zeroes) {
+            assertRefused(
+                build(platinum, trust, live(attacker = liveGarchomp.copy(stats = stats))), CalcLimitation.STAT_VALUES_OUT_OF_RANGE
+            )
+            assertRefused(
+                build(platinum, trust, live(defender = liveSwampert.copy(stats = stats))), CalcLimitation.STAT_VALUES_OUT_OF_RANGE
+            )
+        }
+        // Even operands built around the check keep the 0, which the engine refuses.
+        val operands = ready(build(platinum, trust)).request.gen45Operands!!
+        val input = operands.attacker.input
+        val zeroed = operands.copy(
+            attacker = operands.attacker.copy(input = input.copy(gen45 = input.gen45!!.copy(stats = input.gen45!!.stats!!.copy(atk = 0))))
+        ).toJson()
+        assertEquals(0, zeroed.getJSONObject("attacker").getJSONObject("liveStats").getInt("atk"))
+        assertFalse(JSONObject(runBundle(zeroed.toString())).getBoolean("success"))
+        // Typed values keep meaning "computed" where they are blank.
+        val typed = mon("Garchomp").copy(directStats = mapOf(Gen45Stat.ATK to "300"))
+        val sent = json(ready(outcome(manual(CalcRuleset.GEN4_NDS, typed, mon("Metagross"), "Outrage"))))
+        assertEquals(setOf("atk"), sent.getJSONObject("attacker").getJSONObject("liveStats").keySet())
+    }
+
+    @Test
+    fun anAssembledRequestCannotHideAFieldTheGameDidNotGive() {
+        val platinum = proven("nds_platinum", battle = false)
+        val trust = exactTrust(platinum)
+        fun assembled(unknown: List<CalcInputField>) = DamageCalculationRequest(
+            attacker = CalcPokemonInput(
+                "Garchomp", level = 100, ability = "Sand Veil", origin = CalcInputOrigin.LIVE_READ, unknownFields = unknown,
+                gen45 = CalcGen45Participant(stats = StatBlock(357, 359, 226, 176, 206, 333))
+            ),
+            defender = CalcPokemonInput("Metagross", level = 100),
+            move = CalcMoveInput("Outrage")
+        )
+        fun authorize(request: DamageCalculationRequest) =
+            CalcRequestBoundary.build(platinum, trust, request, battlePresence = BattlePresence.NOT_OBSERVED)
+
+        ready(authorize(assembled(emptyList())))
+        for (field in CalcInputField.entries) {
+            val request = assembled(listOf(field))
+            assertTrue(request.preparationLimitations.isEmpty())
+            assertRefused(authorize(request), CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN)
+            assertRefused(
+                CalcRequestBoundary.build(
+                    platinum, trust, request, inputsFromLiveRead = true, battlePresence = BattlePresence.NOT_OBSERVED
+                ),
+                CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+            )
+            assertNull(CalcCapabilityPolicy.evaluate(platinum, trust, request).request)
+        }
+        val withoutStats = assembled(emptyList()).let { it.copy(attacker = it.attacker.copy(gen45 = null)) }
+        assertRefused(authorize(withoutStats), CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN)
+    }
+
+    @Test
     fun aPartyMemberIsAnAttackerOnlyOutsideBattle() {
         val platinum = proven("nds_platinum", battle = false)
         val trust = exactTrust(platinum)
@@ -509,7 +682,9 @@ class Gen45CalcIntegrationTest {
         val answer = runBundle(buildCalcRequestJson(ready.request))
         assertTrue(parseCalcResponseJson(ready.request, answer).success)
         val edits: List<JSONObject.() -> Unit> = listOf(
-            { put("gen", 5) }, { put("gameType", "Doubles") }, { put("isCrit", true) }, { put("fairyOverride", true) },
+            { put("gen", 5) }, { put("gameType", "Doubles") }, { put("isCrit", true) }, { put("requestedIsCrit", true) }, { remove("isCrit") },
+            { put("fairyOverride", true) }, { put("hits", 2) }, { put("synchronizedRolls", true) }, { remove("hitDamage") },
+            { getJSONArray("hitDamage").getJSONArray(0).put(3, 80) },
             { put("defenderName", "Heatran") }, { put("moveName", "Earthquake") }, { put("maxDamage", 94) },
             { put("defenderMaxHP", 0) }, { getJSONArray("damage").remove(15) }, { remove("damage") }
         )

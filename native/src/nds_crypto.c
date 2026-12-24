@@ -301,6 +301,13 @@ static NdsStatBytes decode_ivs(uint32_t word)
     return v;
 }
 
+/* The games never store a stat below 1, so a zero means this is not the record. */
+static bool stats_positive(uint16_t attack, uint16_t defense, uint16_t speed, uint16_t sp_attack,
+                           uint16_t sp_defense)
+{
+    return attack != 0 && defense != 0 && speed != 0 && sp_attack != 0 && sp_defense != 0;
+}
+
 static bool all_zero(const uint8_t* p, size_t length)
 {
     for (size_t i = 0; i < length; i++) {
@@ -344,7 +351,9 @@ static bool parse_party_tail(const uint8_t* bytes, size_t length, NdsPokemon* m)
     m->sp_attack = nds_le16(t + 0x10);
     m->sp_defense = nds_le16(t + 0x12);
     return m->level >= 1 && m->level <= 100 &&
-           (m->is_egg || (m->max_hp != 0 && m->current_hp <= m->max_hp));
+           (m->is_egg || (m->max_hp != 0 && m->current_hp <= m->max_hp &&
+                          stats_positive(m->attack, m->defense, m->speed, m->sp_attack,
+                                         m->sp_defense)));
 }
 
 bool nds_parse_record(const NdsRecordFormat* format, const uint8_t* bytes, size_t length,
@@ -520,8 +529,9 @@ bool nds_battler_valid(const NdsBattler* b, uint16_t species_max, uint16_t move_
                        uint8_t type_max)
 {
     if (!b || b->species == 0 || b->species > species_max || b->level < 1 || b->level > 100 ||
-        b->max_hp == 0 || b->current_hp > b->max_hp || b->type1 > type_max ||
-        b->type2 > type_max || b->gender > NDS_GENDER_NONE ||
+        b->max_hp == 0 || b->current_hp > b->max_hp ||
+        !stats_positive(b->attack, b->defense, b->speed, b->sp_attack, b->sp_defense) ||
+        b->type1 > type_max || b->type2 > type_max || b->gender > NDS_GENDER_NONE ||
         b->party_slot >= NDS_PARTY_CAPACITY) {
         return false;
     }

@@ -526,11 +526,11 @@ class CalcTabScreenView(
         liveBadgeView.background = badgeBackground(DualDexTheme.Color.accent)
         // A picked ruleset is a hypothetical; only Auto talks about the running game.
         val running = profile.takeIf { pickedRuleset == null }
-        val startsWithFairy = running?.let { NdsDrayanoOverrides.forProfile(it.id)?.hasFairyType } == true
-        if (gen45Form?.ruleset != ruleset || gen45Form?.startsWithFairy != startsWithFairy) {
+        val hack = running?.let { NdsDrayanoOverrides.forProfile(it.id) }
+        if (gen45Form?.ruleset != ruleset || gen45Form?.hack != hack) {
             gen45Container.removeAllViews()
             gen45Form = Gen45CalcForm(
-                context, ruleset, startsWithFairy, ::createCardLayout, ::styleCheckBox, ::chipBackground, ::calculateGen45
+                context, ruleset, hack, ::createCardLayout, ::styleCheckBox, ::chipBackground, ::calculateGen45
             ).also { gen45Container.addView(it) }
         }
         gen45Form?.setPartyAttackers(

@@ -6,6 +6,7 @@ import com.dualdex.pokemon.NatureTable
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.nds.NdsDrayanoOverrides
 import com.dualdex.pokemon.nds.NdsFormes
+import com.dualdex.pokemon.nds.NdsHackRules
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
 
@@ -48,7 +49,9 @@ data class Gen45ManualInput(
     val weather: String? = null,
     val reflect: Boolean = false,
     val lightScreen: Boolean = false,
-    val field: CalcGen45Field = CalcGen45Field()
+    val field: CalcGen45Field = CalcGen45Field(),
+    /** The hack being played, whose own data the result has to say is missing; null for a retail game. */
+    val hack: NdsHackRules? = null
 )
 
 /** A party member read from the running game, used as the attacker instead of the typed one. */
@@ -120,7 +123,7 @@ object Gen45ManualCalc {
         }.getOrElse { return invalid(it) }
         return Built.Request(
             CalcRequestBoundary.build(
-                profile = live?.profile ?: Gen45CalcInputs.manualProfile(input.ruleset, fairyHack = hasFairy),
+                profile = live?.profile ?: Gen45CalcInputs.manualProfile(input.ruleset, hasFairy, input.hack),
                 trust = live?.trust,
                 battlePresence = live?.presence,
                 attacker = attacker,
@@ -157,16 +160,32 @@ object Gen45ManualCalc {
             append("\n\n${result.desc}")
             append("\n\nDamage: ${damageText(result)}")
             append("\nMove: ${result.moveName} (${result.moveType} ${result.moveCategory}, ${result.movePower} Power)")
+            if (result.isCrit != input.isCrit) {
+                append(if (result.isCrit) "\nCritical Hit: always, for this move" else "\nCritical Hit: not possible here")
+            }
             append("\nDefender Max HP: ${result.defenderMaxHP} HP")
             if (result.koChanceText.isNotBlank()) append("\nKO Chance: ${result.koChanceText}")
-            append("\n\nDamage Rolls (${result.range.size}): ${result.range}")
+            append("\n\n${rollsText(result)}")
         }
+    }
+
+    /** Hits roll independently, so sums at equal roll index are never shown as the possible totals. */
+    private fun rollsText(result: DamageCalculationResponse): String {
+        val hits = result.hitRolls
+        if (hits.size <= 1) return "Damage Rolls (${result.range.size}): ${result.range}"
+        val perHit = if (hits.distinct().size == 1) {
+            "Rolls of each of the ${hits.size} hits: ${hits.first()}"
+        } else {
+            hits.mapIndexed { index, rolls -> "Rolls of hit ${index + 1}: $rolls" }.joinToString("\n")
+        }
+        return "$perHit\nTotal of ${hits.size} hits: ${result.minDamage} to ${result.maxDamage}. " +
+            "Each hit rolls separately, so totals in between depend on the combination."
     }
 
     internal fun damageText(result: DamageCalculationResponse): String {
         if (!result.success) return "Damage unavailable · ${result.error ?: "unknown error"}"
         // Truncated to tenths like the engine's own description, so the two lines never disagree.
-        val percent = { damage: Int -> (damage * 1000 / result.defenderMaxHP).let { "${it / 10}.${it % 10}" } }
+        val percent = { damage: Int -> (damage.toLong() * 1000 / result.defenderMaxHP).let { "${it / 10}.${it % 10}" } }
         return "${result.minDamage} - ${result.maxDamage} HP " +
             "(${percent(result.minDamage)} - ${percent(result.maxDamage)}%)"
     }

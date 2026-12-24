@@ -301,6 +301,38 @@ class ProfileSchemaValidatorTest {
     // ------------------------------------------------------------------
 
     @Test
+    fun aVerifiedNdsProfileLoadsWithoutAGbaLayoutId() {
+        val files = File(repositoryRoot(), "app/src/main/assets/profiles")
+            .listFiles { file -> file.name.startsWith("nds_") }!!.sortedBy { it.name }
+        assertEquals(13, files.size)
+        fun verified(file: File, hash: String) = JSONObject(file.readText())
+            .put("sha256Hashes", listOf(hash)).put("isVerified", true).put("memoryLayoutVerified", true)
+            .put("battleStateReadVerified", true)
+
+        val catalog = files.withIndex().associate { (index, file) ->
+            file.name to verified(file, index.toString(16).repeat(64)).toString()
+        }
+        val loaded = ProfileLoader.loadAllProfilesValidated(catalog)
+        assertEquals("$loaded", files.map { it.nameWithoutExtension }.toSet(), loaded.profiles.map { it.id }.toSet())
+        assertTrue(loaded.profiles.all { it.memoryLayoutVerified && it.battleStateReadVerified && it.gameId == 0 })
+
+        // Everything else about a verified profile still holds, and a GBA one still needs its layout ID.
+        val platinum = files.single { it.name == "nds_platinum.json" }
+        fun refused(edit: JSONObject.() -> Unit) {
+            val json = verified(platinum, validShaA).apply(edit).toString()
+            assertTrue(json, ProfileLoader.loadAllProfilesValidated(mapOf("nds_platinum.json" to json)).profiles.isEmpty())
+        }
+        refused { put("gameId", 3) }
+        refused { put("sha256Hashes", emptyList<String>()) }
+        refused { put("isVerified", false) }
+        for (system in listOf("gba", "gb", "gbc")) refused { put("systemId", system).put("gameCodes", emptyList<String>()) }
+        assertInvalidWithCode(
+            ProfileSchemaValidator.validateProfile(baseValidProfile(gameId = 0, isVerified = true, memoryLayoutVerified = true)),
+            "MEMORY_LAYOUT_WITHOUT_GAME_ID"
+        )
+    }
+
+    @Test
     fun rejectsImpossibleTrustAndCapabilityFlagCombinations() {
         assertInvalidWithCode(
             ProfileSchemaValidator.validateProfile(baseValidProfile(isVerified = true, sha256Hashes = emptyList())),

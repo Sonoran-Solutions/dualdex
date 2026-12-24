@@ -11,6 +11,7 @@ import com.dualdex.pokemon.nds.NdsDrayanoOverrides
 import com.dualdex.pokemon.nds.NdsFormes
 import com.dualdex.pokemon.nds.NdsGen4Variant
 import com.dualdex.pokemon.nds.NdsGen5Variant
+import com.dualdex.pokemon.nds.NdsHackRules
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
 import com.dualdex.system.SystemId
@@ -19,7 +20,10 @@ import org.json.JSONObject
 
 /** Gen 4/5 facts the shared participant fields cannot carry. Null means "not given". */
 data class CalcGen45Participant(
-    /** Stats without stages that replace the computed ones; 0 in a field means "not supplied". */
+    /**
+     * Stats without stages that replace the computed ones. In manual entry 0 means "not supplied"; a live
+     * read has to supply every one, and a 0 there is refused.
+     */
     val stats: StatBlock? = null,
     /** "M", "F" or "N". */
     val gender: String? = null,
@@ -74,6 +78,8 @@ data class CalcGen45Combatant(
     val nature: String?,
     val ability: String?,
     val item: String?,
+    /** Something without a damage effect is held that the engine has no record of; [item] is then null. */
+    val hasInertHeldItem: Boolean,
     val types: List<String>?,
     val input: CalcPokemonInput
 )
@@ -135,6 +141,7 @@ data class CalcGen45Operands(
         side.ability?.let { put("ability", it) }
         if (extra.isAbilityActive) put("abilityOn", true)
         side.item?.let { put("item", it) }
+        if (side.hasInertHeldItem) put("hasInertHeldItem", true)
         extra.gender?.let { put("gender", it) }
         extra.friendship?.let { put("friendship", it) }
         input.ivs?.let { put("ivs", stats(it)) }
@@ -144,7 +151,9 @@ data class CalcGen45Operands(
         input.curHP?.let { put("curHP", it) }
         extra.stats?.let { block ->
             val supplied = stats(block)
-            supplied.keys().asSequence().toList().forEach { if (supplied.getInt(it) == 0) supplied.remove(it) }
+            if (input.origin != CalcInputOrigin.LIVE_READ) {
+                supplied.keys().asSequence().toList().forEach { if (supplied.getInt(it) == 0) supplied.remove(it) }
+            }
             if (supplied.length() > 0) put("liveStats", supplied)
         }
         val overrides = JSONObject()
@@ -194,7 +203,14 @@ object Gen45CalcInputs {
     private val FRIENDSHIP_MOVES = setOf("Return", "Frustration")
     private const val HIDDEN_POWER = "Hidden Power"
 
-    /** Held items the engine does not list. None of them changes damage, so none is sent. */
+    /** Gen 5 moves that land a critical hit without being asked to. */
+    private val ALWAYS_CRITICAL_MOVES = setOf("Frost Breath", "Storm Throw")
+
+    /**
+     * Held items the engine does not list. None changes damage by itself, but holding one still halves
+     * Acrobatics, so the engine is told that something is held. Fling, whose power depends on which item
+     * it is, is refused.
+     */
     private val ITEMS_WITHOUT_DAMAGE_EFFECT = setOf(
         "Exp. Share", "Soothe Bell", "Amulet Coin", "Cleanse Tag", "Smoke Ball", "Everstone", "Lucky Egg",
         "Red Scarf", "Blue Scarf", "Pink Scarf", "Green Scarf", "Yellow Scarf", "Luck Incense", "Pure Incense"
@@ -227,15 +243,19 @@ object Gen45CalcInputs {
 
     /**
      * The profile behind a ruleset picked by hand in the Calc tab. It asserts nothing about a ROM, so it
-     * can never authorize a live read. [fairyHack] selects the hack of that generation with a Fairy type.
+     * can never authorize a live read. [hack] is the hack being played, which stays the subject of the
+     * calculation whether or not Fairy is used. [hasFairyType] without a hack that has it selects the hack
+     * of that generation that does.
      */
-    fun manualProfile(ruleset: CalcRuleset, fairyHack: Boolean = false): RomHackProfile {
+    fun manualProfile(ruleset: CalcRuleset, hasFairyType: Boolean = false, hack: NdsHackRules? = null): RomHackProfile {
         require(isGen45(ruleset)) { "$ruleset is not a Gen 4/5 ruleset" }
         val pack = packFor(ruleset)
+        val played = hack?.takeIf { it.generation == pack.generation && (it.hasFairyType || !hasFairyType) }
         val gen4 = ruleset == CalcRuleset.GEN4_NDS
         return RomHackProfile(
             id = when {
-                fairyHack -> NdsDrayanoOverrides.fairyHack(pack.generation).profileId
+                played != null -> played.profileId
+                hasFairyType -> NdsDrayanoOverrides.fairyHack(pack.generation).profileId
                 gen4 -> NdsGen4Variant.PLATINUM.profileId
                 else -> NdsGen5Variant.BLACK2.profileId
             },
@@ -408,6 +428,11 @@ object Gen45CalcInputs {
             (extra.friendship != null && extra.friendship !in 0..255) ||
             (extra.gender != null && extra.gender !in GENDERS) || (input.curHP != null && input.curHP < 1)
         ) blockers += CalcLimitation.STAT_VALUES_OUT_OF_RANGE
+        if (isLive) {
+            // A stat missing here would silently be replaced by one computed from the species.
+            if (extra.stats == null) blockers += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+            else if (extra.stats.all().any { it < 1 }) blockers += CalcLimitation.STAT_VALUES_OUT_OF_RANGE
+        }
         if (input.boosts?.let { it.hp != 0 || it.all().any { stage -> stage !in -6..6 } } == true) {
             blockers += CalcLimitation.BOOSTS_OUT_OF_RANGE
         }
@@ -427,6 +452,7 @@ object Gen45CalcInputs {
             nature = nature?.name,
             ability = abilityName,
             item = itemName?.takeUnless { it in ITEMS_WITHOUT_DAMAGE_EFFECT },
+            hasInertHeldItem = itemName in ITEMS_WITHOUT_DAMAGE_EFFECT,
             types = extra.types?.map { PokemonType.fromString(it)!!.displayName } ?: fairyTypes,
             input = input.copy(status = status)
         )
@@ -435,6 +461,20 @@ object Gen45CalcInputs {
     fun validRolls(rolls: List<Int>, min: Int, max: Int): Boolean =
         rolls.size == 16 && rolls.first() == min && rolls.last() == max && min >= 0 &&
             rolls.zipWithNext().all { (low, high) -> low <= high }
+
+    /** One roll vector per hit, or null unless they are what [rolls] adds up. */
+    private fun hitRolls(json: JSONObject, rolls: List<Int>): List<List<Int>>? {
+        val hits = json.optJSONArray("hitDamage") ?: return null
+        val parsed = List(hits.length()) { hit ->
+            val values = hits.optJSONArray(hit) ?: return null
+            List(values.length()) { values.opt(it) as? Int ?: return null }
+        }
+        return parsed.takeIf {
+            it.isNotEmpty() && json.opt("hits") == it.size && json.opt("synchronizedRolls") == (it.size > 1) &&
+                it.all { hit -> hit.size == 16 && validRolls(hit, hit.first(), hit.last()) } &&
+                rolls.indices.all { roll -> it.sumOf { hit -> hit[roll].toLong() } == rolls[roll].toLong() }
+        }
+    }
 
     /** Parses the engine's answer, refusing one that does not describe [request]. */
     internal fun parseResponse(request: DamageCalculationRequest, response: String): DamageCalculationResponse {
@@ -448,12 +488,16 @@ object Gen45CalcInputs {
         val min = json.opt("minDamage") as? Int ?: return invalid
         val max = json.opt("maxDamage") as? Int ?: return invalid
         val maxHp = json.opt("defenderMaxHP") as? Int ?: return invalid
-        if (!validRolls(rolls, min, max) || maxHp < 1 || json.opt("gen") != operands.gen ||
-            json.opt("gameType") != operands.gameType || json.opt("isCrit") != operands.isCrit ||
+        val isCrit = json.opt("isCrit") as? Boolean ?: return invalid
+        // A requested critical hit may be prevented; one nobody asked for has to come from the move.
+        val isCritExplained = !isCrit || operands.isCrit || (operands.gen == 5 && operands.moveName in ALWAYS_CRITICAL_MOVES)
+        if (!validRolls(rolls, min, max) || !isCritExplained || maxHp < 1 || json.opt("gen") != operands.gen ||
+            json.opt("gameType") != operands.gameType || json.opt("requestedIsCrit") != operands.isCrit ||
             json.opt("fairyOverride") != operands.field.hasFairyType ||
             json.opt("attackerName") != operands.attacker.species ||
             json.opt("defenderName") != operands.defender.species || json.opt("moveName") != operands.moveName
         ) return invalid
+        val hitRolls = hitRolls(json, rolls) ?: return invalid
         return DamageCalculationResponse(
             success = true,
             minDamage = min,
@@ -467,7 +511,9 @@ object Gen45CalcInputs {
             attackerName = operands.attacker.species,
             defenderName = operands.defender.species,
             defenderMaxHP = maxHp,
-            koChanceText = json.optString("koChanceText")
+            koChanceText = json.optString("koChanceText"),
+            isCrit = isCrit,
+            hitRolls = hitRolls
         )
     }
 }

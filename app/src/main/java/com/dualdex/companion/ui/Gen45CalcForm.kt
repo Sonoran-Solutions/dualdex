@@ -25,6 +25,7 @@ import com.dualdex.calculator.Gen45ManualSide
 import com.dualdex.calculator.Gen45Stat
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.nds.NdsDrayanoOverrides
+import com.dualdex.pokemon.nds.NdsHackRules
 
 /**
  * Manual Gen 4/5 entry for Singles and Doubles. The hack toggle adds the Fairy type and the fields for a
@@ -33,8 +34,8 @@ import com.dualdex.pokemon.nds.NdsDrayanoOverrides
 internal class Gen45CalcForm(
     context: Context,
     val ruleset: CalcRuleset,
-    /** The running game is a hack with the Fairy type, so its toggle starts on. */
-    val startsWithFairy: Boolean,
+    /** The running game when it is a hack. If it has the Fairy type, that toggle starts on. */
+    val hack: NdsHackRules?,
     card: () -> LinearLayout,
     styleCheckBox: (CheckBox) -> Unit,
     private val chipBackground: (Boolean) -> Drawable,
@@ -122,7 +123,7 @@ internal class Gen45CalcForm(
         } else {
             "Blaze Black 2 / Volt White 2 Redux"
         }
-        hackToggle = toggle(rules, "$hackName (Fairy type)", startsWithFairy)
+        hackToggle = toggle(rules, "$hackName (Fairy type)", hack?.hasFairyType == true)
         rulesCard.addView(rules)
         addView(rulesCard)
 
@@ -234,7 +235,8 @@ internal class Gen45CalcForm(
                     spikes = spikes.text.toString().toIntOrNull() ?: 0
                 ),
                 hasFairyType = isHack
-            )
+            ),
+            hack = hack
         )
     }
 

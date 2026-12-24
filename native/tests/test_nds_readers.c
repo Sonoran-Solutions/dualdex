@@ -450,6 +450,11 @@ static void test_record_rejection(int gen)
     v.hp = 0;
     v.stats[0] = 0;
     expect_reject_mon(&v, __LINE__);
+    for (int s = 1; s < 6; s++) { /* no stat can be 0 */
+        v = m;
+        v.stats[s] = 0;
+        expect_reject_mon(&v, __LINE__);
+    }
     v = m;
     v.hp = 0; /* fainted is valid */
     encode(&v, raw, full);
@@ -487,12 +492,12 @@ static void test_record_variants(int gen)
         CHECK(parse(gen, raw, full, &p) && p.is_shiny == (x < 8));
     }
 
-    /* Eggs keep the species inside and are exempt from the HP checks. */
+    /* Eggs keep the species inside and are exempt from the HP and stat checks. */
     m = sample_mon(gen, 2);
     m.egg = true;
     m.level = 1;
     m.hp = 0;
-    m.stats[0] = 0;
+    memset(m.stats, 0, sizeof(m.stats));
     m.fateful = true;
     encode(&m, raw, full);
     CHECK(parse(gen, raw, full, &p));
@@ -1184,6 +1189,12 @@ static void test_g4_battle_rejection(void)
         default: f.status2 = 1u << 24; f.substitute_hp = 0; break; /* active but broken */
         }
         g4_put_fighter(G4_CONTEXT, 1, &f);
+        CHECK(!g4_battle(g, &b) && all_zero(&b, sizeof(b)));
+    }
+    g4_start_battle(g, false);
+    for (uint32_t s = 0; s < 5; s++) { /* no stat can be 0 */
+        g4_start_battle(g, false);
+        p16(at(G4_CONTEXT + 0x2D40u + 2 + 2 * s), 0);
         CHECK(!g4_battle(g, &b) && all_zero(&b, sizeof(b)));
     }
     g4_start_battle(g, false);

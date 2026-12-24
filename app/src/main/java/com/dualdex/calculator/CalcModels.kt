@@ -537,6 +537,13 @@ data class DamageCalculationResponse(
     val immunityCauses: List<CalcImmunityCause> = emptyList(),
     /** Echo of operands read by the H&S calculation path, used to verify caveat neutralization. */
     val engineEcho: CalcEngineOperandEcho? = null,
+    /** Gen 4/5 only: a critical hit was applied, which can differ from the one asked for. */
+    val isCrit: Boolean = false,
+    /**
+     * Gen 4/5 only: the 16 rolls of each hit. With several hits, [range] adds them at equal roll index:
+     * its ends are exact, but the hits roll independently, so it does not list every possible total.
+     */
+    val hitRolls: List<List<Int>> = emptyList(),
     val error: String? = null
 )
 

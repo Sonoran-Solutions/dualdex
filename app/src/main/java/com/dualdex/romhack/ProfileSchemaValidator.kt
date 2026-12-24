@@ -719,7 +719,8 @@ object ProfileSchemaValidator {
                     )
                 )
             }
-            if (profile.gameId <= 0) {
+            // gameId selects a GBA layout. A DS layout belongs to its own reader, and gameId stays 0 there.
+            if (profile.system != SystemId.NDS && profile.gameId <= 0) {
                 errors.add(
                     ValidationError(
                         profileId = pid,

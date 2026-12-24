@@ -48,6 +48,16 @@ BOOLEAN_FIELDS = (
     "partyActionMenuVerified",
 )
 
+# Optional per-build party mini-icon tables: {sha256: {...}}. Mirrors ProfileSchemaValidator.kt.
+ICON_TABLE_ADDRESSES = {"iconPointerTable": 4, "paletteIndexTable": 1, "paletteTable": 4}
+ICON_TABLE_COUNTS = {
+    "speciesCount": (1, 4096),
+    "paletteCount": (1, 16),
+    "frameCount": (1, 2),
+    "unownFormBase": (1, 4096),
+}
+ICON_TABLE_FLAGS = ("paletteTableHasPointers", "lz77")
+
 BATTLE_READ_GUARD_IDS: tuple[str, ...] = ()
 
 
@@ -159,6 +169,34 @@ def extract_gamedata_bool(field_val: object) -> bool | None:
     return None
 
 
+def validate_icon_tables(tables: object, hashes: list) -> list[str]:
+    if tables is None:
+        return []
+    if not isinstance(tables, dict):
+        return ["iconTables must be an object keyed by ROM SHA-256"]
+    errors: list[str] = []
+    for sha256, table in tables.items():
+        path = f"iconTables.{sha256}"
+        if sha256 not in hashes:
+            errors.append(f"{path} must be one of this profile's sha256Hashes")
+        if not isinstance(table, dict):
+            errors.append(f"{path} must be an object")
+            continue
+        for name, alignment in ICON_TABLE_ADDRESSES.items():
+            value = table.get(name)
+            if not is_exact_int(value) or not ROM_BASE <= value <= ROM_END or value % alignment:
+                errors.append(f"{path}.{name} must be a {alignment}-byte aligned GBA ROM address")
+        for name, (low, high) in ICON_TABLE_COUNTS.items():
+            if name in table or name == "speciesCount":
+                value = table.get(name)
+                if not is_exact_int(value) or not low <= value <= high:
+                    errors.append(f"{path}.{name} must be an integer in {low}..{high}")
+        for name in ICON_TABLE_FLAGS:
+            if name in table and not isinstance(table[name], bool):
+                errors.append(f"{path}.{name} must be a boolean")
+    return errors
+
+
 def validate_profile_doc(doc: object, source_name: str) -> list[str]:
     errors: list[str] = []
     if not isinstance(doc, dict):
@@ -217,6 +255,8 @@ def validate_profile_doc(doc: object, source_name: str) -> list[str]:
                 errors.append(f"{source_name} ({pid}): duplicate sha256 hash '{h}'")
             else:
                 seen_hashes.add(h)
+
+    errors.extend(f"{source_name} ({pid}): {err}" for err in validate_icon_tables(doc.get("iconTables"), hashes))
 
     # 5. Trust / verification invariants (fail closed)
     is_verified = doc.get("isVerified", False) is True

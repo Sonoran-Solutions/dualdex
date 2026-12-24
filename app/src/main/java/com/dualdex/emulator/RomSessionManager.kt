@@ -122,6 +122,9 @@ open class RomSessionManager(
      * 3. If old flush fails, switch aborts and old game remains active.
      * 4. Old game is unloaded before new game is loaded under core exclusive lock.
      * 5. New identity and profile are ONLY published after new ROM load succeeds.
+     *
+     * [onEmulationPause] runs before the old game is flushed and once more when the new one is
+     * loaded; [onEmulationResume] ends the latest of these pauses.
      */
     suspend fun switchRom(
         uri: Uri?,
@@ -171,6 +174,17 @@ open class RomSessionManager(
         )
     }
 
+    /**
+     * Restarts polling and the frame loop unless a Close Game has already unloaded the game. Under
+     * the save lock, so the resume cannot be requested in the middle of a close and outlive it.
+     */
+    private fun resumeLoadedGame(onEmulationResume: (() -> Unit)?) = synchronized(SaveStateManager.globalSaveLock) {
+        if (saveStateManager.activeIdentity != null) {
+            viewModel?.startPolling(100L)
+            onEmulationResume?.invoke()
+        }
+    }
+
     private suspend fun executeSwitch(
         streamProvider: () -> java.io.InputStream?,
         identifierStr: String,
@@ -183,6 +197,7 @@ open class RomSessionManager(
         isSessionAlive: () -> Boolean = { true }
     ): SwitchResult = withContext(Dispatchers.IO) {
         sessionMutex.withLock {
+            var paused = false
             var coreMutationStarted = false
             var installedRuntimePack: RuntimeRomDataPack? = null
             try {
@@ -399,6 +414,7 @@ open class RomSessionManager(
                 }
 
                 // 2. Pause emulation and memory polling
+                paused = true
                 onEmulationPause?.invoke()
                 audioDriver?.stop()
                 viewModel?.stopPolling()
@@ -409,9 +425,10 @@ open class RomSessionManager(
                 var switchAbortedDueToFlush = false
                 var switchFailureReason: String? = null
                 var switchAbortedDueToDeadSession = false
+                var sessionGeneration = 0L
 
                 val switchSuccess = synchronized(SaveStateManager.globalSaveLock) {
-                    coreCoordinator.executeExclusive {
+                    val loaded = coreCoordinator.executeExclusive {
                         // Re-checked under the exclusive lock: the session may have ended while
                         // this switch waited for it.
                         if (!isSessionAlive()) {
@@ -430,6 +447,9 @@ open class RomSessionManager(
                         }
 
                         coreMutationStarted = true
+                        // From here on the old game is gone, so a Close Game still waiting for it is
+                        // refused even if this load fails.
+                        saveStateManager.activeIdentity = null
                         oldIdentity?.let { GameDataPackRegistry.clearRuntimePack(it.sha256) }
                         coreCoordinator.unloadRom()
                         coreCoordinator.clearAudio()
@@ -441,7 +461,7 @@ open class RomSessionManager(
                             return@executeExclusive false
                         }
 
-                        saveStateManager.setActiveGame(newIdentity, profile.name, profile.id)
+                        sessionGeneration = saveStateManager.setActiveGame(newIdentity, profile.name, profile.id)
                         val restoredSave = saveStateManager.loadBatterySave(newIdentity, profile.name, profile.id)
                         if (restoredSave) {
                             Log.i(TAG, "Restored existing battery save for ${newIdentity.storageKey}")
@@ -489,6 +509,10 @@ open class RomSessionManager(
                         }
                         true
                     }
+                    // The pause above belongs to the previous game and ended with it, whether this
+                    // switch or a Close Game unloaded that. Hold the new game until it is published.
+                    if (loaded) onEmulationPause?.invoke()
+                    loaded
                 }
 
                 if (switchAbortedDueToDeadSession) {
@@ -499,8 +523,7 @@ open class RomSessionManager(
                 if (switchAbortedDueToFlush) {
                     if (!isSessionAlive()) return@withLock SwitchResult.Failure(SESSION_ENDED_REASON)
                     audioDriver?.start()
-                    viewModel?.startPolling(100L)
-                    onEmulationResume?.invoke()
+                    resumeLoadedGame(onEmulationResume)
                     return@withLock SwitchResult.Failure(UserFacingErrorMapper.romFlushBeforeSwitchFailed())
                 }
 
@@ -555,18 +578,23 @@ open class RomSessionManager(
                     null
                 }
                 val headerTitle = if (isGba) readGbaHeaderTitle(cachedRomFile) else null
-                viewModel?.setRomSession(
+                val published = viewModel?.setRomSession(
                     compatibility = detection,
                     identity = newIdentity,
                     iconRomBytes = verifiedIconBytes,
                     iconTableSpec = if (verifiedIconBytes != null) iconSpec else null,
+                    romFile = cachedRomFile.takeIf { isGba },
+                    // The parent of rom_cache, so a symlinked rom_cache itself is refused too.
+                    romTrustedDir = romCacheDir.absoluteFile.parentFile,
                     headerTitle = headerTitle,
                     regionMapRomBytes = verifiedIconBytes,
-                    regionMapSpecs = if (verifiedIconBytes != null) regionMapSpecsForRom else emptyMap()
+                    regionMapSpecs = if (verifiedIconBytes != null) regionMapSpecsForRom else emptyMap(),
+                    sessionToken = sessionGeneration
                 )
+                // The view model was closed for good, or already shows a newer session.
+                if (published == false) return@withLock SwitchResult.Failure(SESSION_ENDED_REASON)
 
-                viewModel?.startPolling(100L)
-                onEmulationResume?.invoke()
+                resumeLoadedGame(onEmulationResume)
 
                 Log.i(TAG, "ROM switch completed successfully to ${newIdentity.displayName} (${newIdentity.storageKey})")
                 return@withLock SwitchResult.Success(newIdentity, profile)
@@ -579,6 +607,10 @@ open class RomSessionManager(
                     saveStateManager.activeIdentity = null
                     viewModel?.clearRomSession()
                     viewModel?.stopPolling()
+                } else if (paused && isSessionAlive()) {
+                    // As when the core lock timed out: the old game goes on.
+                    audioDriver?.start()
+                    resumeLoadedGame(onEmulationResume)
                 }
                 return@withLock SwitchResult.Failure(
                     reason = UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.ROM_OPEN),

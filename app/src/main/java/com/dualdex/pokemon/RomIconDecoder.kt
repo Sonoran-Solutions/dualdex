@@ -1,6 +1,9 @@
 package com.dualdex.pokemon
 
 import android.graphics.Bitmap
+import com.dualdex.sprites.Gba4bppTileDecoder
+import com.dualdex.sprites.GbaRomIconExtractor
+import com.dualdex.sprites.GbaRomPointerTable
 
 /**
  * Decoded 32x32 ARGB species mini-icon (1 or 2 animation frames).
@@ -71,6 +74,9 @@ sealed class RomIconTableSpec {
      * points directly to contiguous 32-byte BGR555 palettes.
      */
     abstract val paletteTableUsesSpritePaletteStruct: Boolean
+
+    /** True when each icon sheet is stored as a GBA LZ77 stream. Declared, never auto-detected. */
+    abstract val iconDataLz77: Boolean
 }
 
 /** Vanilla Gen III / CFRU split-table layout (`gMonIconTable` + `gMonIconPaletteIndices` + `gMonIconPaletteTable`). */
@@ -81,7 +87,10 @@ data class VanillaMonIconSpec(
     override val speciesCount: Int = 412,
     override val paletteCount: Int = 6,
     override val paletteTableUsesSpritePaletteStruct: Boolean = true,
-    override val frameCount: Int = 2
+    override val frameCount: Int = 2,
+    override val iconDataLz77: Boolean = false,
+    /** Icon row of Unown B; B..? follow in order. Null when the ROM's Unown rows are unknown. */
+    val unownFormBaseId: Int? = null
 ) : RomIconTableSpec()
 
 /** `pokeemerald-expansion` / H&S unified `gSpeciesInfo` layout (icon pointer + 3-bit palette index fields). */
@@ -94,7 +103,8 @@ data class ExpansionSpeciesIconSpec(
     override val speciesCount: Int = 2048,
     override val paletteCount: Int = 6,
     override val paletteTableUsesSpritePaletteStruct: Boolean = true,
-    override val frameCount: Int = 2
+    override val frameCount: Int = 2,
+    override val iconDataLz77: Boolean = false
 ) : RomIconTableSpec()
 
 /**
@@ -104,151 +114,34 @@ data class ExpansionSpeciesIconSpec(
  * or tiles are bundled. Any malformed, unaligned, or out-of-bounds ROM pointer returns `null`.
  */
 object RomIconDecoder {
-    const val ICON_WIDTH: Int = 32
-    const val ICON_HEIGHT: Int = 32
-    const val TILES_PER_ROW: Int = 4
-    const val TILES_PER_COL: Int = 4
-    const val TILE_SIZE: Int = 8
-    const val BYTES_PER_TILE: Int = 32
-    const val BYTES_PER_FRAME: Int = TILES_PER_ROW * TILES_PER_COL * BYTES_PER_TILE // 512
-    const val PALETTE_COLORS: Int = 16
-    const val PALETTE_BYTES: Int = PALETTE_COLORS * 2 // 32
-    const val SPRITE_PALETTE_ENTRY_BYTES: Int = 8
-    const val ROM_BASE: Long = 0x08000000L
-    const val ROM_END_CAP: Long = 0x0A000000L
-    const val MAX_GBA_ROM_BYTES: Long = ROM_END_CAP - ROM_BASE // 32 MiB
+    const val ICON_WIDTH: Int = Gba4bppTileDecoder.ICON_SIZE
+    const val ICON_HEIGHT: Int = Gba4bppTileDecoder.ICON_SIZE
+    const val ROM_BASE: Long = GbaRomPointerTable.ROM_BASE
+    const val MAX_GBA_ROM_BYTES: Long = GbaRomPointerTable.MAX_ROM_BYTES // 32 MiB
 
     /** Expands a 15-bit GBA BGR555 color to opaque 32-bit ARGB (`0xFFRRGGBB`). */
-    fun bgr555ToArgb(bgr555: Int): Int {
-        val r5 = bgr555 and 0x1F
-        val g5 = (bgr555 ushr 5) and 0x1F
-        val b5 = (bgr555 ushr 10) and 0x1F
-        val r8 = (r5 shl 3) or (r5 ushr 2)
-        val g8 = (g5 shl 3) or (g5 ushr 2)
-        val b8 = (b5 shl 3) or (b5 ushr 2)
-        return (0xFF shl 24) or (r8 shl 16) or (g8 shl 8) or b8
-    }
+    fun bgr555ToArgb(bgr555: Int): Int = Gba4bppTileDecoder.bgr555ToArgb(bgr555)
 
-    /**
-     * Decodes a 16-color GBA BGR555 palette (32 bytes). Index 0 is always fully transparent
-     * (`0x00000000`); indices 1..15 are opaque (`0xFFRRGGBB`). Returns `null` if out of bounds.
-     */
-    fun decodePalette(bytes: ByteArray, offset: Int): IntArray? {
-        if (offset < 0 || offset.toLong() > bytes.size.toLong() - PALETTE_BYTES.toLong()) {
-            return null
-        }
-        val palette = IntArray(PALETTE_COLORS)
-        palette[0] = 0x00000000
-        for (i in 1 until PALETTE_COLORS) {
-            val raw = u16(bytes, offset + i * 2)
-            palette[i] = bgr555ToArgb(raw)
-        }
-        return palette
-    }
+    /** Decodes a 16-color palette (index 0 transparent), or `null` if out of bounds. */
+    fun decodePalette(bytes: ByteArray, offset: Int): IntArray? = Gba4bppTileDecoder.decodePalette(bytes, offset)
 
-    /**
-     * Decodes 1 or 2 frames of GBA 4bpp tiled 32x32 pixels (4x4 tiles of 8x8 pixels = 512 bytes
-     * per frame; low nibble = left pixel, high nibble = right pixel). Returns `null` on invalid bounds.
-     */
+    /** Decodes 1 or 2 consecutive 32x32 4bpp frames. Returns `null` on invalid bounds. */
     fun decode4bppTiles(
         tileBytes: ByteArray,
         tileOffset: Int,
         palette: IntArray,
         frameCount: Int = 2
     ): DecodedIcon? {
-        if (palette.size != PALETTE_COLORS || frameCount !in 1..2 || tileOffset < 0) {
-            return null
+        if (frameCount !in 1..2) return null
+        val frames = List(frameCount) {
+            Gba4bppTileDecoder.decodeIconFrame(tileBytes, palette, it, tileOffset) ?: return null
         }
-        val neededBytes = frameCount.toLong() * BYTES_PER_FRAME.toLong()
-        if (tileOffset.toLong() > tileBytes.size.toLong() - neededBytes) {
-            return null
-        }
-
-        val frames = ArrayList<IntArray>(frameCount)
-        for (frameIdx in 0 until frameCount) {
-            val pixels = IntArray(ICON_WIDTH * ICON_HEIGHT)
-            val frameBase = tileOffset + frameIdx * BYTES_PER_FRAME
-            for (tileY in 0 until TILES_PER_COL) {
-                for (tileX in 0 until TILES_PER_ROW) {
-                    val tileIndex = tileY * TILES_PER_ROW + tileX
-                    val tileBase = frameBase + tileIndex * BYTES_PER_TILE
-                    val dstTileY = tileY * TILE_SIZE
-                    val dstTileX = tileX * TILE_SIZE
-                    for (py in 0 until TILE_SIZE) {
-                        val rowBase = tileBase + py * 4
-                        val dstRowOffset = (dstTileY + py) * ICON_WIDTH + dstTileX
-                        for (pxPair in 0 until 4) {
-                            val packed = tileBytes[rowBase + pxPair].toInt() and 0xFF
-                            val leftIdx = packed and 0x0F
-                            val rightIdx = (packed ushr 4) and 0x0F
-                            pixels[dstRowOffset + pxPair * 2] = palette[leftIdx]
-                            pixels[dstRowOffset + pxPair * 2 + 1] = palette[rightIdx]
-                        }
-                    }
-                }
-            }
-            frames.add(pixels)
-        }
-        return DecodedIcon(width = ICON_WIDTH, height = ICON_HEIGHT, frames = frames, isFallback = false)
+        return DecodedIcon(frames = frames)
     }
 
-    /**
-     * Decodes [speciesId]'s 32x32 4bpp mini-icon from [romBytes] using [spec].
-     *
-     * Fails closed (`null`) on empty/truncated ROMs, out-of-range species or palette indices,
-     * misaligned pointer words, or pointers outside `[0x08000000, 0x0A000000)`.
-     */
-    fun decode(romBytes: ByteArray, speciesId: Int, spec: RomIconTableSpec): DecodedIcon? {
-        if (romBytes.isEmpty()) return null
-        if (spec.speciesCount <= 0 || spec.paletteCount <= 0 || spec.frameCount !in 1..2) return null
-        if (speciesId < 0 || speciesId >= spec.speciesCount) return null
-
-        val effectiveRomBytes = minOf(romBytes.size.toLong(), MAX_GBA_ROM_BYTES)
-        val tileByteLength = spec.frameCount.toLong() * BYTES_PER_FRAME.toLong()
-
-        val iconDataOff: Long
-        val paletteIndex: Int
-
-        when (spec) {
-            is VanillaMonIconSpec -> {
-                val ptrFieldGba = checkedAdd(spec.iconPtrTableGba, speciesId.toLong() * 4L) ?: return null
-                val iconDataGba = readAlignedRomPointer(romBytes, effectiveRomBytes, ptrFieldGba) ?: return null
-                iconDataOff = gbaToRomOffset(iconDataGba, tileByteLength, effectiveRomBytes, requireAligned4 = true)
-                    ?: return null
-
-                val palIdxFieldGba = checkedAdd(spec.paletteIndexTableGba, speciesId.toLong()) ?: return null
-                val palIdxOff = gbaToRomOffset(palIdxFieldGba, 1L, effectiveRomBytes, requireAligned4 = false)
-                    ?: return null
-                paletteIndex = romBytes[palIdxOff.toInt()].toInt() and 0xFF
-            }
-
-            is ExpansionSpeciesIconSpec -> {
-                if (spec.stride <= 0 || (spec.stride and 3) != 0) return null
-                if (spec.iconPtrOffset < 0 || (spec.iconPtrOffset and 3) != 0) return null
-                if (spec.iconPtrOffset.toLong() > spec.stride.toLong() - 4L) return null
-                if (spec.paletteIndexOffset < 0 || spec.paletteIndexOffset >= spec.stride) return null
-
-                val rowGba = checkedAdd(spec.speciesInfoTableGba, speciesId.toLong() * spec.stride.toLong())
-                    ?: return null
-                val rowOff = gbaToRomOffset(rowGba, spec.stride.toLong(), effectiveRomBytes, requireAligned4 = true)
-                    ?: return null
-
-                val ptrFieldGba = checkedAdd(rowGba, spec.iconPtrOffset.toLong()) ?: return null
-                val iconDataGba = readAlignedRomPointer(romBytes, effectiveRomBytes, ptrFieldGba) ?: return null
-                iconDataOff = gbaToRomOffset(iconDataGba, tileByteLength, effectiveRomBytes, requireAligned4 = true)
-                    ?: return null
-
-                // Expansion packs monIconPalette into a 3-bit bitfield.
-                paletteIndex = (romBytes[(rowOff + spec.paletteIndexOffset.toLong()).toInt()].toInt() and 0x07)
-            }
-        }
-
-        if (paletteIndex !in 0 until spec.paletteCount) return null
-
-        val paletteOff = resolvePaletteOffset(romBytes, effectiveRomBytes, spec, paletteIndex) ?: return null
-        val palette = decodePalette(romBytes, paletteOff.toInt()) ?: return null
-        return decode4bppTiles(romBytes, iconDataOff.toInt(), palette, spec.frameCount)
-    }
+    /** In-memory form of [GbaRomIconExtractor.extract]; fails closed (`null`) in the same cases. */
+    fun decode(romBytes: ByteArray, speciesId: Int, spec: RomIconTableSpec): DecodedIcon? =
+        GbaRomIconExtractor.extract(GbaRomPointerTable.of(romBytes), speciesId, spec)
 
     /**
      * Deterministic original 32x32 geometric type-colored pixel badge used whenever ROM mini-icon
@@ -402,70 +295,6 @@ object RomIconDecoder {
             }
         }
     }
-
-    private fun resolvePaletteOffset(
-        romBytes: ByteArray,
-        effectiveRomBytes: Long,
-        spec: RomIconTableSpec,
-        paletteIndex: Int
-    ): Long? {
-        return if (spec.paletteTableUsesSpritePaletteStruct) {
-            val entryGba = checkedAdd(
-                spec.paletteTableGba,
-                paletteIndex.toLong() * SPRITE_PALETTE_ENTRY_BYTES.toLong()
-            ) ?: return null
-            // Validate full 8-byte SpritePalette struct fits inside ROM and is 4-byte aligned.
-            gbaToRomOffset(entryGba, SPRITE_PALETTE_ENTRY_BYTES.toLong(), effectiveRomBytes, requireAligned4 = true)
-                ?: return null
-            val palDataGba = readAlignedRomPointer(romBytes, effectiveRomBytes, entryGba) ?: return null
-            gbaToRomOffset(palDataGba, PALETTE_BYTES.toLong(), effectiveRomBytes, requireAligned4 = true)
-        } else {
-            val palGba = checkedAdd(spec.paletteTableGba, paletteIndex.toLong() * PALETTE_BYTES.toLong())
-                ?: return null
-            gbaToRomOffset(palGba, PALETTE_BYTES.toLong(), effectiveRomBytes, requireAligned4 = true)
-        }
-    }
-
-    private fun gbaToRomOffset(
-        gbaAddr: Long,
-        byteLength: Long,
-        effectiveRomBytes: Long,
-        requireAligned4: Boolean
-    ): Long? {
-        if (byteLength <= 0L) return null
-        if (gbaAddr < ROM_BASE || gbaAddr >= ROM_END_CAP) return null
-        val offset = gbaAddr - ROM_BASE
-        if (requireAligned4 && (offset and 3L) != 0L) return null
-        if (byteLength > effectiveRomBytes || offset > effectiveRomBytes - byteLength) return null
-        return offset
-    }
-
-    private fun readAlignedRomPointer(
-        romBytes: ByteArray,
-        effectiveRomBytes: Long,
-        ptrFieldGba: Long
-    ): Long? {
-        val fieldOff = gbaToRomOffset(ptrFieldGba, 4L, effectiveRomBytes, requireAligned4 = true) ?: return null
-        val targetGba = u32(romBytes, fieldOff.toInt())
-        if (targetGba < ROM_BASE || targetGba >= ROM_END_CAP) return null
-        if (((targetGba - ROM_BASE) and 3L) != 0L) return null
-        return targetGba
-    }
-
-    private fun checkedAdd(base: Long, delta: Long): Long? {
-        if (delta < 0L) return null
-        val sum = base + delta
-        return if (sum < base) null else sum
-    }
-
-    private fun u16(bytes: ByteArray, offset: Int): Int =
-        (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8)
-
-    private fun u32(bytes: ByteArray, offset: Int): Long =
-        (bytes[offset].toLong() and 0xFFL) or
-            ((bytes[offset + 1].toLong() and 0xFFL) shl 8) or
-            ((bytes[offset + 2].toLong() and 0xFFL) shl 16) or
-            ((bytes[offset + 3].toLong() and 0xFFL) shl 24)
 
     private fun darken(argb: Int, factor: Float): Int {
         val r = (((argb ushr 16) and 0xFF) * factor).toInt().coerceIn(0, 255)

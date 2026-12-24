@@ -38,6 +38,16 @@ object ProfileSchemaValidator {
         "partyActionMenuVerified"
     )
 
+    /** Address fields of an `iconTables` entry and the alignment each needs. */
+    private val ICON_TABLE_ADDRESSES = mapOf("iconPointerTable" to 4L, "paletteIndexTable" to 1L, "paletteTable" to 4L)
+    private val ICON_TABLE_COUNTS = mapOf(
+        "speciesCount" to 1..4096,
+        "paletteCount" to 1..16,
+        "frameCount" to 1..2,
+        "unownFormBase" to 1..4096
+    )
+    private val ICON_TABLE_FLAGS = listOf("paletteTableHasPointers", "lz77")
+
     data class ValidationError(
         val profileId: String?,
         val field: String,
@@ -433,6 +443,10 @@ object ProfileSchemaValidator {
             }
         }
 
+        if (json.has("iconTables") && !json.isNull("iconTables")) {
+            validateRawIconTables(json.opt("iconTables"), profileId, errors)
+        }
+
         if (json.has("customSpecies") && !json.isNull("customSpecies")) {
             val speciesObj = json.opt("customSpecies")
             if (speciesObj !is JSONObject) {
@@ -523,6 +537,39 @@ object ProfileSchemaValidator {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private fun validateRawIconTables(raw: Any?, profileId: String?, errors: MutableList<ValidationError>) {
+        fun invalid(field: String, message: String) {
+            errors.add(ValidationError(profileId, field, "INVALID_ICON_TABLE", "$field $message"))
+        }
+        if (raw !is JSONObject) {
+            invalid("iconTables", "must be an object keyed by ROM SHA-256")
+            return
+        }
+        for (sha256 in raw.keys()) {
+            val path = "iconTables.$sha256"
+            val table = raw.opt(sha256) as? JSONObject
+            if (table == null) {
+                invalid(path, "must be an object")
+                continue
+            }
+            for ((name, alignment) in ICON_TABLE_ADDRESSES) {
+                val address = asExactLong(table.opt(name))
+                if (address == null || address !in ROM_RANGE || address % alignment != 0L) {
+                    invalid("$path.$name", "must be a $alignment-byte aligned GBA ROM address")
+                }
+            }
+            for ((name, range) in ICON_TABLE_COUNTS) {
+                val required = name == "speciesCount"
+                if ((required || table.has(name)) && asExactInt(table.opt(name))?.let { it in range } != true) {
+                    invalid("$path.$name", "must be an integer in $range")
+                }
+            }
+            for (name in ICON_TABLE_FLAGS) {
+                if (table.has(name) && table.opt(name) !is Boolean) invalid("$path.$name", "must be a boolean")
             }
         }
     }
@@ -817,6 +864,19 @@ object ProfileSchemaValidator {
                     message = "docsUrl '$docsUrl' must be a valid https:// URL"
                 )
             )
+        }
+
+        for (sha256 in profile.iconTables.keys) {
+            if (sha256 !in profile.sha256Hashes) {
+                errors.add(
+                    ValidationError(
+                        profileId = pid,
+                        field = "iconTables.$sha256",
+                        code = "ICON_TABLE_WITHOUT_HASH",
+                        message = "iconTables key '$sha256' must be one of this profile's sha256Hashes"
+                    )
+                )
+            }
         }
 
         // Custom species sanity.

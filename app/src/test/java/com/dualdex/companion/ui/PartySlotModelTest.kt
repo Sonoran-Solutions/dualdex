@@ -1,8 +1,11 @@
 package com.dualdex.companion.ui
 
+import com.dualdex.pokemon.DecodedIcon
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -172,5 +175,100 @@ class PartySlotModelTest {
     fun resolveHeightBudgetFallsBackToHalfDisplayWithoutViewport() {
         assertEquals(1200, PartySlotModel.resolveHeightBudget(0, true, 0.55f, 0, 2400))
         assertEquals(540, PartySlotModel.resolveHeightBudget(0, true, 0.55f, -1, 1080))
+    }
+
+    // ---- ROM mini-icons (#151 phase 2) ----
+
+    @Test
+    fun eggsFaintedFallenAndEmptySlotsKeepProceduralArt() {
+        assertTrue(PartySlotModel.mayShowIcon(slotState()))
+        assertTrue(PartySlotModel.mayShowIcon(slotState(currentHp = 1)))
+        assertFalse(PartySlotModel.mayShowIcon(slotState(currentHp = 0)))
+        assertFalse(PartySlotModel.mayShowIcon(slotState(currentHp = 0, selected = true)))
+        assertFalse(PartySlotModel.mayShowIcon(slotState(isEgg = true)))
+        assertFalse(PartySlotModel.mayShowIcon(slotState(isFallenNuzlocke = true)))
+        assertFalse(PartySlotModel.mayShowIcon(null))
+    }
+
+    private class FakeBitmap { var recycled = 0 }
+
+    @Test
+    fun slotHoldsRomArtworkOnlyWhileAttached() {
+        val created = mutableListOf<FakeBitmap>()
+        fun bitmap() = FakeBitmap().also { created += it }
+        val artwork = PartySlotArtwork({ _, _ -> bitmap() }, { b: FakeBitmap -> b.recycled++ })
+        val icon = DecodedIcon(frames = List(2) { IntArray(32 * 32) })
+
+        // A refresh of the cached, detached view must not hand it artwork.
+        assertFalse(artwork.setIcon(icon))
+        assertNull(artwork.newRendered(::bitmap))
+        assertNull(artwork.icon)
+        assertEquals(0, created.size)
+
+        artwork.attach()
+        assertTrue(artwork.setIcon(icon))
+        assertFalse("unchanged", artwork.setIcon(icon))
+        val rendered = artwork.newRendered(::bitmap)
+        assertSame(artwork.frame(1), artwork.frame(1))
+        assertEquals("slot and two frames", 3, created.size)
+
+        // Session invalidated while visible: the icon and its frames go, the slot is redrawn.
+        assertTrue(artwork.setIcon(null))
+        assertNull(artwork.frame(0))
+        assertSame(rendered, artwork.rendered)
+        assertEquals(2, created.sumOf { it.recycled })
+
+        assertTrue(artwork.setIcon(icon))
+        artwork.frame(0)
+        artwork.detach()
+        assertNull(artwork.icon)
+        assertNull(artwork.frame(0))
+        assertNull(artwork.rendered)
+        artwork.detach()
+        assertTrue("each bitmap recycled exactly once", created.size == 5 && created.all { it.recycled == 1 })
+    }
+
+    @Test
+    fun onlyTheHealthySelectedSlotAnimatesAndOnlyWithAnimationsOn() {
+        assertTrue(PartySlotModel.shouldAnimate(slotState(selected = true), animatorsEnabled = true))
+        assertFalse(PartySlotModel.shouldAnimate(slotState(selected = true), animatorsEnabled = false))
+        assertFalse(PartySlotModel.shouldAnimate(slotState(selected = false), animatorsEnabled = true))
+        assertFalse(PartySlotModel.shouldAnimate(slotState(selected = true, currentHp = 0), animatorsEnabled = true))
+        assertFalse(PartySlotModel.shouldAnimate(slotState(selected = true, isFallenNuzlocke = true), animatorsEnabled = true))
+        assertFalse(PartySlotModel.shouldAnimate(null, animatorsEnabled = true))
+    }
+
+    @Test
+    fun iconStaysOnFrameZeroUnlessAnimating() {
+        assertEquals(1, PartySlotModel.iconFrame(animating = true, secondBeat = true, frameCount = 2))
+        assertEquals(0, PartySlotModel.iconFrame(animating = true, secondBeat = false, frameCount = 2))
+        assertEquals(0, PartySlotModel.iconFrame(animating = false, secondBeat = true, frameCount = 2))
+        assertEquals(0, PartySlotModel.iconFrame(animating = true, secondBeat = true, frameCount = 1))
+    }
+
+    @Test
+    fun iconLayoutFitsTheSmallestSlotWithoutOverlap() {
+        val layout = PartySlotModel.ICON_LAYOUT
+        val iconRight = PartySlotModel.ICON_X + PartySlotModel.ICON_SIZE
+        val iconBottom = PartySlotModel.ICON_Y + PartySlotModel.ICON_SIZE
+        val right = PartySlotModel.MIN_WINDOW_WIDTH - 4
+        assertTrue(layout.textX >= iconRight && layout.statusX >= iconRight)
+        assertTrue(layout.nameY >= iconBottom)
+        // Rows beside the icon are ordered and do not touch: level, badges (9 px), HP bar, HP number.
+        assertTrue(layout.levelY + PixelFont.CAP_HEIGHT <= layout.statusY)
+        assertEquals(layout.statusY, layout.badgeY - 1)
+        assertTrue(layout.statusY + 9 <= layout.hpBarY)
+        assertTrue(layout.hpBarY + PixelFont.CAP_HEIGHT <= layout.hpTextY)
+        assertTrue(layout.hpTextY + PixelFont.CAP_HEIGHT < layout.nameY)
+        assertTrue(layout.nameY + PixelFont.HEIGHT < PartySlotModel.WINDOW_HEIGHT)
+        // The widest values fit in full at the minimum width.
+        assertTrue(layout.textX + PixelFont.measure("888/888") <= right)
+        assertTrue(layout.textX + PixelFont.measure("Lv100") + 2 + PixelFont.measure("♂") <= right)
+        assertTrue(PixelFont.measure("TYPHLOSION") <= PartySlotModel.MIN_WINDOW_WIDTH - 16)
+    }
+
+    @Test
+    fun ballLayoutKeepsItsOriginalGeometry() {
+        assertEquals(PartySlotLayout(4, 5, 5, 16, 28, 37, 4, 36, compactBall = false), PartySlotModel.BALL_LAYOUT)
     }
 }

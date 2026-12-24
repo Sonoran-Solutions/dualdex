@@ -700,7 +700,7 @@ class SaveSafetyFaultInjectionTest {
         bridge.sram = liveB
         val before = snapshotTree(ssm.canonicalBaseDirPath())
         val mark = bridge.events.size
-        var resumed = 0
+        val loopCalls = mutableListOf<String>()
 
         // Every call below carries ROM A's identity while the core holds ROM B.
         assertTrue(ssm.flushBatterySave(idA) is SaveWriteResult.Failure)
@@ -711,9 +711,9 @@ class SaveSafetyFaultInjectionTest {
         assertEquals(0, exported.size())
         assertFalse(ssm.saveAutoResume(idA))
         assertFalse(ssm.restartGame(idA))
-        assertFalse(ssm.closeGame(idA, resumeEmulation = { resumed++ }))
+        assertFalse(ssm.closeGame(idA, { loopCalls += "pause" }, { loopCalls += "resume" }))
 
-        assertEquals("a refused Close Game must resume emulation", 1, resumed)
+        assertEquals("a stale Close Game must leave ROM B's loop alone", emptyList<String>(), loopCalls)
         assertEquals("stale callbacks must not touch either ROM's files", before, snapshotTree(ssm.canonicalBaseDirPath()))
         assertEquals("stale callbacks must not reach the core", emptyList<String>(), eventsSince(mark))
         assertArrayEquals(liveB, bridge.sram)

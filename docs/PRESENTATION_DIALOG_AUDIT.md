@@ -10,7 +10,7 @@ The window-type helper and existing Cheats/Home/Updater routing were already pre
 
 | Call site | Presentation reachable? | Finding | Status |
 |---|---:|---|---|
-| Cheats: Add, Delete, Load Presets (`CheatsScreenView`) | Yes, More → Cheats | These already used the shared platform helper. Editors and confirmations now close when Cheats detaches; callbacks run once and only while the same exact active ROM and Cheats screen remain current. Cancel, Back, outside cancel, and detach consume the action without mutation. | FIXED |
+| Cheats: Add, Edit, Delete, Load Presets, Import, Export (`CheatsScreenView`) | Yes, More → Cheats | These already used the shared platform helper. Editors and confirmations now close when Cheats detaches; callbacks run once and only while the same exact active ROM and Cheats screen remain current. Cancel, Back, outside cancel, and detach consume the action without mutation. | FIXED |
 | Library confirmations and editors (`HomeScreenView`) | Yes, Library | Unsupported-ROM confirmation, rename, game actions, API-key prompt, and ROM info use the shared helper and bind to the Home view. They dismiss on navigation or Presentation dismissal. | SAFE |
 | Update prompt (`AppUpdater`) | Yes, from Library | Already used the shared helper. The asynchronous result now checks the owning Home view before prompting, and an open update prompt closes when that view detaches. | SAFE |
 | Restart / Close Game (`SettingsScreenView`) | Yes, More → Settings | These use `DualDexComponents.confirm()`. They now close on detach and refuse confirmation after the active ROM identity changes. | SAFE |

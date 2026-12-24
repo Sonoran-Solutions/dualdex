@@ -13,32 +13,14 @@ class CheatPresetPolicy internal constructor(
             it.copy(isPreset = true, enabled = false, disabledReason = null)
         } else emptyList()
 
-    fun approves(identity: RomIdentity, entry: CheatItem): Boolean =
+    fun approves(
+        identity: RomIdentity, entry: CheatItem, system: CheatSystem = CheatSystem.GBA
+    ): Boolean =
         entry.isPreset && presets(identity).any { it.id == entry.id && it.code == entry.code } &&
-            CheatCodePayload.normalize(entry.code) != null
+            CheatCodePayload.normalize(entry.code, system) != null
 
     companion object {
         val production = CheatPresetPolicy()
-    }
-}
-
-/** mGBA libretro GBA grammar: 8+8 or 8+4 hex digits, separated by whitespace/+.
- * Canonicalize separators for its fixed-width splitter; keep multiline code order.
- * This checks syntax only, never compatibility or cheat semantics. */
-object CheatCodePayload {
-    fun normalize(code: String): String? {
-        val text = code.lines().filterNot {
-            it.trim().startsWith("#") || it.trim().startsWith("//")
-        }.joinToString(" ").trim()
-        if (text.isEmpty()) return null
-        val tokens = text.split(Regex("[\\s+]+"))
-        if (tokens.size % 2 != 0) return null
-        val pairs = tokens.chunked(2)
-        if (pairs.any { (a, b) ->
-            !a.matches(Regex("[0-9a-fA-F]{8}")) ||
-                !b.matches(Regex("(?:[0-9a-fA-F]{4}|[0-9a-fA-F]{8})"))
-        }) return null
-        return pairs.joinToString("\n") { it.joinToString(" ") }
     }
 }
 

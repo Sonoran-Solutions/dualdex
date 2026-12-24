@@ -1,6 +1,7 @@
 package com.dualdex.companion
 
 import android.net.Uri
+import com.dualdex.cheats.CheatFileTransfer
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.LoadedRomStatus
 import com.dualdex.emulator.RomIdentity
@@ -327,6 +328,9 @@ class CompanionViewModel(
 
     private val _activeRomIdentity = MutableStateFlow<RomIdentity?>(null)
     val activeRomIdentity: StateFlow<RomIdentity?> = _activeRomIdentity.asStateFlow()
+
+    /** Cheat file pickers and transfers, which outlive both the Cheats screen and the activity. */
+    val cheatFileTransfer = CheatFileTransfer(scope)
 
     private val _activeProfile = MutableStateFlow(RomHackProfile.UNSUPPORTED)
     val activeProfile: StateFlow<RomHackProfile> = _activeProfile.asStateFlow()

@@ -171,6 +171,44 @@ class CheatManagerTest {
         }
     }
 
+    @Test fun placeholderZerosAreQuarantinedWithoutLosingText() {
+        val bridge = Bridge()
+        val core = LibretroCoreCoordinator(bridge)
+        bind(core, a)
+        val manager = CheatManager(memoryStorage = mutableMapOf(), coreCoordinator = core)
+        assertEquals(CheatManager.MALFORMED, manager.addCheat(a, custom.copy(code = "00000000 00000000")).message)
+        assertEquals("00000000 00000000", manager.getCheats(a).single().code)
+        assertFalse(manager.getCheats(a).single().enabled)
+        assertTrue(bridge.sets.isEmpty())
+    }
+
+    /** A migration write that fails must not make the list look empty to the edit that follows. */
+    @Test fun failedQuarantineWriteCannotLoseEntriesOrLaunderPresets() {
+        val key = "cheats_${a.sha256}"
+        val raw = """[{"id":"legacy","name":"Old preset","code":"82025840 0044","enabled":true,"isPreset":true}]"""
+        val backing = mutableMapOf(key to raw)
+        var failures = 0
+        val flaky = object : MutableMap<String, String> by backing {
+            override fun put(key: String, value: String): String? {
+                if (failures > 0) { failures--; error("synthetic write failure") }
+                return backing.put(key, value)
+            }
+        }
+        val core = LibretroCoreCoordinator(Bridge())
+        bind(core, a)
+        val manager = CheatManager(memoryStorage = flaky, coreCoordinator = core)
+        failures = 1
+        assertFalse(manager.addCheat(a, custom).accepted)
+        assertEquals(raw, backing[key])
+        failures = 1
+        val laundered = preset.copy(id = "legacy", isPreset = false)
+        assertFalse(manager.saveCheats(a, listOf(laundered)).accepted)
+        assertEquals(raw, backing[key])
+        manager.saveCheats(a, listOf(laundered))
+        assertTrue(manager.getCheats(a).single().isPreset)
+        assertFalse(manager.getCheats(a).single().enabled)
+    }
+
     @Test fun automaticLoadingUsesNewHashBeforeViewModelPublication() = runBlocking {
         val dir = Files.createTempDirectory("cheat-session-test").toFile()
         try {

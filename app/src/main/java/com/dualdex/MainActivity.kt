@@ -407,6 +407,19 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    // Pending state and stream work belong to the session's CheatFileTransfer. These openers run after
+    // this activity may be gone, so they capture only the application's resolver and the picked URI.
+    private val importCheatsLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val resolver = applicationContext.contentResolver
+        viewModel.cheatFileTransfer.onImportPicked(uri?.let { picked -> { resolver.openInputStream(picked) } })
+    }
+
+    // A generic type keeps the suggested .cht/.txt name unchanged.
+    private val exportCheatsLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
+        val resolver = applicationContext.contentResolver
+        viewModel.cheatFileTransfer.onExportPicked(uri?.let { picked -> { resolver.openOutputStream(picked, "wt") } })
+    }
+
     private var pendingStagedBackup: SaveBackupExporter.StagedBackup.Ready? = null
     private var isStagingBackupExport: Boolean = false
 
@@ -998,6 +1011,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             }
             SaveBackupExporter.requestBackupExport = {
                 runOnUiThread { startBackupExportFlow() }
+            }
+            viewModel.cheatFileTransfer.showImportPicker = {
+                runOnUiThread { importCheatsLauncher.launch(arrayOf("*/*")) }
+            }
+            viewModel.cheatFileTransfer.showExportPicker = { name ->
+                runOnUiThread { exportCheatsLauncher.launch(name) }
             }
 
             // 6. Setup display UI
@@ -1829,6 +1848,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
      */
     private var foldCollection: kotlinx.coroutines.Job? = null
 
+    /** Also only while STARTED: outcomes wait in the session until an activity can show them. */
+    private var cheatMessageCollection: kotlinx.coroutines.Job? = null
+
     override fun onStart() {
         super.onStart()
         foldCollection?.cancel()
@@ -1837,11 +1859,20 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 adaptiveRoot?.updateFoldSummaries(summaries)
             }
         }
+        cheatMessageCollection?.cancel()
+        cheatMessageCollection = lifecycleScope.launch {
+            val transfer = viewModel.cheatFileTransfer
+            transfer.messages.collect {
+                transfer.takeMessages().forEach { Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show() }
+            }
+        }
     }
 
     override fun onStop() {
         foldCollection?.cancel()
         foldCollection = null
+        cheatMessageCollection?.cancel()
+        cheatMessageCollection = null
         super.onStop()
     }
 
@@ -1866,6 +1897,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         com.dualdex.library.PatchFlow.pickPatchRequest = null
         com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = null
         SaveBackupExporter.requestBackupExport = null
+        viewModel.cheatFileTransfer.showImportPicker = null
+        viewModel.cheatFileTransfer.showExportPicker = null
         session.inputManager.onShortcut = null
         session.inputManager.onTriggerHold = null
         session.inputManager.onChord = null

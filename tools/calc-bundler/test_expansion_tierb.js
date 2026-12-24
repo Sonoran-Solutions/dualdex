@@ -182,7 +182,7 @@ test('Guts boosts Physical Attack 1.5x when burned and bypasses burn halving', (
   assert.deepEqual(burnedGuts.damage, refRolls(baseFormula(50, 80, 181, 100), []));
 
   const healthyGuts = expectSuccess(runReq({
-    attack: 121, attackerBurned: false, attackerAbility: 'Guts', attackerTypes: ['Fighting'],
+    attack: 121, attackerBurned: false, attackerStatus: 'None', attackerAbility: 'Guts', attackerTypes: ['Fighting'],
   }), 'guts healthy');
   assert.deepEqual(healthyGuts.damage, refRolls(baseFormula(50, 80, 121, 100), []));
 
@@ -703,10 +703,18 @@ test('snow, hail, and primal weather', () => {
 });
 
 test('burn and frostbite halve the matching category', () => {
-  golden('Frostbite special', { ...SPECIAL, attackerStatus: 'Frostbite' }, { post: [X1_5, HALF] });
-  golden('Frostbite physical', { attackerStatus: 'Frostbite' }, {});
-  golden('Guts does not exempt frostbite', { ...SPECIAL, attackerStatus: 'Frostbite', attackerAbility: 'Guts' }, { post: [X1_5, HALF] });
+  const frostbitten = { attackerStatus: 'Frostbite', thawsUser: false };
+  golden('Frostbite special', { ...SPECIAL, ...frostbitten }, { post: [X1_5, HALF] });
+  golden('Frostbite physical', frostbitten, {});
+  golden('Guts does not exempt frostbite', { ...SPECIAL, ...frostbitten, attackerAbility: 'Guts' }, { post: [X1_5, HALF] });
   golden('Guts reads any status', { attackerStatus: 'Paralysis', attackerAbility: 'Guts' }, { atk: [X1_5] });
+  // CancelerThaw runs before damage, so a thawing move is never halved and Guts sees no status.
+  const scald = { ...SPECIAL, moveType: 'Water', attackerTypes: ['Water'], defenderTypes: ['Normal'], attackerStatus: 'Frostbite' };
+  assert.deepEqual(golden('Frostbitten Scald', { ...scald, thawsUser: true }, {}).range, [55, 66]);
+  assert.deepEqual(golden('Frostbitten Surf', { ...scald, thawsUser: false }, { post: [X1_5, HALF] }).range, [27, 33]);
+  golden('frozen Guts user thaws first', { attackerStatus: 'Freeze', thawsUser: true, attackerAbility: 'Guts' }, {});
+  golden('thawing does not cure burn', { attackerBurned: true, attackerStatus: 'Burn', thawsUser: true }, { post: [X1_5, HALF] });
+  expectFailure(runReq(scald), /thawsUser/, 'Frostbite with an unknown thaw flag');
   expectFailure(runReq({ attackerStatus: 'Burn' }), /attackerStatus/, 'status contradicts attackerBurned');
   expectFailure(runReq({ attackerStatus: 'Confused' }), /attackerStatus/, 'unknown status');
 });
@@ -738,7 +746,14 @@ test('grounding drives Ground immunity', () => {
   const ground = { moveType: 'Ground' };
   immune('Air Balloon', { ...ground, defenderTypes: ['Normal'], defenderItem: 'Air Balloon' });
   golden('Iron Ball grounds Levitate', { ...ground, defenderTypes: ['Normal'], defenderAbility: 'Levitate', defenderItem: 'Iron Ball' }, { post: [] });
-  golden('Iron Ball grounds Flying', { ...ground, defenderTypes: ['Flying'], defenderItem: 'Iron Ball' }, { post: [] });
+  // Sole grounding source on a Flying target: the whole matchup is neutral, whatever the other type.
+  for (const defenderTypes of [['Flying'], ['Steel', 'Flying'], ['Flying', 'Electric'], ['Bug', 'Flying'], ['Grass', 'Flying']]) {
+    const hit = golden(`Iron Ball grounds ${defenderTypes.join('/')}`,
+      { ...ground, power: 100, defenderTypes, defenderItem: 'Iron Ball' }, { power: 100, post: [] });
+    assert.deepEqual(hit.range, [45, 54]);
+    assert.equal(hit.effectiveness, 1);
+  }
+  golden('Iron Ball leaves a grounded Steel weak', { ...ground, defenderTypes: ['Steel'], defenderItem: 'Iron Ball' }, { post: [X2] });
   golden('Mold Breaker through Levitate', { ...ground, defenderTypes: ['Normal'], defenderAbility: 'Levitate', attackerAbility: 'Mold Breaker' }, { post: [] });
   immune('Mold Breaker still misses Flying', { ...ground, defenderTypes: ['Flying'], attackerAbility: 'Mold Breaker' });
   expectFailure(runReq({ ...ground, defenderAbility: 'Levitate', attackerAbility: 'Teravolt', defenderGrounded: false }),
@@ -915,8 +930,9 @@ test('Freeze-Dry, Flying Press, Scrappy', () => {
 
 test('multi-hit totals: exact endpoints and exact quantiles', () => {
   const strike = reference({ power: 25 });
+  const holder = { attackerAbility: 'None', attackerItem: 'None' };
   const span = (label, overrides, low, high, single = strike) => {
-    const resp = expectSuccess(runReq({ power: 25, ...overrides }), label);
+    const resp = expectSuccess(runReq({ power: 25, ...holder, ...overrides }), label);
     assert.deepEqual(resp.range, [low * single[0], high * single[15]], label);
     return resp;
   };
@@ -935,12 +951,22 @@ test('multi-hit totals: exact endpoints and exact quantiles', () => {
   assert.deepEqual(full.range, [halved[0] + strike[0], halved[15] + strike[15]]);
   const berry = expectSuccess(runReq({ power: 25, multiHit: 'Two', defenderItem: 'Chilan Berry' }), 'berry once');
   assert.deepEqual(berry.range, [halved[0] + strike[0], halved[15] + strike[15]]);
-  const bond = expectSuccess(runReq({ attackerAbility: 'Parental Bond' }), 'Parental Bond');
+  // Loaded Dice raises the minimum count and Skill Link fixes it, so neither may be assumed absent.
+  expectFailure(runReq({ multiHit: 'TwoToFive', attackerAbility: 'None' }), /attackerItem/, 'two to five with unknown item');
+  expectFailure(runReq({ multiHit: 'TwoToFive', attackerItem: 'None' }), /attackerAbility/, 'two to five with unknown ability');
+  const parentalBond = { attackerAbility: 'Parental Bond', isStateChanging: false };
+  const bond = expectSuccess(runReq(parentalBond), 'Parental Bond');
   const first = reference(), second = reference({ base: [1024] });
   assert.deepEqual(bond.range, [first[0] + second[0], first[15] + second[15]]);
   golden('Parental Bond does not touch a spread hit',
     { ...DOUBLES, isSpread: true, targetCount: 2, attackerAbility: 'Parental Bond' }, { base: [X0_75] }, {}, inDoubles);
-  expectFailure(runReq({ attackerAbility: 'Parental Bond', moveEffect: 'Brine', defenderHp: 80 }), /attackerAbility/, 'Parental Bond Brine');
+  expectFailure(runReq({ ...parentalBond, moveEffect: 'Brine', defenderHp: 80 }), /attackerAbility/, 'Parental Bond Brine');
+  // Power-Up Punch: both strikes would need their own Attack stage.
+  const punch = { power: 40, moveType: 'Fighting', defenderTypes: ['Water'] };
+  expectFailure(runReq({ ...punch, ...parentalBond, isStateChanging: true }), /attackerAbility/, 'Parental Bond Power-Up Punch');
+  expectFailure(runReq({ ...punch, attackerAbility: 'Parental Bond' }), /isStateChanging/, 'Parental Bond unknown move state');
+  expectFailure(runReq({ ...parentalBond, defenderAbility: 'Marvel Scale', defenderStatus: 'None' }), /attackerAbility/, 'Parental Bond Marvel Scale');
+  golden('one strike of a state-changing move', { ...punch, isStateChanging: true }, { power: 40, post: [] });
   expectFailure(runReq({ multiHit: 'Ten' }), /multiHit/, 'unmodelled strike count');
 });
 
@@ -979,6 +1005,22 @@ test('attacker base-power abilities', () => {
   golden('Long Reach drops contact', { attackerAbility: 'Long Reach', isContact: true, defenderAbility: 'Fluffy' }, {});
 });
 
+test('flags are required exactly when an active mechanic reads them', () => {
+  for (const [label, overrides, flag] of [
+    ['Iron Fist', { attackerAbility: 'Iron Fist' }, 'isPunch'],
+    ['Punching Glove', { attackerItem: 'Punching Glove' }, 'isPunch'],
+    ['Strong Jaw', { attackerAbility: 'Strong Jaw' }, 'isBite'],
+    ['Sheer Force', { attackerAbility: 'Sheer Force' }, 'isSheerForce'],
+    ['Reckless', { attackerAbility: 'Reckless' }, 'isRecoil'],
+    ['Tough Claws', { attackerAbility: 'Tough Claws' }, 'isContact'],
+  ]) {
+    expectFailure(runReq(overrides), new RegExp(flag), `${label} unknown ${flag}`);
+    golden(`${label} off`, { ...overrides, [flag]: false }, {});
+  }
+  expectFailure(runReq({ attackerAbility: 'Guts' }), /attackerStatus/, 'Guts unknown status');
+  golden('the neutral 19-field contract needs none of them', {}, {});
+});
+
 test('attacker stat abilities', () => {
   const plain = { defenderTypes: ['Normal'] };
   golden('Gorilla Tactics', { attackerAbility: 'Gorilla Tactics' }, { atk: [[halfUp, X1_5]] });
@@ -987,7 +1029,11 @@ test('attacker stat abilities', () => {
   golden('Rocky Payload', { ...plain, attackerAbility: 'Rocky Payload', moveType: 'Rock' }, { atk: [[halfUp, X1_5]], post: [] });
   golden('Orichalcum Pulse', { attackerAbility: 'Orichalcum Pulse', weather: 'Sun' }, { atk: [[halfUp, X1_3333]] });
   golden('Hadron Engine', { ...SPECIAL, attackerAbility: 'Hadron Engine', terrain: 'Electric', attackerGrounded: true, defenderGrounded: true }, { atk: [[halfUp, X1_3333]] });
-  golden('Flower Gift', { attackerAbility: 'Flower Gift', weather: 'Sun' }, { atk: [X1_5] });
+  const flowerGift = { attackerAbility: 'Flower Gift', weather: 'Sun' };
+  golden('Flower Gift Sunshine Form', { ...flowerGift, attackerIsCherrimSunshine: true }, { atk: [X1_5] });
+  assert.deepEqual(golden('Flower Gift other holder', { ...flowerGift, attackerIsCherrimSunshine: false }, {}).range, [55, 66]);
+  expectFailure(runReq(flowerGift), /attackerIsCherrimSunshine/, 'Flower Gift unknown form');
+  golden('Flower Gift without sun', { attackerAbility: 'Flower Gift' }, {});
   golden('Defeatist', { attackerAbility: 'Defeatist', attackerHp: 50, attackerMaxHp: 101 }, { atk: [HALF] });
   golden('Defeatist above half', { attackerAbility: 'Defeatist', attackerHp: 51, attackerMaxHp: 101 }, {});
   expectFailure(runReq({ attackerAbility: 'Defeatist' }), /attackerHp/, 'Defeatist unknown HP');
@@ -1000,6 +1046,10 @@ test('attacker stat abilities', () => {
     golden(`${ability} Attack`, { attackerAbility: ability, attackerParadoxStat: 'Attack' }, { atk: [[halfUp, X1_3]] });
     golden(`${ability} Speed`, { attackerAbility: ability, attackerParadoxStat: 'Speed' }, {});
     golden(`${ability} Defense`, { defenderAbility: ability, defenderParadoxStat: 'Defense' }, { def: [[halfUp, X1_3]] });
+    // The boosted stat is matched against the move's category, not the stat a Psyshock-style move targets.
+    const psyshock = { ...SPECIAL, moveEffect: 'TargetDefense', defenderAbility: ability };
+    golden(`${ability} SpDefense vs Psyshock`, { ...psyshock, defenderParadoxStat: 'SpDefense' }, { def: [[halfUp, X1_3]] });
+    golden(`${ability} Defense vs Psyshock`, { ...psyshock, defenderParadoxStat: 'Defense' }, {});
     expectFailure(runReq({ attackerAbility: ability }), /attackerParadoxStat/, `${ability} unknown stat`);
     expectFailure(runReq({ defenderAbility: ability }), /defenderParadoxStat/, `${ability} unknown target stat`);
   }
@@ -1037,7 +1087,10 @@ test('defender abilities', () => {
   golden('Marvel Scale healthy', { defenderAbility: 'Marvel Scale', defenderStatus: 'None' }, {});
   expectFailure(runReq({ defenderAbility: 'Marvel Scale' }), /defenderStatus/, 'Marvel Scale unknown status');
   golden('Grass Pelt', { defenderAbility: 'Grass Pelt', terrain: 'Grassy', attackerGrounded: true, defenderGrounded: true }, { def: [X1_5] });
-  golden('Flower Gift SpD', { ...SPECIAL, defenderAbility: 'Flower Gift', weather: 'Sun' }, { def: [X1_5] });
+  const flowerGift = { ...SPECIAL, defenderAbility: 'Flower Gift', weather: 'Sun' };
+  golden('Flower Gift SpD', { ...flowerGift, defenderIsCherrimSunshine: true }, { def: [X1_5] });
+  golden('Flower Gift SpD other holder', { ...flowerGift, defenderIsCherrimSunshine: false }, {});
+  expectFailure(runReq(flowerGift), /defenderIsCherrimSunshine/, 'Flower Gift unknown target form');
   golden('Battle Armor refuses the crit', { defenderAbility: 'Battle Armor', isCrit: true }, {});
   golden('Infiltrator', { attackerAbility: 'Infiltrator', isReflect: true }, {});
   golden('Neuroforce', { ...superEffective, attackerAbility: 'Neuroforce' }, { post: [X2, X1_25] });
@@ -1087,6 +1140,9 @@ test('held items', () => {
       { bp: [X1_2], post: effectiveness === 1 ? [X1_5] : [X1_5, effectiveness * ONE] });
   }
   golden('Punching Glove', { attackerItem: 'Punching Glove', isPunch: true, isContact: true, defenderAbility: 'Fluffy' }, { bp: [X1_1] });
+  const glove = { attackerItem: 'Punching Glove', isContact: true, defenderAbility: 'Fluffy' };
+  expectFailure(runReq(glove), /isPunch/, 'Punching Glove unknown punch flag');
+  golden('Punching Glove on a non-punch', { ...glove, isPunch: false }, { post: [X1_5, HALF] });
   golden('Booster Energy alone', { attackerItem: 'Booster Energy' }, {});
   const matched = { attackerItemSpeciesMatch: true };
   golden('Light Ball', { ...SPECIAL, attackerItem: 'Light Ball', ...matched }, { atk: [X2] });
@@ -1109,9 +1165,26 @@ test('combined order: base power half-up chain and speed-ordered final modifiers
     moveType: 'Fighting', defenderTypes: ['Normal'], attackerAbility: 'Neuroforce', defenderAbility: 'Solid Rock',
     attackerItem: 'Expert Belt', defenderItem: 'Chople Berry', attack: 700,
   };
+  const rawSpeeds = (attackerRawSpeed, defenderRawSpeed) => ({ attackerRawSpeed, defenderRawSpeed });
   const chain = factors => factors.reduce((acc, f) => halfDown(f, acc), ONE);
-  golden('attacker first', { ...hit, attackerSpeed: 100, defenderSpeed: 100 }, { attack: 700, post: [X2, chain([X1_25, X0_75, X1_2, HALF])] });
-  golden('defender first', { ...hit, attackerSpeed: 99, defenderSpeed: 100 }, { attack: 700, post: [X2, chain([X0_75, X1_25, HALF, X1_2])] });
+  golden('attacker first', { ...hit, ...rawSpeeds(100, 100) }, { attack: 700, post: [X2, chain([X1_25, X0_75, X1_2, HALF])] });
+  golden('defender first', { ...hit, ...rawSpeeds(99, 100) }, { attack: 700, post: [X2, chain([X0_75, X1_25, HALF, X1_2])] });
+
+  // Rounding-sensitive, chained by hand. Attacker first: 2048 -> 1536 (Filter) -> 1843 (Expert Belt)
+  // -> 921 (berry); defender first: 2048 -> 1536 -> 768 (berry) -> 922 (Expert Belt). The top roll is
+  // 30 * 2 = 60, and floor((60 * 921 + 2047) / 4096) = 13 while floor((60 * 922 + 2047) / 4096) = 14.
+  const sensitive = {
+    moveType: 'Fighting', defenderTypes: ['Normal'], attack: 80, isReflect: true,
+    attackerItem: 'Expert Belt', defenderAbility: 'Filter', defenderItem: 'Chople Berry',
+  };
+  const slower = golden('raw attacker first', { ...sensitive, ...rawSpeeds(100, 99) },
+    { attack: 80, post: [X2, chain([HALF, X0_75, X1_2, HALF])] });
+  const faster = golden('raw defender first', { ...sensitive, ...rawSpeeds(99, 100) },
+    { attack: 80, post: [X2, chain([HALF, X0_75, HALF, X1_2])] });
+  assert.deepEqual([slower.range, faster.range], [[11, 13], [11, 14]]);
+  expectFailure(runReq(sensitive), /attackerRawSpeed/, 'order-sensitive product with unknown speeds');
+  expectFailure(runReq({ ...sensitive, attackerSpeed: 99, defenderSpeed: 100 }), /attackerRawSpeed/, 'effective speeds do not order modifiers');
+  expectFailure(runReq({ ...sensitive, attackerRawSpeed: 99 }), /defenderRawSpeed/, 'one raw speed');
 });
 
 console.log(`Expansion Tier-B UQ4.12 Node test suite passed (${passed} test groups)`);

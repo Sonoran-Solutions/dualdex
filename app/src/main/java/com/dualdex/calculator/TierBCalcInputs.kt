@@ -403,6 +403,7 @@ internal object TierBCalcInputs {
     private val placeholderPowerEffects: Set<String> =
         setOf("Flail", "LevelDamage", "HalfTargetHp", "DragonRage", "SonicBoom")
 
+    private const val FLOWER_GIFT = "Flower Gift"
     private const val PHOTON_GEYSER = "photon geyser"
     private const val SHELL_SIDE_ARM = "shell side arm"
     private const val SEASONAL_BEAM = "seasonal beam"
@@ -454,6 +455,34 @@ internal object TierBCalcInputs {
     private val parentalBondRefusedEffects: Set<String> =
         setOf("KnockOff", "Brine", "LevelDamage", "HalfTargetHp", "DragonRage", "SonicBoom")
 
+    /**
+     * Admitted moves whose first Parental Bond strike can change what the second one is calculated
+     * from (`additionalEffects` in upstream 1.15.2 `src/data/moves_info.h`): every guaranteed stat
+     * stage change, every chance-based one to a stat the second strike reads (the user's Attack or
+     * Sp. Atk, the target's Defense or Sp. Def), and Core Enforcer's ability suppression.
+     */
+    internal val stateChangingMoves: Set<String> = setOf(
+        "acid", "acid spray", "ancient power", "apple acid", "aqua step", "armor cannon",
+        "bitter malice", "breaking swipe", "bug buzz", "bulldoze", "charge beam", "chilling water",
+        "clanging scales", "close combat", "core enforcer", "crush claw", "draco meteor",
+        "dragon ascent", "drum beating", "earth power", "electroweb", "energy ball", "esper wing",
+        "fiery dance", "fire lash", "flame charge", "flash cannon", "fleur cannon", "focus blast",
+        "glaciate", "hammer arm", "headlong rush", "ice hammer", "icy wind", "iron tail", "leaf storm",
+        "liquidation", "low sweep", "lumina crash", "lunge", "luster purge", "make it rain",
+        "metal claw", "meteor mash", "mud shot", "mud-slap", "mystical fire", "mystical power",
+        "ominous wind", "overheat", "pounce", "power-up punch", "psychic", "psycho boost",
+        "psyshield bash", "razor shell", "rock smash", "rock tomb", "seed flare", "shadow ball",
+        "shadow bone", "silver wind", "skitter smack", "snarl", "spin out", "spirit break",
+        "struggle bug", "superpower", "thunderous kick", "torch song", "trailblaze", "triple arrows",
+        "trop kick", "v-create"
+    )
+
+    /** `thawsUser` in upstream 1.15.2 `src/data/moves_info.h`: cures Freeze and Frostbite before damage. */
+    private val userThawingMoves: Set<String> = setOf(
+        "flame wheel", "sacred fire", "flare blitz", "scald", "fusion flare", "steam eruption",
+        "burn up", "sizzly slide", "pyro ball", "scorching sands", "hydro steam", "matcha gotcha"
+    )
+
     private val speciesLockedItemHolders: Map<String, Set<String>> = mapOf(
         "Light Ball" to setOf("pikachu"),
         "Thick Club" to setOf("cubone", "marowak"),
@@ -472,6 +501,8 @@ internal object TierBCalcInputs {
 
     private val extendedWeathers: Map<String, TierBWeather> =
         TierBWeather.values().filter { it.isExtended }.associateBy { it.engineName }
+
+    private val sunWeathers: Set<TierBWeather> = setOf(TierBWeather.SUN, TierBWeather.HARSH_SUNLIGHT)
 
     private val terrains: Set<String> = setOf("Electric", "Grassy", "Misty", "Psychic")
 
@@ -1003,7 +1034,13 @@ internal object TierBCalcInputs {
         if ((attackerAbility == "Flash Fire" && mayBeFire) ||
             attackerAbility in unstatableAttackerAbilities ||
             defenderAbility in unstatableDefenderAbilities ||
-            (attackerAbility == "Parental Bond" && move?.effect in parentalBondRefusedEffects) ||
+            (attackerAbility == "Parental Bond" && move?.multiHit == null &&
+                (move?.effect in parentalBondRefusedEffects ||
+                    validated.moveName.trim().lowercase() in stateChangingMoves ||
+                    // The first strike can inflict or cure the status Marvel Scale reads.
+                    defenderAbility == "Marvel Scale")) ||
+            (validated.weather in sunWeathers &&
+                (mayBeCherrimSunshine(validated.attacker) || mayBeCherrimSunshine(validated.defender))) ||
             (move?.effect == "KnockOff" && validated.defender.item in knockOffRefusedItems) ||
             (validated.moveName.trim().equals(SHELL_SIDE_ARM, ignoreCase = true) &&
                 (attackerAbility == "Tough Claws" || defenderAbility == "Fluffy"))
@@ -1114,6 +1151,15 @@ internal object TierBCalcInputs {
                 (validated.terrain == "Grassy" && attackerGrounded &&
                     validated.moveName.trim().equals("Grassy Glide", ignoreCase = true))
         )
+        val normalizedMoveName = validated.moveName.trim().lowercase()
+        put("thawsUser", normalizedMoveName in userThawingMoves)
+        put("isStateChanging", normalizedMoveName in stateChangingMoves)
+        // Unmodified speeds, which order the final modifiers; not the effective speeds of Gyro Ball.
+        put("attackerRawSpeed", attacker.stats.speed)
+        put("defenderRawSpeed", defender.stats.speed)
+        // A holder that could be Sunshine Form was already refused where the form matters.
+        if (attacker.ability == FLOWER_GIFT) put("attackerIsCherrimSunshine", false)
+        if (defender.ability == FLOWER_GIFT) put("defenderIsCherrimSunshine", false)
         put("attackerStatus", attacker.status)
         put("defenderStatus", defender.status)
         if (ignoresTargetAbility) put("ignoresTargetAbility", true)
@@ -1140,6 +1186,13 @@ internal object TierBCalcInputs {
             put("defenderItemSpeciesMatch", defender.name.trim().lowercase() in it)
         }
     }
+
+    /**
+     * Flower Gift boosts only Sunshine Form Cherrim, whose species ID is not verified per hack and whose
+     * name is the base form's, so in sun a Cherrim holder's form cannot be established.
+     */
+    private fun mayBeCherrimSunshine(participant: ValidatedParticipant): Boolean =
+        participant.ability == FLOWER_GIFT && participant.name.trim().startsWith("cherrim", ignoreCase = true)
 
     private fun isGrounded(participant: ValidatedParticipant, ability: String): Boolean =
         participant.item == "Iron Ball" ||
@@ -1559,9 +1612,13 @@ internal object TierBCalcInputs {
         val abilitiesStated = allowExpansionModifiers &&
             statesAbility(request.attacker) && statesAbility(request.defender)
 
-        // Terrain additionally needs both items: Air Balloon and Iron Ball decide grounding.
+        // Terrain additionally needs both items: Air Balloon and Iron Ball decide grounding. No live
+        // reader decodes terrain, so on a live request the value can only be the caller's and could
+        // contradict the observed field.
         val terrain = request.field.terrain?.takeUnless { it.isBlank() }
-        if (terrain != null && (terrain !in terrains || !abilitiesStated ||
+        val hasLiveParticipant = request.attacker.origin == CalcInputOrigin.LIVE_READ ||
+            request.defender.origin == CalcInputOrigin.LIVE_READ
+        if (terrain != null && (terrain !in terrains || hasLiveParticipant || !abilitiesStated ||
                 !statesItem(request.attacker) || !statesItem(request.defender))
         ) {
             return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
@@ -1744,11 +1801,14 @@ internal object TierBCalcInputs {
         }
         if (listOf(stats.attack, stats.spAttack, stats.defense, stats.spDefense, maxHp)
                 .any { it !in 1..999 } ||
+            (allowExpansionModifiers && stats.speed !in 1..999) ||
             (input.curHP != null && input.curHP !in 1..maxHp)
         ) {
             return refuse(CalcLimitation.STAT_VALUES_OUT_OF_RANGE)
         }
 
+        // statusNameOfWord names only exact encodings. CFRU never sets allowNonBurnStatus, so its raw
+        // word can only be 0 or 16.
         val observedStatus = observed?.partyStatus
         if (observedStatus != null && CalcInputPreparation.statusNameOfWord(observedStatus) != input.status) {
             return refuse(CalcLimitation.STATUS_NOT_MODELLED)

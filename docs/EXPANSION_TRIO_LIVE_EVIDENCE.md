@@ -206,12 +206,19 @@ request may state, not what is read from memory.
 - Both abilities must be stated for terrain, any weather beyond Rain / Sun / Sand, any status beyond
   Burn, and every move in the Moves row. Terrain also needs both items, Knock Off the target's item,
   and Acrobatics the user's item. Missing state is refused.
+- Terrain is manual-only: no live reader decodes it, so any request with a live-read participant that
+  carries a terrain is refused.
+- A raw status word must be exactly one status (sleep turns, one status bit, or Toxic with its counter).
+  Combined or unknown bits are refused; the CFRU rulesets still accept only `0` and `16`.
+- Final modifiers are ordered by unmodified battler speed, which every request carries.
 - **Engine only, refused by the app:** Doubles (spread, screens, partner effects) and weight- or
   speed-scaled moves (Low Kick, Heavy Slam, Gyro Ball, Electro Ball). The engine models them when every
   operand is explicit, but `DamageCalculationRequest` carries no target count, partner state, weight,
   or effective speed.
 - Also refused: abilities that read battle history (Supreme Overlord, Stakeout, Analytic, Slow Start,
-  Protosynthesis, Quark Drive, Flash Fire on a Fire move) and Tera Blast.
+  Protosynthesis, Quark Drive, Flash Fire on a Fire move); Flower Gift on a Cherrim in sun, because its
+  form is not known; Parental Bond with a move that can change a stat the second strike reads, any
+  guaranteed stat-stage move, or a Marvel Scale target; and Tera Blast.
 - Tests: `tools/calc-bundler/test_expansion_tierb.js` pins the arithmetic;
   `TierBExpansionMechanicsTest.kt` executes every admitted move, ability, and item in the shipped
   bundle and covers the refusals.

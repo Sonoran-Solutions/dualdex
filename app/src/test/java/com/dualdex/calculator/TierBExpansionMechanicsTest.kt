@@ -370,6 +370,223 @@ class TierBExpansionMechanicsTest {
         }
     }
 
+    /** A participant whose raw stats, HP, and types are given outright, so goldens can be computed by hand. */
+    private fun exact(
+        stats: CalcRawStats = CalcRawStats(attack = 120, defense = 100, speed = 100, spAttack = 120, spDefense = 100),
+        type: PokemonType = PokemonType.NORMAL,
+        type2: PokemonType? = null,
+        ability: String = "None",
+        item: String = "None",
+        status: String? = null,
+        rawStatus: Long? = null
+    ) = CalcPokemonInput(
+        "Snorlax", ability = ability, item = item, status = status,
+        unbound = CalcUnboundParticipant(
+            speciesId = 143, stats = stats, maxHp = 300, types = listOfNotNull(type, type2), partyStatus = rawStatus
+        )
+    )
+
+    /**
+     * Whole-pipeline goldens computed outside the engine from upstream 1.15.2: base damage is
+     * floor(floor(22 * power * attack / defense) / 50) + 2 at level 50, every factor is UQ4.12, and
+     * d(f, x) below is floor((f * x + 2047) / 4096).
+     */
+    @Test
+    fun `interacting mechanics match independently computed rolls`() {
+        fun check(label: String, expected: List<Int>, request: DamageCalculationRequest) =
+            assertEquals(label, expected, execute(request).range)
+
+        // Snow raises Def to 150: base 30. STAB 6144, then Reflect * Life Orb = d(5324, 2048) = 2662.
+        check(
+            "Snow + Reflect + Life Orb + STAB",
+            listOf(24, 24, 25, 25, 25, 26, 26, 26, 26, 27, 27, 27, 28, 28, 28, 29),
+            stated("Strength", exact(item = "Life Orb"), exact(type = PokemonType.ICE),
+                CalcFieldInput(weather = "Snow", defenderSide = SideConditions(isReflect = true)))
+        )
+        // Power 90 * Gem 5325 * terrain 5325 (half up 6923) = 152; base 88; Light Screen 2048.
+        check(
+            "Electric Terrain + Electric Gem + Light Screen",
+            listOf(37, 37, 38, 38, 39, 39, 40, 40, 40, 41, 41, 42, 42, 43, 43, 44),
+            stated("Thunderbolt", exact(CalcRawStats(120, 100, 100, 130, 100), item = "Electric Gem"), exact(),
+                CalcFieldInput(terrain = "Electric", defenderSide = SideConditions(isLightScreen = true)))
+        )
+        // Specs 180 Sp. Atk: base 65, Rain 97. STAB, then 2x against Fire. Frostbite is cured first.
+        check(
+            "Rain + Choice Specs + frostbitten Scald",
+            listOf(246, 248, 252, 254, 258, 260, 264, 266, 270, 272, 276, 278, 282, 284, 288, 290),
+            stated("Scald", exact(type = PokemonType.WATER, item = "Choice Specs", status = "frostbite"),
+                exact(type = PokemonType.FIRE), CalcFieldInput(weather = "Rain"))
+        )
+        // Grassy Terrain halves Earthquake to 50: base 28. STAB, neutral matchup, Life Orb 5324.
+        check(
+            "Grassy Terrain Earthquake + Life Orb into a Steel/Flying Iron Ball holder",
+            listOf(44, 47, 47, 47, 47, 48, 48, 48, 51, 51, 51, 51, 52, 52, 52, 55),
+            stated("Earthquake", exact(type = PokemonType.GROUND, item = "Life Orb"),
+                exact(type = PokemonType.STEEL, type2 = PokemonType.FLYING, item = "Iron Ball"), CalcFieldInput(terrain = "Grassy"))
+        )
+        // Psyshock reads Defense, which Fur Coat doubles and Assault Vest ignores: base 23.
+        check(
+            "Psyshock + Life Orb into Fur Coat + Assault Vest",
+            listOf(36, 36, 39, 39, 39, 39, 39, 40, 40, 40, 40, 43, 43, 43, 43, 44),
+            stated("Psyshock", exact(type = PokemonType.PSYCHIC, item = "Life Orb"), exact(ability = "Fur Coat", item = "Assault Vest"))
+        )
+        // Punching Glove: 75 -> 83 power and no contact, so Fluffy only doubles Fire: base 45.
+        check(
+            "Punching Glove Fire Punch into Fluffy",
+            listOf(76, 76, 78, 78, 80, 80, 80, 82, 82, 84, 84, 86, 86, 88, 88, 90),
+            stated("Fire Punch", exact(item = "Punching Glove"), exact(ability = "Fluffy"))
+        )
+    }
+
+    @Test
+    fun `unmodified speeds reach the engine and order the final modifiers`() {
+        fun hit(attackerSpeed: Int, defenderSpeed: Int) = stated(
+            "Submission",
+            exact(CalcRawStats(80, 100, attackerSpeed, 100, 100), item = "Expert Belt").copy(boosts = StatBlock(spe = 6)),
+            exact(CalcRawStats(100, 100, defenderSpeed, 100, 100), ability = "Filter", item = "Chople Berry"),
+            CalcFieldInput(defenderSide = SideConditions(isReflect = true))
+        )
+        val json = operands(hit(99, 100))
+        assertEquals("stages do not count", 99 to 100, json.getInt("attackerRawSpeed") to json.getInt("defenderRawSpeed"))
+        assertFalse("effective speed is not known", json.has("attackerSpeed") || json.has("defenderSpeed"))
+        fun ends(request: DamageCalculationRequest) = execute(request).let { it.minDamage to it.maxDamage }
+        assertEquals("attacker faster", 11 to 13, ends(hit(101, 100)))
+        assertEquals("speed tie", 11 to 13, ends(hit(100, 100)))
+        assertEquals("defender faster", 11 to 14, ends(hit(99, 100)))
+        for (speed in listOf(0, -1, 1000)) {
+            assertRefused(CalcLimitation.STAT_VALUES_OUT_OF_RANGE, hit(speed, 100))
+            assertRefused(CalcLimitation.STAT_VALUES_OUT_OF_RANGE, hit(100, speed))
+        }
+    }
+
+    @Test
+    fun `Iron Ball neutralises the whole Ground matchup of a Flying target`() {
+        fun effectiveness(vararg types: PokemonType) = execute(
+            stated("Earthquake", exact(), exact(type = types[0], type2 = types.getOrNull(1), item = "Iron Ball"))
+        ).effectiveness!!
+        assertEquals(1.0, effectiveness(PokemonType.STEEL, PokemonType.FLYING), 0.0)
+        assertEquals(1.0, effectiveness(PokemonType.FLYING), 0.0)
+        assertEquals("no Flying type, no override", 2.0, effectiveness(PokemonType.STEEL), 0.0)
+    }
+
+    @Test
+    fun `Parental Bond refuses moves whose first strike changes the second`() {
+        val bond = CalcPokemonInput("Sylveon", ability = "Parental Bond")
+        for (move in listOf(
+            "Power-Up Punch", "Acid Spray", "Apple Acid", "Mystical Fire", "Struggle Bug", "Icy Wind", "Rock Tomb", "Charge Beam",
+            "Flame Charge", "Trailblaze", "Aqua Step", "Torch Song", "Close Combat", "Overheat", "Shadow Ball", "Bulldoze", "Core Enforcer"
+        )) {
+            assertRefused(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED, stated(move, bond))
+            assertTrue(move, operands(stated(move)).getBoolean("isStateChanging"))
+        }
+        assertRefused(CalcLimitation.TIER_B_MOVE_NOT_MODELLED, stated("Grav Apple", bond))
+        assertRefused(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED,
+            stated("Nuzzle", bond, CalcPokemonInput("Snorlax", ability = "Marvel Scale")))
+        assertFalse(operands(stated("Strength", bond)).getBoolean("isStateChanging"))
+        assertTrue(execute(stated("Strength", bond)).maxDamage > execute(stated("Strength")).maxDamage)
+    }
+
+    @Test
+    fun `Flower Gift boosts nobody but Sunshine Form, which cannot be established`() {
+        val sun = CalcFieldInput(weather = "Sun")
+        val gift = exact(ability = "Flower Gift")
+        assertFalse(operands(stated("Strength", gift, gift, sun)).getBoolean("attackerIsCherrimSunshine"))
+        assertFalse(operands(stated("Strength", gift, gift, sun)).getBoolean("defenderIsCherrimSunshine"))
+        assertEquals(execute(stated("Strength", exact(), exact(), sun)).range, execute(stated("Strength", gift, exact(), sun)).range)
+        assertEquals(execute(stated("Swift", exact(), exact(), sun)).range, execute(stated("Swift", exact(), gift, sun)).range)
+
+        val cherrim = CalcPokemonInput("Cherrim", ability = "Flower Gift")
+        for (weather in listOf("Sun", "Harsh Sunlight")) {
+            val field = CalcFieldInput(weather = weather)
+            assertRefused(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED, stated("Strength", cherrim, field = field))
+            assertRefused(CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED, stated("Swift", defender = cherrim, field = field))
+        }
+        operands(stated("Strength", cherrim))
+    }
+
+    @Test
+    fun `thawing moves cure Frostbite before damage`() {
+        fun ends(move: String, type: PokemonType, status: String?) =
+            execute(stated(move, exact(type = type, status = status), exact())).let { it.minDamage to it.maxDamage }
+        assertEquals(55 to 66, ends("Scald", PokemonType.WATER, "frostbite"))
+        assertEquals(55 to 66, ends("Scald", PokemonType.WATER, null))
+        assertEquals("a burned user stays burned, which Special ignores", 55 to 66, ends("Scald", PokemonType.WATER, "brn"))
+        for (move in listOf("Flame Wheel", "Sacred Fire", "Flare Blitz", "Steam Eruption", "Pyro Ball", "Scorching Sands")) {
+            assertTrue(move, operands(stated(move)).getBoolean("thawsUser"))
+        }
+        assertFalse(operands(stated("Water Pulse")).getBoolean("thawsUser"))
+        val pulse = execute(stated("Water Pulse", exact(status = "frostbite"))).maxDamage
+        assertEquals("other moves stay halved", 0.5, pulse.toDouble() / execute(stated("Water Pulse", exact())).maxDamage, 0.03)
+    }
+
+    @Test
+    fun `raw status words must be one exact encoding`() {
+        val names = mapOf(0L to null, 0x08L to "psn", 0x10L to "brn", 0x20L to "frz", 0x40L to "par", 0x80L to "tox", 0x180L to "tox", 0xF80L to "tox") +
+            (1L..7L).associateWith { "slp" }
+        for ((word, name) in names) {
+            assertEquals("0x${word.toString(16)}", name, CalcInputPreparation.statusNameOfWord(word))
+            operands(stated("Moonblast", exact(status = name, rawStatus = word)))
+            if (name != null) assertRefused(CalcLimitation.STATUS_NOT_MODELLED, stated("Moonblast", exact(rawStatus = word)))
+        }
+        val malformed = listOf(0x11L, 0x30L, 0x10010L, 0x18L, 0x88L, 0x100L, 0x110L, 0x1080L, 0x1000L, 0x1010L, 0x100000010L, -1L)
+        for (word in malformed) {
+            assertEquals("0x${word.toString(16)}", CalcInputPreparation.UNKNOWN_STATUS, CalcInputPreparation.statusNameOfWord(word))
+        }
+
+        // CFRU admits only the exact words 0 and 16, whatever name accompanies them.
+        fun cfruRequest(word: Long, status: String?) = DamageCalculationRequest(
+            attacker = exact(status = status, rawStatus = word), defender = exact(), move = CalcMoveInput("Strength")
+        )
+        for ((word, status) in listOf(0L to null, 0x10L to "brn")) {
+            assertTrue(build(cfruRequest(word, status), cfru) is CalcRequestOutcome.Ready)
+        }
+        val statuses = listOf(null, "brn", "psn", "tox", "par", "slp", "frz", "frostbite", CalcInputPreparation.UNKNOWN_STATUS)
+        for (status in statuses) {
+            for (word in malformed) {
+                assertRefused(CalcLimitation.STATUS_NOT_MODELLED, stated("Moonblast", exact(status = status, rawStatus = word)))
+                assertRefused(CalcLimitation.STATUS_NOT_MODELLED, stated("Moonblast", defender = exact(status = status, rawStatus = word)))
+            }
+            for (word in malformed + (names.keys - setOf(0L, 0x10L))) {
+                assertRefused(CalcLimitation.STATUS_NOT_MODELLED, cfruRequest(word, status), cfru)
+            }
+        }
+    }
+
+    @Test
+    fun `an explicitly itemless manual participant survives production preparation`() {
+        fun participant(species: String, item: String?) = CalcParticipantState(species, 50, ability = "None", item = item)
+        fun outcome(move: String, attackerItem: String?, defenderItem: String?, field: CalcFieldInput = CalcFieldInput()): CalcRequestOutcome {
+            val hash = expansion.sha256Hashes.first()
+            return CalcRequestBoundary.build(
+                profile = expansion, trust = RuntimeRomTrust.from(RomCompatibility.verified(expansion, hash), hash),
+                attacker = participant("Sylveon", attackerItem), defender = participant("Snorlax", defenderItem),
+                move = CalcMoveInput(move), field = field
+            )
+        }
+        val none = CalcInputPreparation.NO_ITEM
+        val terrain = CalcFieldInput(terrain = "Electric")
+        for (ready in listOf(outcome("Acrobatics", none, null), outcome("Knock Off", null, none), outcome("Thunderbolt", none, none, terrain))) {
+            assertTrue("Expected Ready, got $ready", ready is CalcRequestOutcome.Ready)
+            val json = JSONObject(buildCalcRequestJson((ready as CalcRequestOutcome.Ready).request)).getJSONObject("expansion")
+            assertEquals("None" to "None", json.getString("attackerItem") to json.getString("defenderItem"))
+        }
+        for ((unstated, reason) in listOf(
+            outcome("Acrobatics", null, none) to CalcLimitation.TIER_B_MOVE_NOT_MODELLED,
+            outcome("Knock Off", none, null) to CalcLimitation.TIER_B_MOVE_NOT_MODELLED,
+            outcome("Thunderbolt", none, null, terrain) to CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+        )) {
+            assertTrue("Expected refusal, got $unstated", unstated is CalcRequestOutcome.Refused)
+            assertTrue(reason in (unstated as CalcRequestOutcome.Refused).verdict.blockingLimitations)
+        }
+
+        // The sentinel still never reaches an engine as an item name, and a live read keeps its own evidence.
+        fun prepared(state: CalcParticipantState) =
+            CalcInputPreparation.prepare(state, participant("Snorlax", null), CalcMoveInput("Acrobatics"), CalcFieldInput()).request.attacker
+        assertEquals(null to 0, prepared(participant("Sylveon", none)).let { it.item to it.itemId })
+        assertEquals(null to null, prepared(participant("Sylveon", null)).let { it.item to it.itemId })
+        assertEquals(null, prepared(participant("Sylveon", none).copy(origin = CalcInputOrigin.LIVE_READ)).itemId)
+    }
+
     @Test
     fun `every admitted move, ability, and item executes in the shipped bundle`() {
         val requests = mutableListOf<DamageCalculationRequest>()
@@ -491,6 +708,8 @@ class TierBExpansionMechanicsTest {
             for (move in listOf("knock off", "brine", "seismic toss", "night shade", "super fang", "dragon rage", "sonic boom")) {
                 add("Parental Bond $move")
             }
+            // The second strike would see a stat stage or ability the first one changed.
+            for (move in TierBCalcInputs.stateChangingMoves) add("Parental Bond $move")
             // Battle history no request carries; harmless on the target except for the paradox pair.
             for (ability in listOf("Supreme Overlord", "Slow Start", "Stakeout", "Analytic", "Protosynthesis", "Quark Drive")) {
                 add("attacker $ability"); add("both $ability")

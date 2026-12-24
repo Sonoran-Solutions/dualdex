@@ -516,30 +516,35 @@ object CalcInputPreparation {
 
     /**
      * The status string a live read carries: a real status name, null when the Pokemon has none, or
-     * [UNKNOWN_STATUS] for a non-zero condition matching no known bit.
+     * [UNKNOWN_STATUS] for any other non-zero condition.
      *
-     * The bit layout is the one the battle console already uses for the same purpose. A condition
-     * that matches none of these bits is reported as unknown rather than as no status, so it is
-     * refused instead of being computed as healthy.
+     * The bit layout is the one the battle console already uses for the same purpose.
      */
     fun statusNameOf(parsed: ParsedPokemon): String? = statusNameOfWord(parsed.statusCondition)
 
-    fun statusNameOfWord(statusCondition: Long): String? = when {
-        statusCondition == 0L -> null
-        (statusCondition and (1L shl 7)) != 0L -> "tox"
-        (statusCondition and (1L shl 3)) != 0L -> "psn"
-        (statusCondition and (1L shl 4)) != 0L -> "brn"
-        (statusCondition and (1L shl 5)) != 0L -> "frz"
-        (statusCondition and (1L shl 6)) != 0L -> "par"
-        (statusCondition and 0x7L) != 0L -> "slp"
-        else -> UNKNOWN_STATUS
+    /**
+     * Names a raw status1 word only when the whole word is one status the engine can produce: a sleep
+     * turn count, a single status bit, or Toxic with its turn counter (bits 8-11). Combined statuses and
+     * stray bits are [UNKNOWN_STATUS], so a corrupt read is refused rather than named after one of its
+     * bits.
+     */
+    fun statusNameOfWord(statusCondition: Long): String? = when (statusCondition) {
+        0L -> null
+        in 1L..7L -> "slp"
+        1L shl 3 -> "psn"
+        1L shl 4 -> "brn"
+        1L shl 5 -> "frz"
+        1L shl 6 -> "par"
+        else -> if (statusCondition and TOXIC_COUNTER_MASK.inv() == 1L shl 7) "tox" else UNKNOWN_STATUS
     }
+
+    private const val TOXIC_COUNTER_MASK: Long = 0xF00L
 
     /** The sentinel a live read uses for an empty held-item slot. */
     const val NO_ITEM: String = "None"
 
     /**
-     * Returned by [statusNameOf] for a non-zero condition that matches no known bit. It is
+     * Returned by [statusNameOf] for a condition that is not exactly one known status. It is
      * deliberately not a real status name, so the policy refuses it instead of computing it.
      */
     const val UNKNOWN_STATUS: String = "unrecognised-status-bits"
@@ -563,7 +568,9 @@ object CalcInputPreparation {
         unknownFields = unknownFields,
         partySlot = partySlot,
         abilityId = abilityId,
-        itemId = itemId,
+        // The sentinel is dropped from [item] because the engines do not know that name, so a manual
+        // "no item" is carried as ITEM_NONE; otherwise it would read as an unstated item.
+        itemId = itemId ?: 0.takeIf { origin == CalcInputOrigin.MANUAL && item == NO_ITEM },
         itemProvenance = itemProvenance,
         itemOutOfDomain = itemOutOfDomain,
         unbound = unbound

@@ -302,12 +302,15 @@ const EXPANSION_OPTIONAL_FIELDS = [
   'attackerStatus', 'defenderStatus',
   'attackerDefense', 'attackerDefenseStage',
   'defenderAttack', 'defenderAttackStage',
-  'attackerSpeed', 'defenderSpeed',
+  // Effective speeds feed Gyro Ball / Electro Ball; unmodified gBattleMons speeds order the final modifiers.
+  'attackerSpeed', 'defenderSpeed', 'attackerRawSpeed', 'defenderRawSpeed',
   'attackerWeight', 'defenderWeight',
   'attackerBoostCount',
   'attackerItemSpeciesMatch', 'defenderItemSpeciesMatch',
   'attackerParadoxStat', 'defenderParadoxStat',
   'flashFireActive', 'slowStartActive', 'attackerMovesLast', 'targetSwitchedIn', 'faintedAllies',
+  'attackerIsCherrimSunshine', 'defenderIsCherrimSunshine',
+  'thawsUser', 'isStateChanging',
   ...DOUBLES_FIELDS,
 ];
 
@@ -387,6 +390,11 @@ function requireBool(input, fieldName) {
   const value = requireOperand(input, fieldName);
   validateBool(value, fieldName);
   return value;
+}
+
+/** A flag that defaults to false only while no active mechanic reads it. */
+function readFlag(input, fieldName, isRead) {
+  return isRead ? requireBool(input, fieldName) : validateOptionalBool(input[fieldName], fieldName);
 }
 
 function requireInt(input, low, high, fieldName) {
@@ -615,23 +623,28 @@ function calculateExpansionTierBDamage(input, defenderMaxHP, isDoubles) {
   const isSun = weather === 'Sun' || weather === 'Harsh Sunlight';
   const isRain = weather === 'Rain' || weather === 'Heavy Rain';
 
-  const isPunch = validateOptionalBool(input.isPunch, 'isPunch');
-  const isBite = validateOptionalBool(input.isBite, 'isBite');
-  const isSheerForce = validateOptionalBool(input.isSheerForce, 'isSheerForce');
-  const isRecoil = validateOptionalBool(input.isRecoil, 'isRecoil');
-  const isContact = validateOptionalBool(input.isContact, 'isContact') &&
+  const isPunch = readFlag(input, 'isPunch', attackerAbility === 'Iron Fist' || attackerItem === 'Punching Glove');
+  const isBite = readFlag(input, 'isBite', attackerAbility === 'Strong Jaw');
+  const isSheerForce = readFlag(input, 'isSheerForce', attackerAbility === 'Sheer Force');
+  const isRecoil = readFlag(input, 'isRecoil', attackerAbility === 'Reckless');
+  const isContact = readFlag(input, 'isContact', attackerAbility === 'Tough Claws' || defenderAbility === 'Fluffy') &&
     attackerAbility !== 'Long Reach' && !(attackerItem === 'Punching Glove' && isPunch);
   for (const flag of ['isSound', 'isPulse', 'isSlicing', 'isBallistic', 'isWind', 'isPriority']) {
     validateOptionalBool(input[flag], flag);
   }
 
   // Non-volatile status. `attackerBurned` stays authoritative for the legacy operand set.
-  const attackerStatus = input.attackerStatus === undefined
+  if (attackerAbility === 'Guts' && !input.attackerBurned) requireOperand(input, 'attackerStatus');
+  const statedAttackerStatus = input.attackerStatus === undefined
     ? (input.attackerBurned ? 'Burn' : 'None')
     : requireEnum(input, VALID_STATUSES, 'attackerStatus');
-  if ((attackerStatus === 'Burn') !== input.attackerBurned) {
+  if ((statedAttackerStatus === 'Burn') !== input.attackerBurned) {
     throw new RangeError('Unsupported operand: attackerStatus');
   }
+  // CancelerThaw cures the user's Freeze or Frostbite before damage is calculated.
+  const isIcy = statedAttackerStatus === 'Freeze' || statedAttackerStatus === 'Frostbite';
+  const thawsUser = readFlag(input, 'thawsUser', isIcy);
+  const attackerStatus = isIcy && thawsUser ? 'None' : statedAttackerStatus;
   if (input.defenderStatus !== undefined) requireEnum(input, VALID_STATUSES, 'defenderStatus');
 
   const hasAttackerHp = input.attackerHp !== undefined;
@@ -657,9 +670,14 @@ function calculateExpansionTierBDamage(input, defenderMaxHP, isDoubles) {
     throw new RangeError('Unsupported operand: defenderCanEvolve');
   }
 
-  // Speeds are optional for ordering, required by the moves that read them.
-  if (input.attackerSpeed !== undefined) requireInt(input, 1, 65535, 'attackerSpeed');
-  if (input.defenderSpeed !== undefined) requireInt(input, 1, 65535, 'defenderSpeed');
+  for (const field of ['attackerSpeed', 'defenderSpeed', 'attackerRawSpeed', 'defenderRawSpeed']) {
+    if (input[field] !== undefined) requireInt(input, 1, 65535, field);
+  }
+  const rawSpeedsStated = input.attackerRawSpeed !== undefined || input.defenderRawSpeed !== undefined;
+  if (rawSpeedsStated) {
+    requireOperand(input, 'attackerRawSpeed');
+    requireOperand(input, 'defenderRawSpeed');
+  }
 
   const { moveType, ateBoost } = resolveMoveType(input, moveEffect, attackerAbility, weather);
   // Flash Fire on an attacker using a Fire move depends on whether Flash Fire was previously
@@ -722,6 +740,11 @@ function calculateExpansionTierBDamage(input, defenderMaxHP, isDoubles) {
     for (const defType of defenderTypes) effectiveness *= matchupAgainst(attackType, defType);
   }
   if (moveType === 'Ground' && !defenderGrounded) effectiveness = 0;
+  // Iron Ball as a Flying target's only grounding (no other source is modelled) neutralises the
+  // whole matchup, not just the Flying half.
+  if (moveType === 'Ground' && defenderItem === 'Iron Ball' && defenderTypes.includes('Flying')) {
+    effectiveness = 1;
+  }
 
   // Ability, weather, and terrain blocks
   if (defenderAbility !== 'Levitate' && DEFENDER_IMMUNITY_ABILITY_TYPES[defenderAbility] === moveType) {
@@ -754,8 +777,8 @@ function calculateExpansionTierBDamage(input, defenderMaxHP, isDoubles) {
   const basePowerModifier = createHnsModifierAccumulator(halfUp);
   switch (moveEffect) {
     case 'Facade': {
-      const status = requireEnum(input, VALID_STATUSES, 'attackerStatus');
-      if (['Burn', 'Poison', 'Toxic', 'Paralysis', 'Frostbite'].includes(status)) {
+      requireOperand(input, 'attackerStatus');
+      if (['Burn', 'Poison', 'Toxic', 'Paralysis', 'Frostbite'].includes(attackerStatus)) {
         basePowerModifier.addHalfUp(UQ4_12_TWO);
       }
       break;
@@ -827,13 +850,12 @@ function calculateExpansionTierBDamage(input, defenderMaxHP, isDoubles) {
     case 'Flare Boost':
       if (attackerStatus === 'Burn' && !isPhysical) basePowerModifier.addHalfUp(UQ4_12_ONE_POINT_FIVE);
       break;
-    case 'Toxic Boost': {
-      const status = requireEnum(input, VALID_STATUSES, 'attackerStatus');
-      if ((status === 'Poison' || status === 'Toxic') && isPhysical) {
+    case 'Toxic Boost':
+      requireOperand(input, 'attackerStatus');
+      if ((attackerStatus === 'Poison' || attackerStatus === 'Toxic') && isPhysical) {
         basePowerModifier.addHalfUp(UQ4_12_ONE_POINT_FIVE);
       }
       break;
-    }
     case 'Water Bubble':
       if (moveType === 'Water') basePowerModifier.addHalfUp(UQ4_12_TWO);
       break;
@@ -921,7 +943,9 @@ function calculateExpansionTierBDamage(input, defenderMaxHP, isDoubles) {
       if (attackerStatus !== 'None' && isPhysical) attackModifier.addHalfDown(UQ4_12_ONE_POINT_FIVE);
       break;
     case 'Flower Gift':
-      if (isSun && isPhysical) attackModifier.addHalfDown(UQ4_12_ONE_POINT_FIVE);
+      if (isSun && isPhysical && requireBool(input, 'attackerIsCherrimSunshine')) {
+        attackModifier.addHalfDown(UQ4_12_ONE_POINT_FIVE);
+      }
       break;
     case 'Transistor':
       if (moveType === 'Electric') attackModifier.addHalfUp(UQ4_12_ONE_POINT_THREE);
@@ -991,11 +1015,14 @@ function calculateExpansionTierBDamage(input, defenderMaxHP, isDoubles) {
       if (terrain === 'Grassy' && usesDefense) defenseModifier.addHalfDown(UQ4_12_ONE_POINT_FIVE);
       break;
     case 'Flower Gift':
-      if (isSun && !usesDefense) defenseModifier.addHalfDown(UQ4_12_ONE_POINT_FIVE);
+      if (isSun && !usesDefense && requireBool(input, 'defenderIsCherrimSunshine')) {
+        defenseModifier.addHalfDown(UQ4_12_ONE_POINT_FIVE);
+      }
       break;
     case 'Protosynthesis':
     case 'Quark Drive':
-      if (requireEnum(input, PARADOX_STATS, 'defenderParadoxStat') === (usesDefense ? 'Defense' : 'SpDefense')) {
+      // Upstream matches the move's category here, not the defending stat (Psyshock is Special).
+      if (requireEnum(input, PARADOX_STATS, 'defenderParadoxStat') === (isPhysical ? 'Defense' : 'SpDefense')) {
         defenseModifier.addHalfUp(UQ4_12_ONE_POINT_THREE);
       }
       break;
@@ -1021,7 +1048,10 @@ function calculateExpansionTierBDamage(input, defenderMaxHP, isDoubles) {
 
   // ---- Strike count ----
   const hasParentalBond = attackerAbility === 'Parental Bond' && multiHit === 'None' && !doubles.spreadReduced;
-  if (hasParentalBond && PARENTAL_BOND_REFUSED_EFFECTS.has(moveEffect)) {
+  // Both strikes share one set of operands, so nothing the first strike does may change them:
+  // a stat stage, a suppressed ability, or a status that toggles Marvel Scale.
+  if (hasParentalBond && (requireBool(input, 'isStateChanging') || defenderAbility === 'Marvel Scale' ||
+      PARENTAL_BOND_REFUSED_EFFECTS.has(moveEffect))) {
     throw new RangeError('Unsupported operand: attackerAbility');
   }
   if (multiHit !== 'None' && moveEffect === 'KnockOff') throw new RangeError('Unsupported operand: multiHit');
@@ -1029,8 +1059,9 @@ function calculateExpansionTierBDamage(input, defenderMaxHP, isDoubles) {
   if (multiHit === 'Two' || hasParentalBond) {
     countWeights = { 2: 1 };
   } else if (multiHit === 'TwoToFive') {
+    requireOperand(input, 'attackerAbility');
     if (attackerAbility === 'Skill Link') countWeights = { 5: 1 };
-    else if (attackerItem === 'Loaded Dice') countWeights = { 4: 0.5, 5: 0.5 };
+    else if (requireOperand(input, 'attackerItem') === 'Loaded Dice') countWeights = { 4: 0.5, 5: 0.5 };
     else countWeights = { 2: 0.35, 3: 0.35, 4: 0.15, 5: 0.15 };
   }
 
@@ -1039,7 +1070,6 @@ function calculateExpansionTierBDamage(input, defenderMaxHP, isDoubles) {
   // Defender-side modifiers that only the first strike can meet: full HP and an uneaten berry.
   const fluffyModifier = () => {
     const modifier = createHnsModifierAccumulator(halfDown);
-    requireOperand(input, 'isContact');
     if (moveType === 'Fire') modifier.addHalfDown(UQ4_12_TWO);
     if (isContact) modifier.addHalfDown(UQ4_12_HALF);
     return modifier.value();
@@ -1083,8 +1113,28 @@ function calculateExpansionTierBDamage(input, defenderMaxHP, isDoubles) {
   };
   const isScreened = !isCrit && attackerAbility !== 'Infiltrator' &&
     (isPhysical ? input.isReflect : input.isLightScreen);
-  const defenderIsFaster = input.attackerSpeed !== undefined && input.defenderSpeed !== undefined &&
-    input.attackerSpeed < input.defenderSpeed;
+  // GetOtherModifiers: the slower battler's modifiers apply last, by unmodified speed.
+  const orderedFinalModifier = (strikeIndex, defenderFirst) => {
+    const accumulator = createHnsModifierAccumulator(halfDown);
+    if (isScreened) accumulator.addHalfDown(isDoubles ? UQ4_12_DOUBLES_SCREEN : UQ4_12_HALF);
+    const friendGuardModifier = doubles.friendGuard ? UQ4_12_THREE_QUARTERS : UQ4_12_ONE;
+    const ordered = defenderFirst
+      ? [defenderAbilityModifier(strikeIndex), friendGuardModifier, attackerAbilityModifier(),
+        defenderItemModifier(strikeIndex), attackerItemModifier()]
+      : [attackerAbilityModifier(), defenderAbilityModifier(strikeIndex), friendGuardModifier,
+        attackerItemModifier(), defenderItemModifier(strikeIndex)];
+    for (const modifier of ordered) accumulator.addHalfDown(modifier);
+    return accumulator.value();
+  };
+  const finalModifier = strikeIndex => {
+    if (rawSpeedsStated) {
+      return orderedFinalModifier(strikeIndex, input.attackerRawSpeed < input.defenderRawSpeed);
+    }
+    // UQ4.12 products are not associative: without speeds, only an order-independent one is exact.
+    const modifier = orderedFinalModifier(strikeIndex, false);
+    if (modifier !== orderedFinalModifier(strikeIndex, true)) requireOperand(input, 'attackerRawSpeed');
+    return modifier;
+  };
   const isStatusHalved = moveEffect !== 'Facade' && (isPhysical
     ? attackerStatus === 'Burn' && attackerAbility !== 'Guts'
     : attackerStatus === 'Frostbite');
@@ -1101,25 +1151,13 @@ function calculateExpansionTierBDamage(input, defenderMaxHP, isDoubles) {
     }
     if (isCrit) dmg = halfDown(UQ4_12_ONE_POINT_FIVE, dmg);
 
-    // GetOtherModifiers: the slower battler's modifiers apply last. Without both speeds the
-    // attacker-first order is used; the order only affects UQ4.12 rounding.
-    const otherFinalModifier = createHnsModifierAccumulator(halfDown);
-    if (isScreened) otherFinalModifier.addHalfDown(isDoubles ? UQ4_12_DOUBLES_SCREEN : UQ4_12_HALF);
-    const friendGuardModifier = doubles.friendGuard ? UQ4_12_THREE_QUARTERS : UQ4_12_ONE;
-    const ordered = defenderIsFaster
-      ? [defenderAbilityModifier(strikeIndex), friendGuardModifier, attackerAbilityModifier(),
-        defenderItemModifier(strikeIndex), attackerItemModifier()]
-      : [attackerAbilityModifier(), defenderAbilityModifier(strikeIndex), friendGuardModifier,
-        attackerItemModifier(), defenderItemModifier(strikeIndex)];
-    for (const modifier of ordered) otherFinalModifier.addHalfDown(modifier);
-
     const postRollStages = [];
     if (attackerTypes.includes(moveType)) {
       postRollStages.push(attackerAbility === 'Adaptability' ? UQ4_12_TWO : UQ4_12_ONE_POINT_FIVE);
     }
     postRollStages.push(Math.round(effectiveness * UQ4_12_ONE));
     if (isStatusHalved) postRollStages.push(UQ4_12_HALF);
-    postRollStages.push(otherFinalModifier.value());
+    postRollStages.push(finalModifier(strikeIndex));
 
     const damage = [];
     for (let r = 85; r <= 100; r++) {

@@ -1172,4 +1172,40 @@ class LiveBattleCalcWiringTest {
                 (spoofedOutcome as CalcRequestOutcome.Refused).verdict.blockingLimitations
         )
     }
+
+    @Test
+    fun `caller terrain and malformed status words are refused against matching live snapshots`() {
+        fun outcome(id: String, field: CalcFieldInput = CalcFieldInput(), status1: Int = 0): CalcRequestOutcome {
+            val profile = bundledProfile(id)
+            val isCfru = id == "radical_red"
+            val encoding = if (isCfru) LiveBattlerTypeEncoding.CFRU else LiveBattlerTypeEncoding.EXPANSION_1BASED
+            val (fire, flying, water) = if (isCfru) Triple(10, 2, 11) else Triple(11, 3, 12)
+            val none = if (isCfru) 20 else 10
+            val player = liveSnap(encoding, 6, fire, flying, none, ability = 66 /* Blaze */, status1 = status1, fieldStatuses = 0)
+            val enemy = liveSnap(encoding, 9, water, water, none, ability = if (isCfru) 0 else 67 /* Torrent */, battlerIndex = 1, fieldStatuses = 0)
+            return CalcRequestBoundary.build(
+                profile = profile, trust = exactTrust(profile),
+                attacker = CalcInputPreparation.fromLiveBattler(player, "Charizard"),
+                defender = CalcInputPreparation.fromLiveBattler(enemy, "Blastoise"),
+                move = CalcMoveInput("Flamethrower"), field = field,
+                activeBattle = true, battlePresence = BattlePresence.OBSERVED,
+                livePlayerBattler = player, liveEnemyBattler = enemy
+            )
+        }
+        fun assertRefused(reason: CalcLimitation, outcome: CalcRequestOutcome) {
+            assertTrue("Expected refusal, got $outcome", outcome is CalcRequestOutcome.Refused)
+            val reasons = (outcome as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            assertTrue("Expected $reason, got $reasons", reason in reasons)
+        }
+        for (id in listOf("emerald_imperium", "radical_red")) {
+            assertTrue("$id without terrain", outcome(id) is CalcRequestOutcome.Ready)
+            for (terrain in listOf("Electric", "Grassy", "Misty", "Psychic")) {
+                assertRefused(CalcLimitation.FIELD_CONDITION_NOT_MODELLED, outcome(id, CalcFieldInput(terrain = terrain)))
+            }
+            assertTrue("$id burned", outcome(id, status1 = 0x10) is CalcRequestOutcome.Ready)
+            for (word in listOf(0x11, 0x30, 0x10010)) {
+                assertRefused(CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN, outcome(id, status1 = word))
+            }
+        }
+    }
 }

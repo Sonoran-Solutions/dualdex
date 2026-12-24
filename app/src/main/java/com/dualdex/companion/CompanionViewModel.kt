@@ -295,6 +295,33 @@ class CompanionViewModel(
     val activeEnemyResolution: StateFlow<com.dualdex.battle.ActiveEnemyResolution> =
         _activeEnemyResolution.asStateFlow()
 
+    private val foeTeamTracker = com.dualdex.battle.FoeTeamTracker() // guarded by itself
+    private val _foeTeam = MutableStateFlow<List<com.dualdex.battle.FoeSlot>>(emptyList())
+
+    /**
+     * The trainer's team with only the foes revealed so far this battle. Tracked here rather than in
+     * a view, so a foe that came and went while a surface was hidden is still known when it returns.
+     */
+    val foeTeam: StateFlow<List<com.dualdex.battle.FoeSlot>> = _foeTeam.asStateFlow()
+
+    /** Call after any change to the enemy party, the resolved or chosen opponent, or battle presence. */
+    private fun refreshFoeTeam() {
+        synchronized(foeTeamTracker) {
+            if (!_isInBattle.value) {
+                foeTeamTracker.reset()
+                _foeTeam.value = emptyList()
+                return
+            }
+            _foeTeam.value = foeTeamTracker.build(
+                enemies = _enemyParty.value,
+                activeSlot = selectedHnsEnemyObservation()?.state?.partySlot
+                    ?: _activeEnemyMemberIndex.value.takeIf { _activeEnemyResolution.value.hasResolvedSlot },
+                nextSlot = null,
+                battleSession = battleSessionId
+            )
+        }
+    }
+
     private val _activePlayerBattlerIndex = MutableStateFlow(-1)
     val activePlayerBattlerIndex: StateFlow<Int> = _activePlayerBattlerIndex.asStateFlow()
 
@@ -1021,6 +1048,7 @@ class CompanionViewModel(
         _selectedHnsEnemyBattler.value = index.takeIf { wanted -> _hnsBattlers.value.any {
             it.state.battlerIndex == wanted && it.state.doubles?.battlers?.getOrNull(wanted)?.position?.and(1) == 1
         } }
+        refreshFoeTeam()
     }
 
     fun selectedHnsPlayerObservation(slot: Int): BattlerRuntimeObservation? =
@@ -1789,6 +1817,7 @@ class CompanionViewModel(
             if (_hnsBattlers.value.isNotEmpty()) _hnsBattlers.value = emptyList()
             if (_selectedHnsEnemyBattler.value != null) _selectedHnsEnemyBattler.value = null
             if (_challengeSettings.value != null) _challengeSettings.value = null
+            refreshFoeTeam()
             return
         }
 
@@ -1987,6 +2016,8 @@ class CompanionViewModel(
             if (_livePlayerBattler.value != null) _livePlayerBattler.value = null
             if (_liveEnemyBattler.value != null) _liveEnemyBattler.value = null
         }
+
+        refreshFoeTeam()
 
         // Nuzlocke tracker: strictly fed from exact-verified live observations while enabled.
         val tracker = nuzlockeTracker
@@ -2192,6 +2223,7 @@ class CompanionViewModel(
             _activeEnemyResolution.value = com.dualdex.battle.ActiveEnemyResolution()
         }
         updateCoverageBattlePresence(false)
+        refreshFoeTeam()
         if (_battlePresence.value != com.dualdex.battle.BattlePresence.UNKNOWN) {
             _battlePresence.value = com.dualdex.battle.BattlePresence.UNKNOWN
         }
@@ -2284,6 +2316,7 @@ class CompanionViewModel(
         } else {
             com.dualdex.battle.ActiveEnemyResolution()
         }
+        refreshFoeTeam()
     }
 
     fun setActivePlayerBattlerIndex(index: Int) {
@@ -2314,6 +2347,7 @@ class CompanionViewModel(
             _battleUiSnapshot.value = com.dualdex.battle.BattleUiSnapshot()
             _vanillaIsWildBattle.value = false
         }
+        refreshFoeTeam()
     }
 
     fun updateManualParty(party: List<ParsedPokemon>) {
@@ -2338,6 +2372,7 @@ class CompanionViewModel(
             _battleUiSnapshot.value = com.dualdex.battle.BattleUiSnapshot()
             _vanillaIsWildBattle.value = false
         }
+        refreshFoeTeam()
     }
 
     /**

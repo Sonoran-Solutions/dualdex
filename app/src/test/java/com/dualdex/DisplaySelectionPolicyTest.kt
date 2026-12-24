@@ -250,4 +250,35 @@ class DisplaySelectionPolicyTest {
 
         assertNull(selected)
     }
+
+    private val phone = DisplayDescriptor(0, false, true, 1080, 2400, isBuiltInDisplay = true)
+    private val hdmi = DisplayDescriptor(2, true, false, 1920, 1080)
+
+    @Test
+    fun externalMonitorIsFoundNextToTheDeviceScreen() {
+        assertEquals(ExternalMonitorLink(hdmi, hostsDualDex = false),
+            DisplaySelectionPolicy.findExternalMonitor(0, listOf(phone, hdmi)))
+        // DualDex launched on the DeX desktop: the monitor hosts it.
+        assertEquals(ExternalMonitorLink(hdmi, hostsDualDex = true),
+            DisplaySelectionPolicy.findExternalMonitor(2, listOf(phone, hdmi)))
+        assertNull(DisplaySelectionPolicy.findExternalMonitor(0, listOf(phone)))
+        assertNull(DisplaySelectionPolicy.findExternalMonitor(2, listOf(hdmi)))
+    }
+
+    @Test
+    fun builtInSecondPanelNeverCountsAsAnExternalMonitor() {
+        val panel = DisplayDescriptor(1, true, false, 1240, 1080, isBuiltInDisplay = true)
+        for (host in 0..1) {
+            assertNull(DisplaySelectionPolicy.findExternalMonitor(host, listOf(phone, panel)))
+            assertNull(DisplaySelectionPolicy.findExternalMonitor(host, listOf(phone, panel, hdmi)))
+        }
+    }
+
+    @Test
+    fun knownDualScreenHandheldsAreRecognisedByModel() {
+        assertTrue(DisplaySelectionPolicy.isKnownDualScreenHandheld("AYN", "ayn", "AYN Thor"))
+        assertTrue(DisplaySelectionPolicy.isKnownDualScreenHandheld("AYANEO", "AYANEO", "Pocket DS"))
+        assertFalse(DisplaySelectionPolicy.isKnownDualScreenHandheld("AYN", "ayn", "Odin 2"))
+        assertFalse(DisplaySelectionPolicy.isKnownDualScreenHandheld("samsung", "samsung", "SM-S928B"))
+    }
 }

@@ -6,9 +6,17 @@ import com.dualdex.battle.DamageConfidence
 import com.dualdex.battle.DataConfidence
 import com.dualdex.battle.EffectivenessLabel
 import com.dualdex.battle.EffectivenessTone
+import com.dualdex.battle.FoeSlot
+import com.dualdex.battle.FoeTeamTracker
 import com.dualdex.battle.MoveEffectiveness
 import com.dualdex.battle.MovePresentation
 import com.dualdex.battle.StatStages
+import com.dualdex.battle.SwitchConfidenceTier
+import com.dualdex.battle.SwitchDefenseTone
+import com.dualdex.battle.SwitchRecommendation
+import com.dualdex.battle.SwitchRecommendationSource
+import com.dualdex.calculator.RepeatedStrikeResult
+import com.dualdex.calculator.RepeatedStrikeTotal
 import com.dualdex.nuzlocke.AreaEncounter
 import com.dualdex.nuzlocke.EncounterOutcome
 import com.dualdex.nuzlocke.NuzlockeRunState
@@ -113,7 +121,11 @@ class BattleGlanceHudModelTest {
         nuzlocke: NuzlockeRunState? = null,
         showDamage: Boolean = true,
         showEffectiveness: Boolean = true,
-        romTitle: String = "Pokemon FireRed"
+        romTitle: String = "Pokemon FireRed",
+        pager: GlanceHudPagerState = GlanceHudPagerState.INITIAL,
+        switchStatus: SwitchAdviceStatus = SwitchAdviceStatus.UNAVAILABLE,
+        switchRecommendations: List<SwitchRecommendation> = emptyList(),
+        foeSlots: List<FoeSlot> = emptyList()
     ) = BattleGlanceHudModel.buildSnapshot(
         romTitle = romTitle,
         isInBattle = isInBattle,
@@ -129,7 +141,11 @@ class BattleGlanceHudModelTest {
         areaKey = areaKey,
         nuzlocke = nuzlocke,
         showDamage = showDamage,
-        showEffectiveness = showEffectiveness
+        showEffectiveness = showEffectiveness,
+        pager = pager,
+        switchStatus = switchStatus,
+        switchRecommendations = switchRecommendations,
+        foeSlots = foeSlots
     )
 
     private val pidgey get() = mon(species = 16, level = 12, currentHp = 62, maxHp = 100)
@@ -449,6 +465,273 @@ class BattleGlanceHudModelTest {
             val resolution = ActiveEnemyResolution(state = ActiveEnemyState.SLOT, partySlot = slot)
             assertNull(BattleGlanceHudModel.resolveActiveEnemy(true, enemies, slot, resolution))
         }
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Move breakdown
+    // ----------------------------------------------------------------------------------------
+
+    private fun breakdownOf(
+        pres: MovePresentation?,
+        enemy: ParsedPokemon? = pidgey,
+        showDamage: Boolean = true
+    ) = requireNotNull(
+        snapshot(
+            isInBattle = true, enemy = enemy, movePresentations = listOf(pres), showDamage = showDamage,
+            pager = GlanceHudPagerState(expandedMoveSlot = 0)
+        ).expandedMove
+    )
+
+    @Test
+    fun `an opened move shows hp range, percent, ko chance and effectiveness`() {
+        val move = breakdownOf(presentations()[0]!!.copy(koChanceText = "guaranteed 4HKO"), enemy = mon(species = 16, maxHp = 200))
+        assertEquals("Fire Punch", move.moveName)
+        assertEquals("20–30 HP", move.hpRange)
+        assertEquals("10–15%", move.percentRange)
+        assertEquals("guaranteed 4HKO", move.koChance)
+        assertEquals("Super effective ×2", move.effectivenessLabel)
+        assertEquals("20–30 HP · 10–15% · guaranteed 4HKO", move.damageLine)
+        assertNull(move.note)
+    }
+
+    @Test
+    fun `an estimated range is marked as an estimate`() {
+        val move = breakdownOf(presentations()[0]!!.copy(damageConfidence = DamageConfidence.ESTIMATE))
+        assertEquals("~20–30 HP", move.hpRange)
+        assertEquals("~20–30%", move.percentRange)
+        assertEquals("Estimate", move.note)
+    }
+
+    @Test
+    fun `a refused calculation shows its reason and no numbers at all`() {
+        val move = breakdownOf(
+            presentations()[0]!!.copy(
+                // Leftover figures must not leak out of a refusal.
+                damageConfidence = DamageConfidence.UNAVAILABLE, koChanceText = "guaranteed OHKO",
+                damageUnavailableReason = "Ability not modelled"
+            )
+        )
+        assertNull(move.hpRange)
+        assertNull(move.percentRange)
+        assertNull(move.koChance)
+        assertNull(move.damageLine)
+        assertEquals("Damage unavailable · Ability not modelled", move.note)
+    }
+
+    private val multiHit = RepeatedStrikeResult(
+        nominalCounts = listOf(2), firstStrikeRolls = listOf(20, 24),
+        totals = listOf(RepeatedStrikeTotal(nominalCount = 2, minHpLoss = 40, maxHpLoss = 48, minExecutedHits = 2, maxExecutedHits = 2)), assumptions = emptyList()
+    )
+
+    @Test
+    fun `a refused multi-hit move shows its reason and never a leftover number`() {
+        val refused = presentations()[0]!!.copy(
+            repeatedStrike = multiHit, damageConfidence = DamageConfidence.UNAVAILABLE,
+            damageUnavailableReason = "Ability not modelled"
+        )
+        val move = breakdownOf(refused)
+        assertNull(move.damageLine)
+        assertEquals("Damage unavailable · Ability not modelled", move.note)
+
+        // Nor on the chip or the strip, whether or not the refusal kept strike data.
+        for (pres in listOf(refused, refused.copy(repeatedStrike = null))) {
+            val snap = snapshot(isInBattle = true, enemy = pidgey, movePresentations = listOf(pres, null, null, null))
+            assertFalse(snap.moves[0].damageSummary.orEmpty().any(Char::isDigit))
+            assertFalse(listOf("20", "24", "30", "40", "48").any { it in snap.topMoveSummary.orEmpty() })
+        }
+    }
+
+    @Test
+    fun `a refused hit is never singled out by its leftover damage`() {
+        val moves = listOf(
+            presentations()[0]!!, presentations()[1]!!.copy(damageConfidence = DamageConfidence.UNAVAILABLE), null, null
+        )
+        val snap = snapshot(isInBattle = true, enemy = pidgey, movePresentations = moves)
+        assertEquals("Fire Punch", snap.moves.single { it.isBest }.moveName)
+    }
+
+    @Test
+    fun `a multi-hit estimate says so before the lines the hud clips`() {
+        val exact = breakdownOf(presentations()[0]!!.copy(repeatedStrike = multiHit))
+        assertEquals(multiHit.presentation, exact.note)
+        val estimate = breakdownOf(
+            presentations()[0]!!.copy(repeatedStrike = multiHit, damageConfidence = DamageConfidence.ESTIMATE)
+        ).note.orEmpty().lines()
+        assertEquals("Estimate · First strike: 20–24 HP", estimate.first())
+        assertTrue(estimate.size > 2)
+    }
+
+    @Test
+    fun `status, pending, hidden and unknown-hp moves never invent a number`() {
+        assertEquals("Status move · no direct damage", breakdownOf(presentations()[2]).note)
+        assertNull(breakdownOf(presentations()[2]).damageLine)
+
+        assertEquals("Calculating…", breakdownOf(null).note)
+        assertNull(breakdownOf(null).damageLine)
+
+        val hidden = breakdownOf(presentations()[0], showDamage = false)
+        assertNull(hidden.damageLine)
+        assertEquals("Damage is hidden in Settings", hidden.note)
+
+        val noFoeHp = breakdownOf(presentations()[0], enemy = null)
+        assertEquals("20–30 HP", noFoeHp.hpRange)
+        assertNull(noFoeHp.percentRange)
+    }
+
+    @Test
+    fun `chips keep their source slot so a gap in the move list opens the right move`() {
+        val party = listOf(mon(moves = intArrayOf(7, 0, 14, 0)))
+        val moves = listOf(presentations()[0], null, presentations()[2], null)
+        val snap = snapshot(
+            isInBattle = true, party = party, enemy = pidgey, movePresentations = moves,
+            pager = GlanceHudPagerState(expandedMoveSlot = 2)
+        )
+        assertEquals(listOf(0, 2), snap.moves.map { it.slot })
+        assertEquals("Swords Dance", snap.expandedMove?.moveName)
+        // A slot that no longer holds a move opens nothing.
+        assertNull(snapshot(isInBattle = true, party = party, enemy = pidgey, movePresentations = moves,
+            pager = GlanceHudPagerState(expandedMoveSlot = 1)).expandedMove)
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Pager
+    // ----------------------------------------------------------------------------------------
+
+    @Test
+    fun `swipes stop at the ends while the button wraps`() {
+        val start = GlanceHudPagerState.INITIAL
+        assertSame(start, start.swiped(100f, 0f, 48f))
+        val second = start.swiped(-100f, 10f, 48f)
+        assertEquals(GlanceHudPane.SWITCH_ADVISOR, second.pane)
+        val third = second.swiped(-100f, 0f, 48f)
+        assertEquals(GlanceHudPane.FOE_TEAM, third.pane)
+        assertSame(third, third.swiped(-100f, 0f, 48f))
+        assertEquals(GlanceHudPane.MOVES, third.cycled().pane)
+        // Too short, or mostly vertical.
+        assertSame(start, start.swiped(-40f, 0f, 48f))
+        assertSame(start, start.swiped(-60f, 90f, 48f))
+    }
+
+    @Test
+    fun `tapping a move toggles it and paging closes it`() {
+        val open = GlanceHudPagerState.INITIAL.toggleMove(1)
+        assertEquals(1, open.expandedMoveSlot)
+        assertEquals(2, open.toggleMove(2).expandedMoveSlot)
+        assertNull(open.toggleMove(1).expandedMoveSlot)
+        assertNull(open.cycled().expandedMoveSlot)
+    }
+
+    @Test
+    fun `the strip steps through every move from the strongest and then closes`() {
+        val moves = snapshot(isInBattle = true, enemy = pidgey, movePresentations = presentations()).moves
+        val visited = generateSequence(GlanceHudPagerState.INITIAL.cycleMove(moves)) { it.cycleMove(moves) }
+            .map { it.expandedMoveSlot }.take(4).toList()
+        assertEquals(listOf(1, 0, 2, null), visited)
+        assertNull(GlanceHudPagerState.INITIAL.cycleMove(emptyList()).expandedMoveSlot)
+    }
+
+    @Test
+    fun `a new active pokemon closes the breakdown and leaving battle resets the page`() {
+        val open = GlanceHudPagerState.INITIAL.forBattle(true, 0).toggleMove(1)
+        assertSame(open, open.forBattle(true, 0))
+        assertNull(open.forBattle(true, 2).expandedMoveSlot)
+        val foePage = open.cycled().cycled()
+        assertEquals(GlanceHudPane.FOE_TEAM, foePage.forBattle(true, 2).pane)
+        assertEquals(GlanceHudPagerState.INITIAL, foePage.forBattle(false, 2))
+        assertSame(GlanceHudPagerState.INITIAL, GlanceHudPagerState.INITIAL.forBattle(false, 0))
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Switch advisor page
+    // ----------------------------------------------------------------------------------------
+
+    private val switchPage = GlanceHudPagerState(pane = GlanceHudPane.SWITCH_ADVISOR)
+
+    private fun rec(slot: Int, tone: SwitchDefenseTone = SwitchDefenseTone.STRONG, unknown: Boolean = false) =
+        SwitchRecommendation(
+            slot = slot, speciesName = "Mon$slot", displayName = "Mon$slot",
+            bestMoveId = 57, bestMoveName = "Surf", bestMoveType = null,
+            offenseMinPercent = 60.0, offenseMaxPercent = 71.0, offenseEffectiveness = 2.0,
+            offenseTier = SwitchConfidenceTier.ESTIMATED, worstThreatMoveName = null,
+            threatMinPercent = null, threatMaxPercent = null, worstDefensiveMultiplier = null,
+            defenseTier = SwitchConfidenceTier.ESTIMATED, defenseTone = tone,
+            source = SwitchRecommendationSource.CALCULATOR, confidenceTier = SwitchConfidenceTier.ESTIMATED,
+            reasonTag = "2HKO", offenseSummary = "Surf · ~60–71%",
+            defenseBadge = if (unknown) "Threat unknown" else "Takes ~12–18%",
+            score = 10.0 - slot, hasUnmodelledEnemyThreats = unknown
+        )
+
+    private fun switchSnapshot(status: SwitchAdviceStatus, recs: List<SwitchRecommendation> = emptyList()) = snapshot(
+        isInBattle = true, enemy = pidgey, pager = switchPage, switchStatus = status, switchRecommendations = recs
+    )
+
+    @Test
+    fun `switch page lists the top three without a known knockout risk`() {
+        val snap = switchSnapshot(
+            SwitchAdviceStatus.READY,
+            listOf(rec(1, SwitchDefenseTone.DANGER), rec(2), rec(3, SwitchDefenseTone.NEUTRAL, unknown = true), rec(4), rec(5))
+        )
+        assertEquals(GlanceHudPane.SWITCH_ADVISOR, snap.pane)
+        assertEquals(listOf(2, 3, 4), snap.switchRows.map { it.slot })
+        assertEquals("Surf · ~60–71%", snap.switchRows[0].offense)
+        assertEquals("Est.", snap.switchRows[0].confidence)
+        // An unmodelled foe move is stated, not presented as safe.
+        assertEquals("Threat unknown", snap.switchRows[1].defense)
+        assertNull(snap.switchNote)
+    }
+
+    @Test
+    fun `an empty switch page says why`() {
+        assertEquals("Calculating switch-ins…", switchSnapshot(SwitchAdviceStatus.PENDING, listOf(rec(1))).switchNote)
+        assertTrue(switchSnapshot(SwitchAdviceStatus.PENDING, listOf(rec(1))).switchRows.isEmpty())
+        assertEquals("Needs a single known foe and a healthy bench", switchSnapshot(SwitchAdviceStatus.UNAVAILABLE).switchNote)
+        assertEquals("No switch estimate for this matchup", switchSnapshot(SwitchAdviceStatus.READY).switchNote)
+        assertEquals(
+            "No safe switch-in found",
+            switchSnapshot(SwitchAdviceStatus.READY, listOf(rec(1, SwitchDefenseTone.DANGER))).switchNote
+        )
+        assertNull(snapshot(isInBattle = true, enemy = pidgey).switchNote)
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // Foe team page
+    // ----------------------------------------------------------------------------------------
+
+    @Test
+    fun `foe team names only revealed foes and counts the fainted`() {
+        val enemies = listOf<ParsedPokemon?>(mon(species = 16, currentHp = 0), mon(species = 9), mon(species = 3), null)
+        val slots = FoeTeamTracker().build(enemies, activeSlot = 1, nextSlot = null, battleSession = 1L)
+        val snap = snapshot(isInBattle = true, enemy = enemies[1], foeSlots = slots)
+
+        assertEquals(listOf("Pidgey", "Blastoise", null), snap.foeTeam.map { it.name })
+        assertEquals(listOf(false, true, false), snap.foeTeam.map { it.isActive })
+        assertEquals(2, snap.foeRevealedCount)
+        assertEquals(1, snap.foeFaintedCount)
+        assertEquals("Seen 2/3 · Fainted 1", snap.foeTeamSummary)
+
+        assertEquals("No trainer team to show", snapshot(isInBattle = true, enemy = pidgey).foeTeamSummary)
+        assertTrue(snapshot(foeSlots = slots).foeTeam.isEmpty())
+    }
+
+    // ----------------------------------------------------------------------------------------
+    // 10 Hz polling
+    // ----------------------------------------------------------------------------------------
+
+    @Test
+    fun `an unchanged poll builds an equal snapshot on every page and any visible change breaks it`() {
+        val slots = listOf(FoeSlot(0, 16, active = true, next = false, fainted = false), FoeSlot(1, null, false, false, false))
+        fun poll(pager: GlanceHudPagerState, foeHp: Int = 62, recs: List<SwitchRecommendation> = listOf(rec(2))) = snapshot(
+            isInBattle = true, enemy = mon(species = 16, currentHp = foeHp, maxHp = 100),
+            movePresentations = presentations(), pager = pager,
+            switchStatus = SwitchAdviceStatus.READY, switchRecommendations = recs, foeSlots = slots
+        )
+        val pages = GlanceHudPane.entries.map { GlanceHudPagerState(it) } + GlanceHudPagerState(expandedMoveSlot = 0)
+        pages.forEach { assertEquals(poll(it), poll(it)) }
+        assertEquals(pages.size, pages.map { poll(it) }.toSet().size)
+        assertFalse(poll(switchPage) == poll(switchPage, foeHp = 61))
+        assertFalse(poll(switchPage) == poll(switchPage, recs = listOf(rec(3))))
+        // Advice that is not on screen must not cause a re-bind.
+        assertEquals(poll(pages[0]), poll(pages[0], recs = listOf(rec(3))))
     }
 
     // ----------------------------------------------------------------------------------------

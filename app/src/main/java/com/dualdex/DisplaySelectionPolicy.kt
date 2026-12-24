@@ -18,6 +18,12 @@ data class DisplayDescriptor(
 )
 
 /**
+ * A removable display in use next to the device's own screen. [hostsDualDex] is true when DualDex's
+ * own window runs on it (DeX), which fixes the game there whatever the monitor role says.
+ */
+data class ExternalMonitorLink(val display: DisplayDescriptor, val hostsDualDex: Boolean)
+
+/**
  * Deterministic display-selection policy for attaching [com.dualdex.companion.CompanionPresentation]
  * across single-screen and multi-screen Android handhelds (e.g. AYN Thor, AYANEO Pocket DS).
  *
@@ -48,6 +54,27 @@ object DisplaySelectionPolicy {
         (flags and 0x4) == 0 && // Display.FLAG_PRIVATE
         !externalName.containsMatchIn(name.orEmpty()) &&
         (isKnownDualScreenHandheld || builtInName.containsMatchIn(name.orEmpty()))
+
+    /** Handhelds whose second panel is part of the device, even when its firmware does not say so. */
+    fun isKnownDualScreenHandheld(manufacturer: String, brand: String, model: String): Boolean {
+        val device = "$manufacturer $brand $model".lowercase()
+        return ("ayn" in device && "thor" in device) ||
+            ("ayaneo" in device && "pocketds" in device.replace(" ", ""))
+    }
+
+    /**
+     * The removable display the external-monitor role applies to, or null. A handheld with its own
+     * second panel always keeps the companion there, so it never has one, even with HDMI attached.
+     */
+    fun findExternalMonitor(hostDisplayId: Int, allDisplays: List<DisplayDescriptor>): ExternalMonitorLink? {
+        if (allDisplays.any { it.isBuiltInDisplay && !it.isDefaultDisplay }) return null
+        val removable = allDisplays.filter { !it.isBuiltInDisplay && !it.isDefaultDisplay }
+        removable.firstOrNull { it.displayId == hostDisplayId }?.let { host ->
+            val deviceScreen = allDisplays.firstOrNull { it.isDefaultDisplay }
+            return ExternalMonitorLink(host, hostsDualDex = true).takeIf { deviceScreen != null }
+        }
+        return selectCompanionDisplay(hostDisplayId, removable)?.let { ExternalMonitorLink(it, hostsDualDex = false) }
+    }
 
     fun selectCompanionDisplay(
         hostDisplayId: Int,

@@ -1,17 +1,22 @@
 package com.dualdex.companion.ui
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import com.dualdex.battle.ActiveEnemyState
 import com.dualdex.battle.BattleHnsCalculationContext
 import com.dualdex.battle.BattleMovePresentationCacheKey
 import com.dualdex.battle.BattlePresentationBuilder
@@ -19,6 +24,11 @@ import com.dualdex.battle.CachingBattleDamageCalculator
 import com.dualdex.battle.EffectivenessTone
 import com.dualdex.battle.MovePresentation
 import com.dualdex.battle.MoveTileModels
+import com.dualdex.battle.SwitchAdvisorCacheKey
+import com.dualdex.battle.SwitchAdvisorInput
+import com.dualdex.battle.SwitchAdvisorPresenter
+import com.dualdex.battle.SwitchDefenseTone
+import com.dualdex.battle.SwitchRecommendation
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.nuzlocke.areaKeyOf
 import com.dualdex.pokemon.MoveDatabase
@@ -29,22 +39,68 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
+
+/** Every ViewModel value the HUD's render reads; a change to any of them must re-render it. */
+internal fun glanceHudInputs(viewModel: CompanionViewModel): List<Flow<*>> = listOf(
+    viewModel.playerParty,
+    viewModel.enemyParty,
+    viewModel.foeTeam,
+    viewModel.isInBattle,
+    viewModel.selectedMemberIndex,
+    viewModel.hnsBattlers,
+    viewModel.selectedHnsEnemyBattler,
+    viewModel.activePlayerBattlerIndex,
+    viewModel.activeEnemyMemberIndex,
+    viewModel.activeEnemyResolution,
+    viewModel.playerStatStages,
+    viewModel.enemyStatStages,
+    viewModel.activeProfile,
+    viewModel.runtimeRomTrust,
+    viewModel.activeRomTitle,
+    viewModel.challengeSettings,
+    viewModel.playerBattlerState,
+    viewModel.enemyBattlerState,
+    viewModel.playerLocation,
+    viewModel.resolvedLocation,
+    viewModel.nuzlockeState,
+    viewModel.isMoveTileDamageShown,
+    viewModel.isMoveTileEffectivenessShown,
+    // Only the count: the rest of the snapshot follows the battle menu cursor, which the HUD ignores.
+    viewModel.battleUiSnapshot.map { it.playerBattlerCount }.distinctUntilChanged()
+)
+
+/** The Battle tab's rule: the advisor models one opponent, so any sign of a double battle withholds it. */
+internal fun isDoublesBattle(viewModel: CompanionViewModel): Boolean {
+    val resolution = viewModel.activeEnemyResolution.value
+    return viewModel.hnsBattlers.value.isNotEmpty() ||
+        resolution.state == ActiveEnemyState.AMBIGUOUS ||
+        resolution.opponentBattlers > 1 ||
+        viewModel.playerBattlerState.value?.state?.battlersCount == 4 ||
+        viewModel.enemyBattlerState.value?.state?.battlersCount == 4 ||
+        viewModel.battleUiSnapshot.value.playerBattlerCount == 2
+}
 
 /**
  * Purpose-built single-screen glance HUD (plan §5.1 #1): a peek pill, a 1-row strip or a 2-row
  * tactical HUD over the same [BattleGlanceSnapshot]. The host picks [displayMode] from the band
  * height it solved; this view only presents, and asks the host to open the companion sheet.
  *
+ * In battle the bands page between moves, switch-ins and the foe's team ([GlanceHudPane]) by swipe
+ * or the pager button, and a tapped move opens its breakdown in place.
+ *
  * Children are retained across polling updates and re-bound in place; they are rebuilt only when
  * the mode changes or [rebuildChrome] is called for a density / night-mode / style change.
  */
 class BattleGlanceHudView(
     context: Context,
-    private val viewModel: CompanionViewModel,
+    internal val viewModel: CompanionViewModel,
     private val onExpandRequested: (openBattleTab: Boolean) -> Unit
 ) : FrameLayout(context) {
 
@@ -65,6 +121,10 @@ class BattleGlanceHudView(
         var styleKey: String? = null
     }
 
+    private class BreakdownViews(val root: LinearLayout, val title: TextView, val damage: TextView, val note: TextView)
+
+    private class SwitchRowViews(val root: LinearLayout, val title: TextView, val detail: TextView)
+
     // Views of the current mode; null where the mode does not have that part.
     private var pillRoot: LinearLayout? = null
     private var pillDot: View? = null
@@ -81,6 +141,19 @@ class BattleGlanceHudView(
     private var topMoveView: TextView? = null
     private var moveChips: List<MoveChipViews> = emptyList()
     private var expandButton: TextView? = null
+    private var pagerButton: TextView? = null
+    private var moveGrid: View? = null
+    private var breakdown: BreakdownViews? = null
+    private var switchPanel: LinearLayout? = null
+    private var switchRows: List<SwitchRowViews> = emptyList()
+    private var switchNote: TextView? = null
+    private var foePanel: LinearLayout? = null
+    private var foeCells: List<TextView> = emptyList()
+    private var foeSummary: TextView? = null
+
+    private var pager = GlanceHudPagerState.INITIAL
+    private var swipeStartX = 0f
+    private var swipeStartY = 0f
 
     private var snapshot: BattleGlanceSnapshot = BattleGlanceHudModel.EMPTY
     private var boundSnapshot: BattleGlanceSnapshot? = null
@@ -101,6 +174,11 @@ class BattleGlanceHudView(
     private var cachedMovesKey: BattleMovePresentationCacheKey? = null
     private var pendingMovesKey: BattleMovePresentationCacheKey? = null
     private var wasInBattle = false
+
+    private val switchPresenter = SwitchAdvisorPresenter(calculator = damageCalculator)
+    private var switchKey: SwitchAdvisorCacheKey? = null
+    private var switchStatus = SwitchAdviceStatus.UNAVAILABLE
+    private var switchRecommendations: List<SwitchRecommendation> = emptyList()
 
     init {
         clipChildren = false
@@ -154,30 +232,7 @@ class BattleGlanceHudView(
         viewScope?.cancel()
         val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
         viewScope = scope
-        listOf<StateFlow<*>>(
-            viewModel.playerParty,
-            viewModel.enemyParty,
-            viewModel.isInBattle,
-            viewModel.selectedMemberIndex,
-            viewModel.hnsBattlers,
-            viewModel.selectedHnsEnemyBattler,
-            viewModel.activePlayerBattlerIndex,
-            viewModel.activeEnemyMemberIndex,
-            viewModel.activeEnemyResolution,
-            viewModel.playerStatStages,
-            viewModel.enemyStatStages,
-            viewModel.activeProfile,
-            viewModel.runtimeRomTrust,
-            viewModel.activeRomTitle,
-            viewModel.challengeSettings,
-            viewModel.playerBattlerState,
-            viewModel.enemyBattlerState,
-            viewModel.playerLocation,
-            viewModel.resolvedLocation,
-            viewModel.nuzlockeState,
-            viewModel.isMoveTileDamageShown,
-            viewModel.isMoveTileEffectivenessShown
-        ).forEach { flow ->
+        glanceHudInputs(viewModel).forEach { flow ->
             scope.launch { flow.collectLatest { scheduleRender() } }
         }
         render()
@@ -194,6 +249,7 @@ class BattleGlanceHudView(
         calculationJob?.cancel()
         calculationJob = null
         pendingMovesKey = null
+        clearSwitchAdvice()
         viewScope?.cancel()
         viewScope = null
     }
@@ -210,6 +266,7 @@ class BattleGlanceHudView(
         // Hidden: nothing to draw, and no damage calculations to run behind the user's back.
         if (displayMode == BattleGlanceDisplayMode.HIDDEN) {
             clearMoveCalculations()
+            clearSwitchAdvice()
             return
         }
 
@@ -238,6 +295,8 @@ class BattleGlanceHudView(
             doublesTargetChosen = chosenDoublesEnemy != null
         )
 
+        pager = pager.forBattle(inBattle, activePlayerIdx)
+
         // The pill shows no moves, so it never pays for the calculator.
         val wantsMoves = displayMode == BattleGlanceDisplayMode.COMPACT_STRIP_1ROW ||
             displayMode == BattleGlanceDisplayMode.TACTICAL_HUD_2ROW
@@ -261,6 +320,28 @@ class BattleGlanceHudView(
         } else {
             clearMoveCalculations()
         }
+        // Ranked only while its page is on screen.
+        if (wantsMoves && attacker != null && pager.pane == GlanceHudPane.SWITCH_ADVISOR) {
+            val foe = defender.takeIf { enemyResolution.hasResolvedSlot && !isDoublesBattle(viewModel) }
+            ensureSwitchAdvice(
+                SwitchAdvisorInput(
+                    playerParty = party.toList(),
+                    activePlayerSlot = activePlayerIdx,
+                    opponent = foe,
+                    activeEnemySlot = activeEnemyIdx.takeIf { foe != null },
+                    profile = profile,
+                    dataPack = dataPack,
+                    runtimeTrust = viewModel.runtimeRomTrust.value,
+                    enemyStages = enemyStages,
+                    challengeSettings = viewModel.challengeSettings.value,
+                    playerBattlerState = viewModel.playerBattlerState.value,
+                    enemyBattlerState = viewModel.enemyBattlerState.value,
+                    activeBattle = true
+                )
+            )
+        } else {
+            clearSwitchAdvice()
+        }
         if (!inBattle && wasInBattle) damageCalculator.clear()
         wasInBattle = inBattle
 
@@ -280,10 +361,52 @@ class BattleGlanceHudView(
             areaKey = location?.let { areaKeyOf(it) },
             nuzlocke = viewModel.nuzlockeState.value,
             showDamage = viewModel.isMoveTileDamageShown.value,
-            showEffectiveness = viewModel.isMoveTileEffectivenessShown.value
+            showEffectiveness = viewModel.isMoveTileEffectivenessShown.value,
+            pager = pager,
+            switchStatus = switchStatus,
+            switchRecommendations = switchRecommendations,
+            foeSlots = viewModel.foeTeam.value
         )
         bind()
     }
+
+    /** Same ranking pipeline as the Battle tab; an unchanged matchup does no work. */
+    private fun ensureSwitchAdvice(input: SwitchAdvisorInput) {
+        val scope = viewScope
+        val opponent = input.opponent
+        if (scope == null || opponent == null || opponent.currentHp <= 0 || !input.hasHealthyBench()) {
+            clearSwitchAdvice()
+            return
+        }
+        val key = SwitchAdvisorCacheKey.from(input)
+        if (key == switchKey) return
+        // Cleared first so the presenter always answers through the callback, never from its own cache.
+        clearSwitchAdvice()
+        switchKey = key
+        switchStatus = SwitchAdviceStatus.PENDING
+        switchPresenter.requestUpdate(scope, input) { ranked ->
+            if (switchKey != key) return@requestUpdate
+            switchRecommendations = ranked
+            switchStatus = SwitchAdviceStatus.READY
+            render()
+        }
+    }
+
+    private fun clearSwitchAdvice() {
+        if (switchKey != null) switchPresenter.clear()
+        switchKey = null
+        switchStatus = SwitchAdviceStatus.UNAVAILABLE
+        switchRecommendations = emptyList()
+    }
+
+    private fun updatePager(next: GlanceHudPagerState) {
+        if (next == pager) return
+        pager = next
+        render()
+    }
+
+    /** Opens the companion exactly as this HUD's own expand control does. */
+    internal fun requestExpand() = onExpandRequested(viewModel.isInBattle.value)
 
     /**
      * Runs the Battle tab's own move pipeline ([BattlePresentationBuilder]) off the main thread,
@@ -375,6 +498,15 @@ class BattleGlanceHudView(
         topMoveView = null
         moveChips = emptyList()
         expandButton = null
+        pagerButton = null
+        moveGrid = null
+        breakdown = null
+        switchPanel = null
+        switchRows = emptyList()
+        switchNote = null
+        foePanel = null
+        foeCells = emptyList()
+        foeSummary = null
     }
 
     private fun buildPill() {
@@ -472,10 +604,14 @@ class BattleGlanceHudView(
             gravity = Gravity.CENTER_VERTICAL
             addView(matchup, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
+        val breakdownViews = createBreakdown(if (twoRows) 3 else 2)
+        val switchPane = createSwitchPanel()
+        val foePane = createFoePanel(twoRows)
         if (twoRows) {
-            val chips = List(MoveTileModels.MOVE_SLOTS) { createMoveChip() }
+            val chips = List(MoveTileModels.MOVE_SLOTS) { createMoveChip(it) }
+            val grid = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
             for (gridRow in 0 until 2) {
-                battle.addView(LinearLayout(context).apply {
+                grid.addView(LinearLayout(context).apply {
                     orientation = LinearLayout.HORIZONTAL
                     for (column in 0 until 2) {
                         addView(chips[gridRow * 2 + column].root, LinearLayout.LayoutParams(0, context.dp(MOVE_CHIP_HEIGHT_DP), 1f).apply {
@@ -484,7 +620,16 @@ class BattleGlanceHudView(
                     }
                 }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = gap })
             }
+            // The pages take the grid's place at its height, so paging never moves the matchup above.
+            battle.addView(FrameLayout(context).apply {
+                minimumHeight = context.dp(2 * MOVE_CHIP_HEIGHT_DP) + 2 * gap
+                addView(grid, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                listOf(breakdownViews.root, switchPane, foePane).forEach { page ->
+                    addView(page, LayoutParams(MATCH_PARENT, MATCH_PARENT).apply { topMargin = gap })
+                }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             moveChips = chips
+            moveGrid = grid
         } else {
             val top = label(DualDexTheme.Type.compact, DualDexTheme.Color.textPrimary, bold = true).apply {
                 // Already part of the matchup summary.
@@ -492,6 +637,20 @@ class BattleGlanceHudView(
             }
             battle.addView(top, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = context.dp(2) })
             topMoveView = top
+            listOf(breakdownViews.root, switchPane, foePane).forEach { page ->
+                battle.addView(page, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            }
+            // The whole strip is the target: its one-line move summary is far below 48 dp.
+            val stepMove = OnClickListener { updatePager(pager.cycleMove(snapshot.moves)) }
+            battle.setOnClickListener(stepMove)
+            battle.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            matchup.setOnClickListener(stepMove)
+        }
+        breakdownViews.root.setOnClickListener {
+            updatePager(
+                if (twoRows) snapshot.expandedMove?.let { pager.toggleMove(it.slot) } ?: pager
+                else pager.cycleMove(snapshot.moves)
+            )
         }
 
         val button = DualDexComponents.secondaryButton(context, "") { onExpandRequested(snapshot.isInBattle) }.apply {
@@ -500,6 +659,21 @@ class BattleGlanceHudView(
             minWidth = context.dp(DualDexTheme.Spacing.touchTarget)
             // Never let a long label starve the matchup / move grid beside it.
             maxWidth = context.dp(EXPAND_BUTTON_MAX_WIDTH_DP)
+        }
+        val pages = DualDexComponents.secondaryButton(context, "") { updatePager(pager.cycled()) }.apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            minWidth = context.dp(DualDexTheme.Spacing.touchTarget)
+            maxWidth = context.dp(EXPAND_BUTTON_MAX_WIDTH_DP)
+        }
+        // Two rows stack the buttons; one row has only the height for them side by side.
+        val buttons = LinearLayout(context).apply {
+            orientation = if (twoRows) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            val height = context.dp(DualDexTheme.Spacing.touchTarget)
+            addView(pages, LinearLayout.LayoutParams(if (twoRows) MATCH_PARENT else WRAP_CONTENT, height).apply {
+                if (twoRows) bottomMargin = gap else marginEnd = gap
+            })
+            addView(button, LinearLayout.LayoutParams(if (twoRows) MATCH_PARENT else WRAP_CONTENT, height))
         }
         val content = FrameLayout(context).apply {
             addView(overworld, LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -511,7 +685,7 @@ class BattleGlanceHudView(
             background = DualDexComponents.surface(context)
             setPadding(pad, vPad, pad, vPad)
             addView(content, LinearLayout.LayoutParams(0, MATCH_PARENT, 1f))
-            addView(button, LinearLayout.LayoutParams(WRAP_CONTENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
+            addView(buttons, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
                 marginStart = pad
             })
         }, LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -526,6 +700,80 @@ class BattleGlanceHudView(
         enemyViews = enemy
         speedBadge = badge
         expandButton = button
+        pagerButton = pages
+        breakdown = breakdownViews
+        switchPanel = switchPane
+        foePanel = foePane
+    }
+
+    /** A page speaks as one node; its lines would only repeat the description. */
+    private fun createPage(): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_VERTICAL
+        isScreenReaderFocusable = true
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        visibility = View.GONE
+    }
+
+    private fun silentLabel(sizeSp: Float, color: Int, bold: Boolean = false) = label(sizeSp, color, bold).apply {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private fun createBreakdown(noteLines: Int): BreakdownViews {
+        val title = silentLabel(DualDexTheme.Type.meta, DualDexTheme.Color.textPrimary, bold = true)
+        val damage = silentLabel(DualDexTheme.Type.meta, DualDexTheme.Color.textPrimary)
+        val note = silentLabel(DualDexTheme.Type.compact, DualDexTheme.Color.textSecondary).apply { maxLines = noteLines }
+        val root = createPage().apply {
+            isFocusable = true
+            background = DualDexComponents.roundedDrawable(
+                context, DualDexTheme.Color.elevatedSurface, DualDexTheme.Radius.control, DualDexTheme.Color.accent
+            )
+            setPadding(context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.compact), 0)
+            listOf(title, damage, note).forEach { addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
+        }
+        return BreakdownViews(root, title, damage, note)
+    }
+
+    private fun createSwitchPanel(): LinearLayout {
+        val rows = List(BattleGlanceHudModel.MAX_SWITCH_ROWS) {
+            val title = silentLabel(DualDexTheme.Type.compact, DualDexTheme.Color.textPrimary, bold = true)
+            val detail = silentLabel(DualDexTheme.Type.compact, DualDexTheme.Color.textSecondary)
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 2f))
+                addView(detail, LinearLayout.LayoutParams(0, WRAP_CONTENT, 3f).apply {
+                    marginStart = context.dp(DualDexTheme.Spacing.tight)
+                })
+            }
+            SwitchRowViews(row, title, detail)
+        }
+        val note = silentLabel(DualDexTheme.Type.meta, DualDexTheme.Color.textSecondary).apply { maxLines = 2 }
+        switchRows = rows
+        switchNote = note
+        return createPage().apply {
+            rows.forEach { addView(it.root, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
+            addView(note, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+    }
+
+    private fun createFoePanel(twoRows: Boolean): LinearLayout {
+        val cells = List(BattleGlanceHudModel.PARTY_SLOTS) {
+            silentLabel(if (twoRows) DualDexTheme.Type.compact else DualDexTheme.Type.micro, DualDexTheme.Color.textPrimary, bold = true)
+                .apply { gravity = Gravity.CENTER }
+        }
+        val summary = silentLabel(DualDexTheme.Type.meta, DualDexTheme.Color.textSecondary)
+        foeCells = cells
+        foeSummary = summary
+        return createPage().apply {
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                cells.forEach { addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)) }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(summary, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                topMargin = context.dp(DualDexTheme.Spacing.tight)
+            })
+        }
     }
 
     private fun createCombatantViews(): CombatantViews {
@@ -554,7 +802,7 @@ class BattleGlanceHudView(
         return CombatantViews(root, title, hp, bar, types)
     }
 
-    private fun createMoveChip(): MoveChipViews {
+    private fun createMoveChip(index: Int): MoveChipViews {
         // The chip speaks its own contentDescription; its labels would only repeat it.
         val name = label(DualDexTheme.Type.compact, DualDexTheme.Color.textPrimary, bold = true).apply {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -564,6 +812,8 @@ class BattleGlanceHudView(
         }
         val root = LinearLayout(context).apply {
             isScreenReaderFocusable = true
+            isFocusable = true
+            setOnClickListener { snapshot.moves.getOrNull(index)?.let { updatePager(pager.toggleMove(it.slot)) } }
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.compact), 0)
@@ -597,6 +847,7 @@ class BattleGlanceHudView(
         overworldPane?.visibility = if (snap.isInBattle) View.GONE else View.VISIBLE
         battlePane?.visibility = if (snap.isInBattle) View.VISIBLE else View.GONE
         expandButton?.contentDescription = if (snap.isInBattle) "Open Battle tab" else "Open companion"
+        pagerButton?.visibility = if (snap.isInBattle) View.VISIBLE else View.GONE
         applyExpandLabel()
 
         if (snap.isInBattle) bindBattle(snap) else bindOverworld(snap)
@@ -661,6 +912,7 @@ class BattleGlanceHudView(
             view.text = snap.topMoveSummary ?: ""
             view.visibility = if (snap.topMoveSummary == null) View.GONE else View.VISIBLE
         }
+        bindPages(snap)
 
         moveChips.forEachIndexed { index, chip ->
             val move = snap.moves.getOrNull(index)
@@ -676,14 +928,7 @@ class BattleGlanceHudView(
             val detail = listOfNotNull(move.effectivenessLabel, move.damageSummary).joinToString(" · ")
             chip.detail.text = detail
             chip.detail.visibility = if (detail.isEmpty()) View.GONE else View.VISIBLE
-            chip.detail.setTextColor(
-                when (move.effectivenessTone) {
-                    EffectivenessTone.STRONG -> DualDexTheme.Color.success
-                    EffectivenessTone.WEAK -> DualDexTheme.Color.warning
-                    EffectivenessTone.NONE -> DualDexTheme.Color.danger
-                    EffectivenessTone.NEUTRAL, EffectivenessTone.UNKNOWN -> DualDexTheme.Color.textSecondary
-                }
-            )
+            chip.detail.setTextColor(effectivenessColor(move.effectivenessTone))
             chip.root.contentDescription = listOfNotNull(
                 move.moveName,
                 move.typeName.takeIf { it.isNotBlank() },
@@ -704,6 +949,95 @@ class BattleGlanceHudView(
                 )
             }
         }
+    }
+
+    private fun effectivenessColor(tone: EffectivenessTone): Int = when (tone) {
+        EffectivenessTone.STRONG -> DualDexTheme.Color.success
+        EffectivenessTone.WEAK -> DualDexTheme.Color.warning
+        EffectivenessTone.NONE -> DualDexTheme.Color.danger
+        EffectivenessTone.NEUTRAL, EffectivenessTone.UNKNOWN -> DualDexTheme.Color.textSecondary
+    }
+
+    /** Shows one page. The strip has no room beside a page, so there the matchup gives way to it. */
+    private fun bindPages(snap: BattleGlanceSnapshot) {
+        val move = snap.expandedMove
+        val showsMoves = snap.pane == GlanceHudPane.MOVES && move == null
+        moveGrid?.visibility = if (showsMoves) View.VISIBLE else View.GONE
+        if (moveGrid == null) {
+            matchupRow?.visibility = if (showsMoves) View.VISIBLE else View.GONE
+            if (!showsMoves) topMoveView?.visibility = View.GONE
+        }
+
+        breakdown?.let { views ->
+            views.root.visibility = if (move == null) View.GONE else View.VISIBLE
+            if (move != null) {
+                views.title.text = listOfNotNull(
+                    move.moveName, move.typeName.ifBlank { null }, move.effectivenessLabel
+                ).joinToString(" · ")
+                views.title.setTextColor(
+                    if (move.effectivenessTone == EffectivenessTone.UNKNOWN) DualDexTheme.Color.textPrimary
+                    else effectivenessColor(move.effectivenessTone)
+                )
+                bindOptional(views.damage, move.damageLine)
+                bindOptional(views.note, move.note)
+                views.root.contentDescription = move.spoken
+            }
+        }
+
+        switchPanel?.let { panel ->
+            panel.visibility = if (snap.pane == GlanceHudPane.SWITCH_ADVISOR) View.VISIBLE else View.GONE
+            switchRows.forEachIndexed { index, views ->
+                val row = snap.switchRows.getOrNull(index)
+                views.root.visibility = if (row == null) View.GONE else View.VISIBLE
+                if (row != null) {
+                    views.title.text = "${index + 1}. ${row.name}"
+                    views.detail.text = "${row.defense} · ${row.offense} · ${row.confidence}"
+                    views.detail.setTextColor(
+                        when (row.defenseTone) {
+                            SwitchDefenseTone.STRONG -> DualDexTheme.Color.success
+                            SwitchDefenseTone.NEUTRAL -> DualDexTheme.Color.textSecondary
+                            SwitchDefenseTone.WEAK -> DualDexTheme.Color.warning
+                            SwitchDefenseTone.DANGER -> DualDexTheme.Color.danger
+                        }
+                    )
+                }
+            }
+            switchNote?.let { bindOptional(it, snap.switchNote) }
+            panel.contentDescription = snap.switchNote ?: snap.switchRows.withIndex().joinToString(". ") { (index, row) ->
+                "Switch ${index + 1}: ${row.name}, ${row.reason}, ${row.defense}, ${row.offense}, ${row.confidence}"
+            }
+        }
+
+        foePanel?.let { panel ->
+            panel.visibility = if (snap.pane == GlanceHudPane.FOE_TEAM) View.VISIBLE else View.GONE
+            foeCells.forEachIndexed { index, cell ->
+                val foe = snap.foeTeam.getOrNull(index)
+                cell.visibility = if (foe == null) View.GONE else View.VISIBLE
+                if (foe != null) {
+                    cell.text = foe.name ?: "?"
+                    cell.setTextColor(
+                        when {
+                            foe.isFainted -> DualDexTheme.Color.textDisabled
+                            foe.isActive -> DualDexTheme.Color.accent
+                            else -> DualDexTheme.Color.textPrimary
+                        }
+                    )
+                    cell.paintFlags = if (foe.isFainted) cell.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
+                        else cell.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
+                }
+            }
+            foeSummary?.text = snap.foeTeamSummary
+            panel.contentDescription = (listOf(snap.foeTeamSummary) + snap.foeTeam.map { foe ->
+                "Foe ${foe.slot + 1}: " + listOfNotNull(
+                    foe.name ?: "not yet seen", "fainted".takeIf { foe.isFainted }, "active".takeIf { foe.isActive }
+                ).joinToString(", ")
+            }).joinToString(". ")
+        }
+    }
+
+    private fun bindOptional(view: TextView, text: String?) {
+        view.text = text.orEmpty()
+        view.visibility = if (text == null) View.GONE else View.VISIBLE
     }
 
     private fun bindCombatant(views: CombatantViews, name: String?, level: Int, hpPct: Int, types: List<String>, role: String) {
@@ -741,6 +1075,48 @@ class BattleGlanceHudView(
             else -> "Companion ↗"
         }
         if (button.text?.toString() != label) button.text = label
+
+        val pages = pagerButton ?: return
+        val pane = snapshot.pane
+        val position = "${pane.ordinal + 1}/${GlanceHudPane.entries.size}"
+        // Only the 2-row HUD stacks its buttons and so has the width for the page's name.
+        val pageLabel = if (narrowBand || moveGrid == null) position else "${pane.label} $position"
+        if (pages.text?.toString() != pageLabel) {
+            pages.text = pageLabel
+            pages.contentDescription = "Page ${pane.ordinal + 1} of ${GlanceHudPane.entries.size}: ${pane.label}. Next page"
+        }
+    }
+
+    private val pagerActive get() = pagerButton != null && snapshot.isInBattle
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if (!pagerActive) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                swipeStartX = event.x
+                swipeStartY = event.y
+            }
+            // Take the gesture from the chip under the finger once it is clearly a sideways drag.
+            MotionEvent.ACTION_MOVE -> {
+                val dx = abs(event.x - swipeStartX)
+                return dx > ViewConfiguration.get(context).scaledTouchSlop && dx > abs(event.y - swipeStartY)
+            }
+        }
+        return false
+    }
+
+    @SuppressLint("ClickableViewAccessibility") // Swipes only; the pager button is the accessible control.
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!pagerActive) return super.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP) {
+            updatePager(
+                pager.swiped(
+                    event.x - swipeStartX, event.y - swipeStartY,
+                    context.dp(DualDexTheme.Spacing.touchTarget).toFloat()
+                )
+            )
+        }
+        return true
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -772,7 +1148,7 @@ class BattleGlanceHudView(
         const val PILL_HEIGHT_DP = 48
         const val NARROW_BAND_MAX_WIDTH_DP = 280
         const val EXPAND_BUTTON_MAX_WIDTH_DP = 160
-        const val MOVE_CHIP_HEIGHT_DP = 40
+        const val MOVE_CHIP_HEIGHT_DP = 48
         const val HP_BAR_HEIGHT_DP = 6
         const val HP_BAR_SCALE = 1000
     }

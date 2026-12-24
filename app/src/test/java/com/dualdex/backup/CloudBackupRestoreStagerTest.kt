@@ -657,6 +657,47 @@ class CloudBackupRestoreStagerTest {
         assertArrayEquals(byteArrayOf(9), live("saves_v2/$romC/battery.sav").readBytes())
     }
 
+    @Test fun passingZipErrorOnThePendingSnapshotNeverCostsItsSaves() {
+        target.battery(romA, seed = 50)
+        receive()
+        stager.applyNonConflicting(null) // Leaves romA undecided and records the rest as done.
+        val pending = File(stagingDir, "pending.zip")
+        val decisions = File(stagingDir, "resolved.txt")
+        val (snapshotA, decided) = pending.readBytes() to decisions.readBytes()
+        val romC = source.rom(3)
+        val snapshotB = target.archiveOf("saves_v2/$romC/battery.sav" to byteArrayOf(9))
+        fun assertOnlySetAside(received: ByteArray) {
+            assertArrayEquals(snapshotA, pending.readBytes())
+            assertArrayEquals(decided, decisions.readBytes())
+            assertArrayEquals(received, File(stagingDir, "rejected.zip").readBytes())
+            assertEquals(listOf("pending.zip", "rejected.zip", "resolved.txt"), stagingDir.list()!!.sorted())
+        }
+        val reads = CloudBackupSnapshotCodec.verify(pending).entries.size + 3
+        // While it is verified for the merge, then while its undecided entries are copied.
+        for (skip in listOf(0, 1, reads - 1, reads, reads + 1)) {
+            val plan = target.withZipFault(pending, skip) { receive(snapshotB) }
+            assertNotNull(plan.rejection)
+            assertFalse(plan.isComplete)
+            assertOnlySetAside(snapshotB)
+        }
+        val malformed = snapshotB.copyOf(snapshotB.size / 2)
+        assertNotNull(receive(malformed).rejection)
+        assertOnlySetAside(malformed)
+        val unread = target.withZipFault(pending) { stager.plan() }
+        assertFalse(unread.isComplete)
+        assertNull(unread.discardToken)
+        assertTrue(target.withZipFault(pending) { stager.applyNonConflicting(null) }.isEmpty())
+        assertOnlySetAside(malformed)
+
+        val merged = receive(snapshotB)
+        assertNull(merged.rejection)
+        assertEquals(setOf(romA, romC), merged.items.map { it.romSha256 }.toSet())
+        assertEquals(ApplyResult.APPLIED, replace(romA))
+        stager.applyNonConflicting(null)
+        assertArrayEquals(source.bytes(4096, 1), live("saves_v2/$romA/battery.sav").readBytes())
+        assertArrayEquals(byteArrayOf(9), live("saves_v2/$romC/battery.sav").readBytes())
+    }
+
     @Test fun corruptPendingSnapshotIsSetAsideForTheNextOne() {
         val romC = source.rom(3)
         val next = target.archiveOf("saves_v2/$romC/battery.sav" to byteArrayOf(9))
@@ -684,6 +725,22 @@ class CloudBackupRestoreStagerTest {
         target.withoutAccess(File(stagingDir, "pending.zip")) {
             assertThrows(IOException::class.java) { target.cloudBackup() }
             assertEquals(CloudBackupStatus.Event.CLOUD_FAILED, target.status.last(restore = false)?.event)
+        }
+        val next = File(temp.root, "next.zip").apply { writeBytes(target.cloudBackup()) }
+        assertTrue(CloudBackupSnapshotCodec.verify(next).entries.any { it.relativePath == "saves_v2/$romB/battery.sav" })
+    }
+
+    @Test fun cloudBackupIsRefusedWhenAPassingZipErrorHidesStagedSaves() {
+        target.battery(romA, seed = 50)
+        receive()
+        val pending = File(stagingDir, "pending.zip")
+        val before = pending.readBytes()
+        val reads = CloudBackupSnapshotCodec.verify(pending).entries.size + 3
+        // While it is verified, then while its entries are planned.
+        for (skip in listOf(0, reads - 1, reads, reads + 1)) {
+            target.withZipFault(pending, skip) { assertThrows(IOException::class.java) { target.cloudBackup() } }
+            assertEquals(CloudBackupStatus.Event.CLOUD_FAILED, target.status.last(restore = false)?.event)
+            assertArrayEquals(before, pending.readBytes())
         }
         val next = File(temp.root, "next.zip").apply { writeBytes(target.cloudBackup()) }
         assertTrue(CloudBackupSnapshotCodec.verify(next).entries.any { it.relativePath == "saves_v2/$romB/battery.sav" })

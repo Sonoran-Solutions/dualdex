@@ -13,11 +13,13 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
+import java.util.zip.ZipError
 import java.util.zip.ZipException
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -305,6 +307,67 @@ class CloudBackupSnapshotCodecTest {
         assumeTrue(Files.isReadable(file.toPath()))
         assertThrows(ZipException::class.java) { ZipFile(file) }
         assertUnreadable(file, build().entries.first())
+    }
+
+    @Test fun passingZipErrorOnAGoodArchiveIsNotCalledDamage() {
+        val built = build()
+        val entry = built.entries.first()
+        val before = archive.readBytes()
+        val errors = listOf<() -> Throwable>(
+            { ZipException("error reading zip file") }, { EOFException() }, { IllegalStateException() },
+            { ZipError("jzentry == 0") }, { InvalidSnapshotException("Snapshot entry is missing") }
+        )
+        fun assertInconclusive(skip: Int, error: () -> Throwable, read: () -> Unit) {
+            val thrown = assertThrows(IOException::class.java) { tree.withZipFault(archive, skip, error, read) }
+            assertFalse("$skip ${error()}", thrown is InvalidSnapshotException)
+            assertEquals("Snapshot could not be read", thrown.message)
+        }
+        for (error in errors) {
+            // Opening the archive, then reading the manifest, its digest and each entry.
+            for (skip in 0..2 + built.entries.size) assertInconclusive(skip, error) { CloudBackupSnapshotCodec.verify(archive) }
+            for (skip in 0..1) assertInconclusive(skip, error) { CloudBackupSnapshotCodec.readEntry(archive, entry) }
+        }
+        assertEquals(built, CloudBackupSnapshotCodec.verify(archive))
+        assertArrayEquals(before, archive.readBytes())
+    }
+
+    @Test fun zipErrorOnADamagedArchiveIsStillCalledDamage() {
+        val built = build()
+        val good = archive.readBytes()
+        val flipped = good.copyOf().also { it[200] = (it[200].toInt() xor 1).toByte() }
+        for (bytes in listOf(byteArrayOf(), "not a zip".toByteArray(), good.copyOf(good.size / 2), flipped)) {
+            archive.writeBytes(bytes)
+            tree.withZipFault(archive) { assertRejected(archive) }
+            tree.withZipFault(archive) {
+                assertThrows(InvalidSnapshotException::class.java) { CloudBackupSnapshotCodec.readEntry(archive, built.entries.first()) }
+            }
+        }
+        archive.writeBytes(good)
+        val limit = good.size.toLong()
+        val error = tree.withZipFault(archive) {
+            assertThrows(InvalidSnapshotException::class.java) { CloudBackupSnapshotCodec.verify(archive, limit - 1) }
+        }
+        assertEquals("Snapshot size is out of range", error.message)
+    }
+
+    /** If they disagreed, a good archive could be called damaged, or a damaged one stay pending for good. */
+    @Test fun memoryAndFileReadersAgreeOnEveryBitOfTheZipStructure() {
+        val built = build()
+        val good = archive.readBytes()
+        val text = String(good, Charsets.ISO_8859_1)
+        val manifestEnd = text.indexOf(built.sha256) + built.sha256.length
+        val firstData = text.indexOf(String(tree.bytes(4096, 7), Charsets.ISO_8859_1))
+        val variants = ((0 until firstData) + (manifestEnd until good.size)).flatMap { offset ->
+            (0..7).map { bit -> "$offset/$bit" to good.copyOf().also { it[offset] = (it[offset].toInt() xor (1 shl bit)).toByte() } }
+        } + listOf("prefix" to ByteArray(7) + good, "suffix" to good + ByteArray(7))
+        val disagreements = variants.filter { (_, bytes) ->
+            archive.writeBytes(bytes)
+            fun outcome(read: () -> Unit) = runCatching(read).exceptionOrNull()
+            val fromFile = outcome { CloudBackupSnapshotCodec.verify(archive) }
+            val afterFault = outcome { tree.withZipFault(archive) { CloudBackupSnapshotCodec.verify(archive) } }
+            if (fromFile == null) afterFault is InvalidSnapshotException else fromFile !is InvalidSnapshotException
+        }
+        assertEquals(emptyList<String>(), disagreements.map { it.first })
     }
 
     @Test fun contentChecksBindIdentityAndKeepOtherPreferenceValuesOut() {

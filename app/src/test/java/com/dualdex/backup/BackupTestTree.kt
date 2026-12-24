@@ -7,6 +7,7 @@ import com.dualdex.nuzlocke.NuzlockeStore
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
+import java.util.zip.ZipException
 import org.junit.Assume.assumeFalse
 
 /** Synthetic app-private storage under a temp folder. Contains no ROM or real save bytes. */
@@ -93,6 +94,20 @@ internal class BackupTestTree(root: File) {
             block()
         } finally {
             Files.setPosixFilePermissions(file.toPath(), permissions)
+        }
+    }
+
+    /**
+     * Runs [block] while the access to [file] through `ZipFile` after [skip] successful ones fails
+     * with [error], once. Reading the file any other way works all along, like after a brief I/O error.
+     */
+    fun <T> withZipFault(file: File, skip: Int = 0, error: () -> Throwable = { ZipException("error reading zip file") }, block: () -> T): T {
+        var accesses = 0
+        CloudBackupSnapshotCodec.zipAccessHook = { if (it == file && accesses++ == skip) throw error() }
+        try {
+            return block().also { check(accesses > skip) { "the fault never happened" } }
+        } finally {
+            CloudBackupSnapshotCodec.zipAccessHook = null
         }
     }
 

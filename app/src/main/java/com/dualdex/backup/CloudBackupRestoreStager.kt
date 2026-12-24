@@ -200,7 +200,7 @@ class CloudBackupRestoreStager(
             val replacement = newer[unit].orEmpty()
             if (replacement.any { it.pathClass.category in DECISIVE }) emptyList()
             else entries.filter { entry -> replacement.none { it.relativePath == entry.relativePath } }
-        }.map { stagedSource(it) { CloudBackupSnapshotCodec.readEntry(pending, it) } }
+        }.map { stagedSource(it) { CloudBackupSnapshotCodec.readEntry(pending, it, MAX_PENDING_BYTES) } }
     }
 
     private fun stagedSource(entry: CloudBackupSnapshotCodec.Entry, read: () -> ByteArray) =
@@ -318,7 +318,9 @@ class CloudBackupRestoreStager(
 
     /** Reads one staged entry, re-checking its digest. */
     private fun readStaged(source: CloudRestorePlan.Source, entry: CloudBackupSnapshotCodec.Entry): ByteArray {
-        if (source == CloudRestorePlan.Source.CLOUD_SNAPSHOT) return CloudBackupSnapshotCodec.readEntry(pending, entry)
+        if (source == CloudRestorePlan.Source.CLOUD_SNAPSHOT) {
+            return CloudBackupSnapshotCodec.readEntry(pending, entry, MAX_PENDING_BYTES)
+        }
         val file = File(deviceTree, entry.relativePath)
         CloudBackupSnapshotCodec.requireNoSymlinks(filesDir, file)
         return file.readBytes().also {

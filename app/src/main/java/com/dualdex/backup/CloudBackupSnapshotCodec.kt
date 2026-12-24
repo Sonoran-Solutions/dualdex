@@ -6,7 +6,6 @@ import com.dualdex.emulator.storage.RomSaveMetadata
 import com.dualdex.nuzlocke.NuzlockeStore
 import org.json.JSONObject
 import java.io.BufferedOutputStream
-import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -26,7 +25,6 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
-import java.util.zip.ZipException
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
@@ -52,8 +50,8 @@ object CloudBackupSnapshotCodec {
     private const val MAX_MANIFEST_BYTES = MAX_ENTRIES * ENTRY_OVERHEAD_BYTES.toInt()
 
     /**
-     * The archive was read and its contents are wrong. Being unable to read it is a plain
-     * [IOException] instead: that says nothing about the archive, which must then be left alone.
+     * The archive was read completely and its contents are wrong. Any doubt about that is a plain
+     * [IOException] instead: it says nothing about the archive, which must then be left alone.
      */
     class InvalidSnapshotException(message: String) : IOException(message)
 
@@ -79,6 +77,10 @@ object CloudBackupSnapshotCodec {
     /** Called with the temporary file's name right after it was created. For tests. */
     @Volatile
     internal var temporaryCreatedHook: ((String) -> Unit)? = null
+
+    /** Called with the archive before `ZipFile` opens it and before each entry is read through that. For tests. */
+    @Volatile
+    internal var zipAccessHook: ((File) -> Unit)? = null
 
     /**
      * Builds and re-verifies the archive in a private temp file next to [destination], then renames
@@ -167,10 +169,10 @@ object CloudBackupSnapshotCodec {
         archive: File,
         maxArchiveBytes: Long = MAX_ARCHIVE_BYTES,
         requireValidContent: Boolean = false
-    ): Manifest = reading(archive) { zip, archiveBytes ->
-        if (archiveBytes !in 1..maxArchiveBytes) throw InvalidSnapshotException("Snapshot size is out of range")
+    ): Manifest = reading(archive, maxArchiveBytes) { zip ->
+        if (zip.sizeBytes !in 1..maxArchiveBytes) throw InvalidSnapshotException("Snapshot size is out of range")
         val names = HashSet<String>()
-        for (entry in zip.entries()) {
+        for (entry in zip.entries) {
             if (names.size >= MAX_ENTRIES + 2) throw InvalidSnapshotException("Snapshot has too many entries")
             if (!names.add(entry.name)) throw InvalidSnapshotException("Snapshot has a duplicate entry")
             // STORED only: the uncompressed total can then never exceed the bounded archive size.
@@ -197,9 +199,10 @@ object CloudBackupSnapshotCodec {
         Manifest(digest, entries)
     }
 
-    /** Reads one entry again, re-checking its size and digest. Fails like [verify]. */
+    /** Reads one entry again, re-checking its size and digest. Fails like [verify], and takes the same limit. */
     @Throws(IOException::class)
-    fun readEntry(archive: File, entry: Entry): ByteArray = reading(archive) { zip, _ -> zip.readVerified(entry) }
+    fun readEntry(archive: File, entry: Entry, maxArchiveBytes: Long = MAX_ARCHIVE_BYTES): ByteArray =
+        reading(archive, maxArchiveBytes) { zip -> zip.readVerified(entry) }
 
     /** Semantic check shared by backup selection and restore planning. Saves and states are opaque. */
     fun isContentValid(relativePath: String, bytes: ByteArray): Boolean {
@@ -274,47 +277,97 @@ object CloudBackupSnapshotCodec {
         return entries
     }
 
-    /** Runs [block] with the open archive and its size. */
-    private fun <T> reading(archive: File, block: (ZipFile, Long) -> T): T = try {
-        // Unlike `Files.isRegularFile` and `File.length`, this throws when the file cannot be examined.
-        val attributes = Files.readAttributes(archive.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-        if (!attributes.isRegularFile) throw InvalidSnapshotException("Snapshot is not a regular file")
-        ZipFile(archive).use { block(it, attributes.size()) }
-    } catch (e: InvalidSnapshotException) {
-        throw e
-    } catch (e: Exception) {
-        val blamesContent = when (e) {
-            is ZipException, is EOFException -> true
-            is IOException, is SecurityException -> false
-            else -> true // Unchecked parser failures, and JSONException.
+    /** What the checks see of an archive, whether it is read from the file or from memory. */
+    private class OpenArchive(val sizeBytes: Long, val entries: Sequence<ZipEntry>, val open: (String) -> InputStream?)
+
+    /**
+     * Runs [block] on the open archive. A failure there proves nothing about the contents: Android's
+     * `ZipFile` also reports failed reads as [java.util.zip.ZipException] or as a missing entry, and
+     * the next read may work again. So [confirmDamage] alone decides what is called invalid.
+     */
+    private fun <T> reading(archive: File, maxArchiveBytes: Long, block: (OpenArchive) -> T): T {
+        val attributes = try {
+            // Unlike `Files.isRegularFile` and `File.length`, this throws when the file cannot be examined.
+            Files.readAttributes(archive.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+        } catch (_: Exception) {
+            throw unreadable()
         }
-        // Android's ZipFile also reports failed opens and reads as ZipException, so the bytes must prove readable.
-        if (blamesContent && isReadable(archive)) throw InvalidSnapshotException("Snapshot is malformed")
-        throw IOException("Snapshot could not be read") // No cause: filesystem messages contain paths.
-    } catch (_: StackOverflowError) { // JsonDepthGuard bounds nesting first; this is the backstop.
-        throw InvalidSnapshotException("Snapshot is malformed")
+        if (!attributes.isRegularFile) throw InvalidSnapshotException("Snapshot is not a regular file")
+        try {
+            zipAccessHook?.invoke(archive)
+            return ZipFile(archive).use { zip ->
+                block(OpenArchive(attributes.size(), zip.entries().asSequence()) { name ->
+                    zipAccessHook?.invoke(archive)
+                    zip.getEntry(name)?.let(zip::getInputStream)
+                })
+            }
+        } catch (_: Exception) {
+        } catch (_: InternalError) { // ZipFile throws its subclass ZipError when listing entries fails.
+        } catch (_: StackOverflowError) { // JsonDepthGuard bounds nesting first; this is the backstop.
+        }
+        confirmDamage(archive, maxArchiveBytes, block)
     }
 
-    /** Whether every byte of [file] can be read right now. */
-    private fun isReadable(file: File): Boolean = try {
-        Files.newInputStream(file.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use(::digestOf)
-        true
-    } catch (_: IOException) {
-        false
-    } catch (_: SecurityException) {
-        false
+    /**
+     * Repeats [block] on a complete copy of the archive in memory, where no read can fail. Throws
+     * [InvalidSnapshotException] if it fails there too. Otherwise, or without such a copy, the
+     * archive may be fine and this throws a plain [IOException].
+     */
+    private fun confirmDamage(archive: File, maxArchiveBytes: Long, block: (OpenArchive) -> Any?): Nothing {
+        try {
+            val bytes = try {
+                readWhole(archive, maxArchiveBytes)
+            } catch (e: InvalidSnapshotException) {
+                throw e
+            } catch (_: Exception) {
+                throw unreadable()
+            }
+            try {
+                val zip = InMemoryZip(bytes, maxEntries = MAX_ENTRIES + 3) // One more than [verify] accepts.
+                block(OpenArchive(bytes.size.toLong(), zip.entries.asSequence(), zip::open))
+            } catch (e: InvalidSnapshotException) {
+                throw e
+            } catch (_: Exception) {
+                throw InvalidSnapshotException("Snapshot is malformed")
+            } catch (_: StackOverflowError) {
+                throw InvalidSnapshotException("Snapshot is malformed")
+            }
+        } catch (_: OutOfMemoryError) {
+            // Not confirmed.
+        }
+        throw unreadable()
     }
 
-    private fun ZipFile.readVerified(entry: Entry): ByteArray =
+    /** All bytes of [archive]. Throws a plain [IOException] unless exactly its size could be read. */
+    private fun readWhole(archive: File, maxArchiveBytes: Long): ByteArray =
+        Files.newByteChannel(archive.toPath(), StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { channel ->
+            val size = channel.size()
+            if (size > maxArchiveBytes) throw InvalidSnapshotException("Snapshot size is out of range")
+            val input = Channels.newInputStream(channel)
+            val bytes = ByteArray(Math.toIntExact(size))
+            var filled = 0
+            while (filled < bytes.size) {
+                val read = input.read(bytes, filled, minOf(bytes.size - filled, 64 * 1024))
+                if (read < 0) throw IOException("Snapshot changed while reading")
+                filled += read
+            }
+            if (input.read() >= 0) throw IOException("Snapshot changed while reading")
+            bytes
+        }
+
+    /** No cause: filesystem messages contain paths. */
+    private fun unreadable() = IOException("Snapshot could not be read")
+
+    private fun OpenArchive.readVerified(entry: Entry): ByteArray =
         readEntry(entry.relativePath, entry.sizeBytes.toInt()).also {
             if (it.size.toLong() != entry.sizeBytes || sha256(it) != entry.sha256) {
                 throw InvalidSnapshotException("Snapshot entry digest mismatch")
             }
         }
 
-    private fun ZipFile.readEntry(name: String, maxBytes: Int): ByteArray {
-        val entry = getEntry(name) ?: throw InvalidSnapshotException("Snapshot entry is missing")
-        return getInputStream(entry).use { readBounded(it, maxBytes) }
+    private fun OpenArchive.readEntry(name: String, maxBytes: Int): ByteArray {
+        val input = open(name) ?: throw InvalidSnapshotException("Snapshot entry is missing")
+        return input.use { readBounded(it, maxBytes) }
     }
 
     private fun ZipOutputStream.putStored(name: String, bytes: ByteArray) {

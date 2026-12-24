@@ -25,6 +25,11 @@ import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RomCompatibilityMessages
+import com.dualdex.tactics.KoPlannerAssumptions
+import com.dualdex.tactics.RevealedFoeMoveTracker
+import com.dualdex.tactics.SwitchInDangerInput
+import com.dualdex.tactics.SwitchInDangerPresenter
+import com.dualdex.tactics.TacticsRules
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 
@@ -192,6 +197,10 @@ class BattleConsoleScreenView(
     private val switchAdvisorCard: LinearLayout
     private val switchAdvisorRowHolders = ArrayList<SwitchAdvisorRowHolder>(MAX_SWITCH_RECOMMENDATIONS)
     private var isSwitchAdvisorExpanded = true
+    private val tacticsPanel: BattleTacticsPanelView
+    private val revealedFoeMoves = RevealedFoeMoveTracker()
+    /** The single active foe and its party slot, or null in doubles and while unresolved. */
+    private var tacticsFoe: Pair<Int, ParsedPokemon>? = null
     private var lastHeaderConfidenceTier: SwitchConfidenceTier? = null
 
     // Details elements
@@ -208,6 +217,7 @@ class BattleConsoleScreenView(
     private var calculationJob: Job? = null
     private val damageCalculator: BattleDamageCalculator = CachingBattleDamageCalculator()
     private val switchAdvisorPresenter = SwitchAdvisorPresenter(calculator = damageCalculator)
+    private val switchInDangerPresenter = SwitchInDangerPresenter(damageCalculator)
     private var lastRenderedSwitchRecommendations: List<SwitchRecommendation>? = null
     private var lastMovePresentationKey: BattleMovePresentationCacheKey? = null
     private var latestMovePresentationKey: BattleMovePresentationCacheKey? = null
@@ -528,6 +538,12 @@ class BattleConsoleScreenView(
         })
         liveBattleContainer.addView(switchAdvisorSection, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(DualDexTheme.Spacing.compact)
+            bottomMargin = context.dp(DualDexTheme.Spacing.compact)
+        })
+
+        // Collapsed by default: KO plan, switch-in danger, and team types
+        tacticsPanel = BattleTacticsPanelView(context, ::updateTactics)
+        liveBattleContainer.addView(tacticsPanel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.compact)
         })
 
@@ -1242,6 +1258,7 @@ class BattleConsoleScreenView(
             calculationJob?.cancel()
             calculationJob = null
             switchAdvisorPresenter.cancel()
+            switchInDangerPresenter.cancel()
             actionFeedbackResetJob?.cancel()
             actionFeedbackResetJob = null
         }
@@ -1323,8 +1340,12 @@ class BattleConsoleScreenView(
         // Cache-aware move presentation calculation
         ensureMovePresentations(attacker, defender, profile, runtimeTrust, playerStages, enemyStages, hnsCalculationContext)
 
+        // Observed even while the Tactics section is closed, or earlier reveals would be missed.
+        if (inBattle) revealedFoeMoves.observe(viewModel.battleSessionId, enemies) else revealedFoeMoves.reset()
         if (!inBattle) foeTeamTracker.reset()
         if (!inBattle || attacker == null) {
+            tacticsFoe = null
+            switchInDangerPresenter.cancel()
             switchAdvisorPresenter.clear()
             lastRenderedSwitchRecommendations = null
             switchAdvisorSection.visibility = View.GONE
@@ -1491,6 +1512,9 @@ class BattleConsoleScreenView(
                 enemyBattlerState = enemyBattlerState,
                 inBattle = inBattle
             )
+
+            tacticsFoe = singleBattleOpponent?.let { activeEnemyIdx to it }
+            updateTactics()
 
             // Update Party Rows
             bindParty(party, activePlayerIdx, inBattle, uiSnap)
@@ -2049,10 +2073,71 @@ class BattleConsoleScreenView(
 
             if (activeMode == BattleMode.BATTLE) {
                 bindMoves(defender, viewModel.battleUiSnapshot.value)
+                updateTactics()
             } else if (activeMode == BattleMode.DETAILS) {
                 updateDetailsMode()
             }
         }
+    }
+
+    /** Binds only the Tactics tab that is on screen; a collapsed section costs nothing. */
+    private fun updateTactics() {
+        val pack = viewModel.activeGameDataPack
+        val profile = viewModel.activeProfile.value
+        val settings = viewModel.challengeSettings.value
+        val foe = tacticsFoe
+        if (tacticsPanel.isShowing(BattleTacticsPanelView.Tab.KO_PLAN)) {
+            tacticsPanel.bindKoPlan(foe?.second?.let { koPlannerInput(it, TacticsRules.of(profile, pack, settings)) })
+        }
+        if (tacticsPanel.isShowing(BattleTacticsPanelView.Tab.TEAM_TYPES)) {
+            tacticsPanel.bindTeamTypes(teamTypeMatrix(viewModel.playerParty.value, TacticsRules.of(profile, pack, settings)))
+        }
+        if (!tacticsPanel.isShowing(BattleTacticsPanelView.Tab.SWITCH_INS)) return
+        val scope = viewScope
+        if (foe == null || scope == null) {
+            switchInDangerPresenter.cancel()
+            tacticsPanel.bindSwitchIns(null, pack.generation, "Available when one active foe is identified.")
+            return
+        }
+        switchInDangerPresenter.request(scope, SwitchInDangerInput(
+            party = viewModel.playerParty.value,
+            activeSlot = viewModel.activePlayerBattlerIndex.value,
+            foe = foe.second,
+            revealedMoveIds = revealedFoeMoves.revealedMoves(foe.first),
+            foeStages = viewModel.enemyStatStages.value,
+            profile = profile,
+            pack = pack,
+            trust = viewModel.runtimeRomTrust.value,
+            challengeSettings = settings,
+            hazards = tacticsPanel.hazards
+        ), ::bindSwitchIns)
+        bindSwitchIns()
+    }
+
+    private fun bindSwitchIns() = tacticsPanel.bindSwitchIns(
+        switchInDangerPresenter.report,
+        viewModel.activeGameDataPack.generation,
+        if (switchInDangerPresenter.isPending) "Checking switch-ins…" else "This foe's typing is unknown or randomized, so switch-ins cannot be judged."
+    )
+
+    /** Uses the same authorized rolls as the move tiles; moves without exact rolls are left out. */
+    private fun koPlannerInput(foe: ParsedPokemon, rules: TacticsRules?): KoPlannerInput? {
+        val types = rules?.typesOf(foe)?.ifEmpty { null } ?: return null
+        val moves = lastCachedMoves.filterNotNull().filter {
+            it.damageConfidence != DamageConfidence.UNAVAILABLE && it.repeatedStrike == null && it.maxDamage > 0 &&
+                it.damageRange.isNotEmpty()
+        }
+        if (moves.isEmpty()) return null
+        return KoPlannerInput(
+            attacks = moves.map { KoPlannerAttack(it.name, it.damageRange) },
+            currentHp = foe.currentHp,
+            maxHp = foe.maxHp,
+            defenderTypes = types,
+            generation = rules.chart.generation,
+            rockEffectiveness = rules.chart.effectiveness(PokemonType.ROCK, types),
+            visibleStatus = KoPlannerAssumptions.visibleStatus(StatusConditionDecoder.decode(foe.statusCondition)),
+            rollsAreEstimated = moves.any { it.damageConfidence != DamageConfidence.VERIFIED }
+        )
     }
 
     private fun ensureSwitchRecommendations(

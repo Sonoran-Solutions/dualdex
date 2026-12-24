@@ -11,6 +11,8 @@ import android.widget.*
 import com.dualdex.calculator.*
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.pokemon.*
+import com.dualdex.tactics.KoPlannerAssumptions
+import com.dualdex.tactics.TacticsRules
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 
@@ -41,6 +43,12 @@ class CalcTabScreenView(
     private var isCrit: Boolean = false
     private var manualHasScreens: Boolean = false
     private var suppressFieldControlListeners: Boolean = false
+
+    /** Critical rolls for the shown matchup; only invoked once the planner asks for them. */
+    private var critRollsProvider: () -> List<Int>? = { null }
+    private var koPlannerInput: KoPlannerInput? = null
+    private val koPlanner = KoPlannerView(context, entryHazards = true, critRolls = { critRollsProvider() })
+    private val koPlannerSection = TacticsSectionView(context, "KO Planner") { bindKoPlanner() }
 
     private var viewScope: CoroutineScope? = null
 
@@ -296,6 +304,8 @@ class CalcTabScreenView(
             addView(resultTextView)
         }
         content.addView(resultCard)
+        koPlannerSection.body.addView(koPlanner)
+        content.addView(koPlannerSection, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         refreshUI()
     }
@@ -830,12 +840,13 @@ class CalcTabScreenView(
         // The production boundary decides whether this request may run at all, and what the number
         // it produces is worth. It is the same decision the engine gate uses, so this screen cannot
         // present a confident result that the policy refused.
-        val outcome = CalcRequestBoundary.build(
+        val moveName = selectedMoveName
+        fun authorize(critical: Boolean) = CalcRequestBoundary.build(
             profile = activeProfile,
             trust = runtimeRomTrust,
             attacker = attackerState,
             defender = defenderState,
-            move = CalcMoveInput(name = selectedMoveName, isCrit = isCrit),
+            move = CalcMoveInput(name = moveName, isCrit = critical),
             field = field,
             challengeSettings = challengeSettingsSnapshot,
             playerBattlerState = playerBattlerSnapshot,
@@ -846,7 +857,10 @@ class CalcTabScreenView(
             liveEnemyBattler = liveEnemyBattlerSnapshot
         )
 
+        val outcome = authorize(isCrit)
+        koPlannerInput = null
         val authorised = outcome as? CalcRequestOutcome.Ready ?: run {
+            bindKoPlanner()
             val verdict = (outcome as CalcRequestOutcome.Refused).verdict
             resultTextView.text = CalcResultPresentation.forVerdict(verdict).headline
             return
@@ -880,6 +894,38 @@ class CalcTabScreenView(
                 "Calculation: ${res.error ?: "Select move to calculate"}"
             }
         }
+
+        val defenderTypes = TacticsRules.of(activeProfile, dataPack, challengeSettingsSnapshot)?.let { rules ->
+            val types = if (enemyMon != null) rules.typesOf(enemyMon)
+                else dataPack.getSpeciesByName(defenderState.species)?.let { listOfNotNull(it.type1, it.type2) }.orEmpty()
+            types.takeIf { it.isNotEmpty() }?.let { it to rules.chart }
+        }
+        if (res.success && res.repeatedStrike == null && res.range.isNotEmpty() && res.maxDamage > 0 && defenderTypes != null) {
+            val (types, chart) = defenderTypes
+            koPlannerInput = KoPlannerInput(
+                attacks = listOf(KoPlannerAttack(res.moveName.ifBlank { moveName }, res.range)),
+                currentHp = authorised.request.defender.curHP ?: res.defenderMaxHP,
+                maxHp = res.defenderMaxHP,
+                defenderTypes = types,
+                generation = chart.generation,
+                rockEffectiveness = chart.effectiveness(PokemonType.ROCK, types),
+                visibleStatus = KoPlannerAssumptions.visibleStatus(
+                    com.dualdex.battle.StatusConditionDecoder.decode(enemyMon?.statusCondition ?: 0L)
+                ),
+                rollsAreCritical = isCrit,
+                rollsAreEstimated = authorised.verdict.support != CalcSupport.VERIFIED
+            )
+            critRollsProvider = {
+                (authorize(critical = true) as? CalcRequestOutcome.Ready)
+                    ?.let { ready -> CalcAuthorizedExecution.calculate(ready.verdict) { DamageCalculator.calculate(it) } }
+                    ?.takeIf { it.success && it.repeatedStrike == null }?.range
+            }
+        }
+        bindKoPlanner()
+    }
+
+    private fun bindKoPlanner() {
+        if (koPlannerSection.isExpanded) koPlanner.bind(koPlannerInput)
     }
 
     private fun syncFieldControls(uiState: CalcLiveFieldUiState) {

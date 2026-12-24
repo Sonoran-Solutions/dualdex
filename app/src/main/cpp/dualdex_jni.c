@@ -275,6 +275,34 @@ static jobjectArray create_party_array(JNIEnv* env, const PartySnapshot* snapsho
 // Pokemon Memory Reader JNI
 // -------------------------------------------------------------
 
+// Defined next to the cached battler-slot state below; forward-declared for the lifecycle entries.
+static void jni_reset_active_battler_cache(void);
+
+/**
+ * System-dispatched reader guard. Every live-core JNI reader in this file is a GBA
+ * pokemon_reader path (GBA EWRAM pointer, GBA absolute addresses, GBA struct offsets), so each
+ * one first checks the active session's memory capabilities and fails closed for
+ * GB/GBC/NDS/unknown sessions instead of interpreting a foreign RAM block with GBA layouts.
+ */
+static bool jni_gba_session_active(void) {
+    DualDexMemoryCapabilities caps = libretro_host_get_memory_capabilities();
+    return caps.system_id == DUALDEX_SYSTEM_GBA && caps.supports_gba_address_map &&
+           caps.supports_gba_ewram_direct;
+}
+
+/** GBA EWRAM for the live session, or NULL (size 0) for any non-GBA session. */
+static uint8_t* jni_gba_ewram(size_t* out_size) {
+    if (out_size) *out_size = 0;
+    if (!jni_gba_session_active()) return NULL;
+    return libretro_host_get_ewram(out_size);
+}
+
+/** Bounds-checked absolute GBA read for the live session; false for any non-GBA session. */
+static bool jni_gba_read(uint32_t gba_address, void* out, size_t length) {
+    if (!jni_gba_session_active()) return false;
+    return libretro_host_read_gba_address(gba_address, out, length);
+}
+
 /**
  * Adapter that lets the pure native readers reach an absolute emulated GBA address through the
  * memory-map regions the core published. Every access stays bounds-checked inside
@@ -282,7 +310,7 @@ static jobjectArray create_party_array(JNIEnv* env, const PartySnapshot* snapsho
  */
 static bool jni_gba_read_cb(void* user, uint32_t gba_address, uint8_t* out, size_t length) {
     (void)user;
-    return libretro_host_read_gba_address(gba_address, out, length);
+    return jni_gba_read(gba_address, out, length);
 }
 
 JNIEXPORT jint JNICALL
@@ -498,6 +526,7 @@ Java_com_dualdex_pokemon_PokemonBridge_nativeReadPokedex(
     jint game_id
 ) {
     (void)thiz;
+    if (!jni_gba_session_active()) return NULL;
     const GameMemoryConfig* cfg = pokemon_get_game_config((GbaGameId)game_id);
     if (!cfg) return NULL;
 
@@ -532,7 +561,7 @@ static void write16_le_buf(uint8_t* dst, uint16_t value) {
 
 static bool jni_copy_gba_iwram(uint8_t* dst, size_t dst_size) {
     if (!dst || dst_size < 0x8000u) return false;
-    return libretro_host_read_gba_address(0x03000000u, dst, 0x8000u);
+    return jni_gba_read(0x03000000u, dst, 0x8000u);
 }
 
 /**
@@ -559,7 +588,7 @@ Java_com_dualdex_pokemon_PokemonBridge_nativeReadTrainerCard(
 ) {
     (void)thiz;
     size_t ewram_sz = 0;
-    const uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    const uint8_t* ewram = jni_gba_ewram(&ewram_sz);
     if (!ewram || ewram_sz == 0) return NULL;
 
     uint8_t* iwram = (uint8_t*)malloc(0x8000u);
@@ -612,7 +641,7 @@ Java_com_dualdex_pokemon_PokemonBridge_nativeReadBag(
 ) {
     (void)thiz;
     size_t ewram_sz = 0;
-    const uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    const uint8_t* ewram = jni_gba_ewram(&ewram_sz);
     if (!ewram || ewram_sz == 0) return NULL;
 
     uint8_t* iwram = (uint8_t*)malloc(0x8000u);
@@ -674,6 +703,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeLoadRom(JNIEnv* env, jobject thiz, 
     if (!rom_path) return JNI_FALSE;
 
     const char* path_str = (*env)->GetStringUTFChars(env, rom_path, NULL);
+    jni_reset_active_battler_cache();
     bool ok = libretro_host_load_rom(path_str);
     (*env)->ReleaseStringUTFChars(env, rom_path, path_str);
 
@@ -790,6 +820,20 @@ static int8_t  s_last_active_enemy_battler_index = -1;
 static uint8_t s_last_opponent_battler_count = 0;
 static bool    s_last_active_enemy_fainted = false;
 
+// Return every cached battler answer to its initial unknown/empty value. Called whenever no
+// GBA session backs the cache (load/unload/reset/cleanup, or EWRAM unavailable) so a stale slot
+// from a previous game or session can never be reported.
+static void jni_reset_active_battler_cache(void) {
+    s_last_active_battler_slot = -1;
+    s_last_active_battler_known = false;
+    s_last_active_enemy_battler_slot = -1;
+    s_last_active_enemy_battler_known = false;
+    s_last_active_enemy_state = ACTIVE_ENEMY_UNKNOWN;
+    s_last_active_enemy_battler_index = -1;
+    s_last_opponent_battler_count = 0;
+    s_last_active_enemy_fainted = false;
+}
+
 /**
  * Bounds-checked absolute-address reader handed to the production native readers.
  *
@@ -800,7 +844,7 @@ static bool    s_last_active_enemy_fainted = false;
  */
 static bool dualdex_jni_gba_read(void* user, uint32_t gba_address, uint8_t* out, size_t length) {
     (void)user;
-    return libretro_host_read_gba_address(gba_address, out, length);
+    return jni_gba_read(gba_address, out, length);
 }
 
 JNIEXPORT jobjectArray JNICALL
@@ -810,6 +854,11 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadPcBoxFromCore(
     (void)thiz;
     enum { HEADER_WORDS = 4, SLOT_WORDS = 3, WORDS = HEADER_WORDS + DUALDEX_PC_BOX_MAX_SLOTS * SLOT_WORDS };
     if (!metadata || (*env)->GetArrayLength(env, metadata) != WORDS) return NULL;
+    if (!jni_gba_session_active()) {
+        const jint status = PC_BOX_UNSUPPORTED;
+        (*env)->SetIntArrayRegion(env, metadata, 0, 1, &status);
+        return NULL;
+    }
 
     PcBoxRawSnapshot snapshot;
     const PcBoxAvailability availability = pokemon_read_pc_box_gba(
@@ -854,8 +903,9 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadPartyFromCore(JNIEnv* env, jobj
     }
 
     size_t ewram_sz = 0;
-    uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    uint8_t* ewram = jni_gba_ewram(&ewram_sz);
     if (!ewram || ewram_sz == 0) {
+        jni_reset_active_battler_cache();
         return NULL;
     }
 
@@ -911,8 +961,9 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadEnemyPartyFromCore(JNIEnv* env,
     }
 
     size_t ewram_sz = 0;
-    uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    uint8_t* ewram = jni_gba_ewram(&ewram_sz);
     if (!ewram || ewram_sz == 0) {
+        jni_reset_active_battler_cache();
         return NULL;
     }
 
@@ -950,6 +1001,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeGetActiveBattlerSlot(JNIEnv* env, j
     (void)env;
     (void)thiz;
     (void)game_id;
+    if (!jni_gba_session_active()) return -1;
     // -1 is the only "unknown" answer. Slot 0 is never used as a stand-in for it.
     return s_last_active_battler_known ? (jint)s_last_active_battler_slot : -1;
 }
@@ -959,6 +1011,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeGetActiveEnemyBattlerSlot(JNIEnv* e
     (void)env;
     (void)thiz;
     (void)game_id;
+    if (!jni_gba_session_active()) return -1;
     return s_last_active_enemy_battler_known ? (jint)s_last_active_enemy_battler_slot : -1;
 }
 
@@ -976,7 +1029,8 @@ JNIEXPORT jintArray JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeResolveActiveEnemy(JNIEnv* env, jobject thiz, jint game_id) {
     (void)thiz;
     size_t ewram_sz = 0;
-    uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    uint8_t* ewram = jni_gba_ewram(&ewram_sz);
+    if (!ewram || ewram_sz == 0) jni_reset_active_battler_cache();
 
     jint values[5] = {
         (jint)ACTIVE_ENEMY_UNKNOWN, -1, -1, 0, 0
@@ -1012,7 +1066,7 @@ JNIEXPORT jintArray JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeReadBattleStatStages(JNIEnv* env, jobject thiz, jint game_id, jint battler_index) {
     (void)thiz;
     size_t ewram_sz = 0;
-    uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    uint8_t* ewram = jni_gba_ewram(&ewram_sz);
     if (!ewram || ewram_sz == 0) return NULL;
 
     const GameMemoryConfig* cfg = pokemon_get_game_config((GbaGameId)game_id);
@@ -1039,7 +1093,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadBattleUiState(JNIEnv* env, jobj
     (void)env;
     (void)thiz;
     size_t ewram_sz = 0;
-    uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    uint8_t* ewram = jni_gba_ewram(&ewram_sz);
     if (!ewram || ewram_sz == 0) return 0;
 
     const GameMemoryConfig* cfg = pokemon_get_game_config((GbaGameId)game_id);
@@ -1066,7 +1120,7 @@ JNIEXPORT jintArray JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeReadChallengeSettings(JNIEnv* env, jobject thiz, jint game_id) {
     (void)thiz;
     size_t ewram_sz = 0;
-    uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    uint8_t* ewram = jni_gba_ewram(&ewram_sz);
 
     ChallengeSettingsSnapshot snapshot;
     bool ok = false;
@@ -1194,7 +1248,7 @@ JNIEXPORT jintArray JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeReadBattlerRuntimeState(JNIEnv* env, jobject thiz, jint game_id, jint role) {
     (void)thiz;
     size_t ewram_sz = 0;
-    uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    uint8_t* ewram = jni_gba_ewram(&ewram_sz);
 
     BattlerRuntimeState state;
     // Pre-zeroed so a read that never ran (no EWRAM, unknown game) is a clean UNAVAILABLE too.
@@ -1382,7 +1436,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadBattlePresence(JNIEnv* env, job
     (void)env;
     (void)thiz;
     size_t ewram_sz = 0;
-    uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    uint8_t* ewram = jni_gba_ewram(&ewram_sz);
     if (!ewram || ewram_sz == 0) return 2;
 
     const GameMemoryConfig* cfg = pokemon_get_game_config((GbaGameId)game_id);
@@ -1404,7 +1458,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadPlayerLocation(JNIEnv* env, job
     }
 
     size_t ewram_sz = 0;
-    uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    uint8_t* ewram = jni_gba_ewram(&ewram_sz);
     if (!ewram || ewram_sz == 0) {
         return NULL;
     }
@@ -1529,6 +1583,7 @@ JNIEXPORT jboolean JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeUnloadRom(JNIEnv* env, jobject thiz) {
     (void)env;
     (void)thiz;
+    jni_reset_active_battler_cache();
     return libretro_host_unload_rom() ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -1550,6 +1605,7 @@ JNIEXPORT void JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeResetCore(JNIEnv* env, jobject thiz) {
     (void)env;
     (void)thiz;
+    jni_reset_active_battler_cache();
     libretro_host_reset();
 }
 
@@ -1557,6 +1613,7 @@ JNIEXPORT void JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeCleanup(JNIEnv* env, jobject thiz) {
     (void)env;
     (void)thiz;
+    jni_reset_active_battler_cache();
     libretro_host_cleanup();
 }
 
@@ -1640,7 +1697,7 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadGbaMemory(JNIEnv* env, jobject 
     if (len <= 0 || len > 0x8000) return JNI_FALSE;
     jbyte* buf = (*env)->GetByteArrayElements(env, out, NULL);
     if (!buf) return JNI_FALSE;
-    bool ok = libretro_host_read_gba_address((uint32_t)address, buf, (size_t)len);
+    bool ok = jni_gba_read((uint32_t)address, buf, (size_t)len);
     (*env)->ReleaseByteArrayElements(env, out, buf, ok ? 0 : JNI_ABORT);
     return ok ? JNI_TRUE : JNI_FALSE;
 }
@@ -2027,7 +2084,7 @@ Java_com_dualdex_pokemon_PokemonBridge_nativeReadLiveBattlerState(
 ) {
     (void)thiz;
     size_t ewram_sz = 0;
-    uint8_t* ewram = libretro_host_get_ewram(&ewram_sz);
+    uint8_t* ewram = jni_gba_ewram(&ewram_sz);
 
     LiveBattlerSnapshot snap;
     memset(&snap, 0, sizeof(snap));

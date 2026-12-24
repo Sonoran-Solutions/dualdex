@@ -62,6 +62,10 @@ target_compile_options(
     -fno-strict-aliasing
 )
 
+# 16 KB page-size devices (Android 15+) refuse 4 KB-aligned LOAD segments. NDK r27 still links
+# at 4 KB by default. This covers only the library built here, not the bundled libretro core.
+target_link_options(dualdex_native PRIVATE "-Wl,-z,max-page-size=16384")
+
 find_library(log-lib log)
 
 target_link_libraries(

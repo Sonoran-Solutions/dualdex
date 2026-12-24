@@ -272,7 +272,7 @@ Record `adb -s <serial> shell dumpsys window displays | head -n 60` before and a
 
 | ID | Scenario | Pass criteria |
 |---|---|---|
-| R-1 | Save-state lockout | With Hardcore active, Quick Load (L2/R2, the touch utility bar's **Save** pill and the **Save / Load** menu), slot loads and auto-resume state loads are all refused with a clear message |
+| R-1 | Save-state lockout | With Hardcore active, Quick Load (L2/R2, `F8` / `Ctrl+L`, the touch utility bar's **Save** pill and the **Save / Load** menu), slot loads and auto-resume state loads are all refused with a clear message |
 | R-2 | Rewind and cheats | Rewind is disabled and its history cleared: the touch utility bar's **Rwd** pill is hidden and TalkBack no longer exposes the **Rewind** node. Cheats are disabled. Interactive battle controls are read-only |
 | R-3 | Indicators | The Hardcore state is clearly shown in **More → Achievements**. Switching to Softcore unlocks the features again |
 
@@ -280,7 +280,7 @@ See [RETROACHIEVEMENTS.md](RETROACHIEVEMENTS.md) for the enforced policy.
 
 ### 3.7 Android 16 / 17 (API 36 / 37) large-screen compatibility
 
-DualDex targets SDK 34 (owner decision `SD-4`), so Android 16/17 large-screen enforcement has to be exercised explicitly:
+DualDex targets SDK 36, so Android 16/17 ignore its orientation and resizability restrictions on large screens (`sw >= 600dp`) by default. Before testing, confirm that no compat override is hiding that:
 
 1. On an API 36/37 device or image, check whether the compat change is available: `adb -s <serial> shell dumpsys platform_compat | grep -i resizable`.
 2. If `UNIVERSAL_RESIZABLE_BY_DEFAULT` is listed, enable it for the debuggable build with `adb -s <serial> shell am compat enable UNIVERSAL_RESIZABLE_BY_DEFAULT com.dualdex`, and reset it afterwards with `adb -s <serial> shell am compat reset UNIVERSAL_RESIZABLE_BY_DEFAULT com.dualdex`.
@@ -288,10 +288,10 @@ DualDex targets SDK 34 (owner decision `SD-4`), so Android 16/17 large-screen en
 | ID | Scenario | Pass criteria |
 |---|---|---|
 | X-1 | Freeform and multi-window resize | Resize through portrait, landscape and near-square aspect ratios. No restart, clipping or letterbox breakage (G-a to G-c) |
-| X-2 | Orientation unlock | With no external companion, the app follows device rotation in single-window mode. With an external companion `Presentation`, landscape stays pinned |
+| X-2 | Orientation unlock | With no external companion, the app follows device rotation in single-window mode. With an external companion `Presentation`, landscape stays pinned, except on `sw >= 600dp` displays, where Android 16+ ignores the lock |
 | X-3 | Dialogs and sheets | AlertDialogs, choice pickers and modal sheets stay fully on-screen and dismissable at every size |
 | X-4 | `Presentation` attach | An external display attached while in freeform or split mode attaches the companion `Presentation` once, with no duplicates |
-| X-5 | Predictive Back | The back gesture follows the I-6 order |
+| X-5 | Predictive Back | The back gesture follows the I-6 order. With a modal sheet open, a slow edge swipe drags the sheet and fades the scrim. Cancelling the swipe settles the sheet back, and the game stays paused (or running) throughout |
 | X-6 | Edge-to-edge (API 35+) | Content respects system bar and cutout insets. Touch controls stay out of the gesture zones |
 
 ### 3.8 Lifecycle & performance gates (from §6.2)

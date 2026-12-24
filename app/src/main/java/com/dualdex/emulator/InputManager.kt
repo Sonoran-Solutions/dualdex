@@ -83,10 +83,12 @@ class InputManager {
 
         /**
          * Joystick/gamepad axis motion only. A loose `source and SOURCE_GAMEPAD != 0` test also
-         * matched keyboards and D-pads through the shared SOURCE_CLASS_BUTTON bit.
+         * matched keyboards and D-pads through the shared SOURCE_CLASS_BUTTON bit. Pointer events
+         * (mouse wheel, hover, touchpad cursor) always belong to the views under the pointer.
          */
         internal fun isGamepadMotion(actionMasked: Int, source: Int): Boolean =
             actionMasked == MotionEvent.ACTION_MOVE &&
+                (source and InputDevice.SOURCE_CLASS_POINTER) == 0 &&
                 (isExactSource(source, InputDevice.SOURCE_JOYSTICK) || isExactSource(source, InputDevice.SOURCE_GAMEPAD))
     }
 

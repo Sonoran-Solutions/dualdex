@@ -45,6 +45,14 @@ class InputOwnershipRouter(
         activeDevices.clear()
     }
 
+    /** The caller acted on this key's down; its repeats and up must reach neither game nor views. */
+    fun swallowUntilUp(deviceId: Int, keyCode: Int) {
+        swallowNextUpKeys.add(trackingKey(deviceId, keyCode))
+    }
+
+    private fun trackingKey(deviceId: Int, keyCode: Int) =
+        (deviceId.toLong() shl 32) or (keyCode.toLong() and 0xffffffffL)
+
     fun onInputDeviceRemoved(deviceId: Int) {
         if (deviceId in activeDevices) onDeviceDisconnected()
     }
@@ -56,7 +64,7 @@ class InputOwnershipRouter(
         state: InputOwnershipState, deviceId: Int, keyCode: Int, source: Int,
         action: Int, repeatCount: Int = 0
     ): Boolean {
-        val key = (deviceId.toLong() shl 32) or (keyCode.toLong() and 0xffffffffL)
+        val key = trackingKey(deviceId, keyCode)
         if (action == KeyEvent.ACTION_UP) {
             if (swallowNextUpKeys.remove(key)) return true
             if (consumedGameKeys.remove(key)) {

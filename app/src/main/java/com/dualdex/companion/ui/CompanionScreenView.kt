@@ -166,7 +166,8 @@ class CompanionScreenView(
     private val achievementsViewHolder = lazy {
         AchievementsScreenView(context, retroAchievements) { navigateTo(CompanionTab.MORE) }
     }
-    private val moreView by lazy { MoreScreenView(context, ::navigateTo, viewModel::openAchievements) }
+    private val moreView by lazy { MoreScreenView(context, ::navigateTo, viewModel::openAchievements, viewModel::openNuzlocke) }
+    private val nuzlockeView by lazy { NuzlockeScreenView(context, viewModel) { navigateTo(CompanionTab.MORE) } }
     private val hardcoreCheatsNotice by lazy {
         TextView(context).apply {
             text = "Cheats are unavailable during Hardcore. Change the mode in More → Achievements."
@@ -198,6 +199,7 @@ class CompanionScreenView(
     }
     private var unlockTone: ToneGenerator? = null
     private var achievementsOpen = false
+    private var nuzlockeOpen = false
 
     private var currentTab: CompanionTab = CompanionTab.HOME
     private var viewScope: CoroutineScope? = null
@@ -376,16 +378,18 @@ class CompanionScreenView(
 
     fun switchTab(tab: CompanionTab) {
         val showAchievements = tab == CompanionTab.MORE && viewModel.achievementsOpen.value
+        val showNuzlocke = tab == CompanionTab.MORE && viewModel.nuzlockeOpen.value
         val showCheatNotice = tab == CompanionTab.CHEATS && !viewModel.coreCoordinator.raHardcorePolicy.mayUseCheats
         val unchangedCheats = tab != CompanionTab.CHEATS ||
             (contentContainer.getChildAt(0) === hardcoreCheatsNotice) == showCheatNotice
         if (currentTab == tab && contentContainer.childCount > 0 &&
-            achievementsOpen == showAchievements && unchangedCheats) {
+            achievementsOpen == showAchievements && nuzlockeOpen == showNuzlocke && unchangedCheats) {
             updateNavigationSelection(tab)
             return
         }
         currentTab = tab
         achievementsOpen = showAchievements
+        nuzlockeOpen = showNuzlocke
         contentContainer.removeAllViews()
         val activeView: View = when (tab) {
             CompanionTab.HOME -> homeView.apply {
@@ -412,6 +416,8 @@ class CompanionScreenView(
             CompanionTab.SETTINGS -> settingsView
             CompanionTab.MORE -> if (showAchievements) {
                 achievementsViewHolder.value.apply { render(retroAchievements.state.value) }
+            } else if (showNuzlocke) {
+                nuzlockeView.apply { refreshUI() }
             } else moreView
         }
         contentContainer.addView(activeView)
@@ -730,11 +736,11 @@ class CompanionScreenView(
 
     fun canNavigateBackFromSecondaryScreen() =
         currentTab !in CompanionNavigation.primaryTabs ||
-            (currentTab == CompanionTab.MORE && viewModel.achievementsOpen.value)
+            (currentTab == CompanionTab.MORE && (viewModel.achievementsOpen.value || viewModel.nuzlockeOpen.value))
 
     fun handleBackFromSecondary(): Boolean {
         if (!canNavigateBackFromSecondaryScreen()) return false
-        navigateTo(CompanionTab.MORE) // selectTab also clears achievementsOpen.
+        navigateTo(CompanionTab.MORE) // selectTab also clears achievementsOpen and nuzlockeOpen.
         return true
     }
 
@@ -842,6 +848,7 @@ class CompanionScreenView(
         scope.launch { viewModel.activeRomIdentity.collectLatest { notifyProfileChanged() } }
         scope.launch { viewModel.runtimeRomTrust.collectLatest { notifyProfileChanged() } }
         scope.launch { viewModel.achievementsOpen.collectLatest { switchTab(viewModel.selectedTab.value) } }
+        scope.launch { viewModel.nuzlockeOpen.collectLatest { switchTab(viewModel.selectedTab.value) } }
         scope.launch {
             viewModel.trainerCardSnapshot.collectLatest {
                 when (viewModel.selectedTab.value) {

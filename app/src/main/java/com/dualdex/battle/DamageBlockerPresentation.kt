@@ -110,6 +110,17 @@ sealed interface DamageBlockerPresentation {
         override val detail: String get() = reason
     }
 
+    /**
+     * Says which foe details the battle has not shown yet. It depends only on what was revealed, so
+     * seeing it never hints that the foe actually has a relevant item or ability.
+     */
+    data class FoeNotRevealed(val item: Boolean, val ability: Boolean) : DamageBlockerPresentation {
+        override val headline: String
+            get() = "Foe " + listOfNotNull("item".takeIf { item }, "ability".takeIf { ability }).joinToString(" and ") +
+                " not revealed, so this may be off"
+        override val detail: String get() = headline
+    }
+
     companion object {
         private fun Int?.hex(digits: Int) = this?.let { " (0x%0${digits}X)".format(it) }.orEmpty()
         private fun possessive(attacker: Boolean) = if (attacker) "Your" else "Foe's"
@@ -129,8 +140,11 @@ sealed interface DamageBlockerPresentation {
                 }
             }
 
-        fun ignoredText(mechanics: List<DamageBlockerPresentation>): String =
-            if (mechanics.isEmpty()) "" else "\nIgnores:\n" + mechanics.joinToString("\n") { it.detail }
+        fun ignoredText(mechanics: List<DamageBlockerPresentation>): String {
+            val (notRevealed, ignored) = mechanics.partition { it is FoeNotRevealed }
+            return (if (ignored.isEmpty()) "" else "\nIgnores:\n" + ignored.joinToString("\n") { it.detail }) +
+                notRevealed.joinToString("") { "\n" + it.detail }
+        }
 
         /**
          * All blockers of a refused verdict, ordered State, Field, Weather, SideStatus, Ability, Item,
@@ -378,4 +392,48 @@ sealed interface DamageBlockerPresentation {
             return (listOf("Damage unavailable" + headline?.let { " · $it" }.orEmpty()) + lines).joinToString("\n")
         }
     }
+}
+
+/**
+ * This presentation with every foe item and ability the player hasn't seen taken out of its text.
+ *
+ * H&S [MovePresentation]s are built from the full live reading; anything shown to the player goes
+ * through here first. The vanilla path never sees an unrevealed item to begin with (see
+ * [withRevealedItem]), but still says what is missing. [intel] is null when nothing about the foe
+ * has been revealed.
+ */
+fun MovePresentation.spoilerSafe(intel: FoeIntel?): MovePresentation {
+    val item = intel?.item
+    val abilityId = intel?.abilityId
+    fun hides(decision: HnsAbilityRequestDecision): Boolean =
+        decision.side == HnsAbilitySide.DEFENDER && (abilityId == null || decision.abilityId != abilityId)
+    fun hides(decision: HnsItemRequestDecision): Boolean =
+        decision.side == HnsItemSide.DEFENDER && (item?.held != true || decision.itemId != item.itemId)
+    fun hides(entry: DamageBlockerPresentation): Boolean = when (entry) {
+        is DamageBlockerPresentation.Ability -> hides(entry.decision)
+        is DamageBlockerPresentation.Item -> hides(entry.decision)
+        // Names Damp without saying whose it is.
+        is DamageBlockerPresentation.Mechanic ->
+            abilityId == null && CalcLimitation.HNS_DAMP_BLOCKS_EXPLOSION in entry.limitations
+        else -> false
+    }
+
+    val shownBlockers = damageBlockers.filterNot { hides(it) }
+    val anyHidden = shownBlockers.size != damageBlockers.size
+    // The same words any other unmodelled interaction gets.
+    val blockers = if (anyHidden) {
+        shownBlockers + DamageBlockerPresentation.Mechanic("Damage interaction not modelled", emptyList())
+    } else {
+        damageBlockers
+    }
+    val caveats = damageIgnoredMechanics.filterNot { hides(it) }
+    val notRevealed = DamageBlockerPresentation.FoeNotRevealed(item = item == null, ability = abilityId == null)
+        .takeIf { damageConfidence == DamageConfidence.ESTIMATE && (it.item || it.ability) }
+    return copy(
+        damageAbilityBlockers = damageAbilityBlockers.filterNot { hides(it) },
+        damageItemBlockers = damageItemBlockers.filterNot { hides(it) },
+        damageBlockers = blockers,
+        damageIgnoredMechanics = caveats + listOfNotNull(notRevealed),
+        damageUnavailableReason = if (anyHidden) DamageBlockerPresentation.headline(blockers) else damageUnavailableReason
+    )
 }

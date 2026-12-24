@@ -120,6 +120,38 @@ class SwitchAdvisorTest {
     }
 
     @Test
+    fun `an opponent with nothing revealed cannot influence the ranking through its moves`() {
+        val active = mon(species = 25, nickname = "Pikachu")
+        val bench = mon(species = 6, nickname = "Charizard", moves = intArrayOf(53, 0, 0, 0), pp = intArrayOf(15, 0, 0, 0))
+        val asked = mutableListOf<Int>()
+        val presenter = SwitchAdvisorPresenter(evaluatorOverride = {
+            { attacker, defender, moveId ->
+                if (attacker.species == 9) asked += moveId
+                SwitchDamageEstimate(150, 170, defender.maxHp, CalcSupport.VERIFIED)
+            }
+        })
+        fun rank(foe: ParsedPokemon, intel: FoeIntel?) = presenter.evaluateSync(SwitchAdvisorInput(
+            playerParty = listOf(active, bench), activePlayerSlot = 0,
+            opponent = SwitchAdvisor.spoilerSafeOpponent(foe, intel), activeEnemySlot = 0,
+            profile = verifiedFireRed, dataPack = Gen3VanillaDataPack, runtimeTrust = exactTrust
+        ))
+        val surf = mon(species = 9, nickname = "", moves = intArrayOf(33, 57, 58, 89), pp = intArrayOf(35, 15, 10, 10))
+        val harmless = mon(species = 9, nickname = "", moves = intArrayOf(45, 0, 0, 0), pp = intArrayOf(40, 0, 0, 0))
+
+        val unseen = rank(surf, null)
+        assertTrue("no hidden move was evaluated: $asked", asked.isEmpty())
+        assertEquals("a very different moveset ranks the same", rank(harmless, null), unseen)
+        assertEquals("Threat unknown", unseen.single().defenseBadge)
+        assertFalse(unseen.single().reasonTag.contains("Risky"))
+        assertNull(unseen.single().worstThreatMoveName)
+
+        val seen = rank(surf, FoeIntel(0, moves = listOf(FoeMoveIntel(57, 1))))
+        assertEquals(listOf(57), asked)
+        assertTrue(seen.single().reasonTag, seen.single().reasonTag.contains("Risky"))
+        assertEquals("the other three are still unknown", "Threat unknown", seen.single().defenseBadge)
+    }
+
+    @Test
     fun `empty bench returns empty list`() {
         val active = mon(species = 6, nickname = "Charizard", moves = intArrayOf(53, 0, 0, 0), pp = intArrayOf(15, 0, 0, 0))
         val fainted = mon(species = 9, nickname = "Blastoise", currentHp = 0, maxHp = 150)

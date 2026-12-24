@@ -170,7 +170,7 @@ class CompanionScreenView(
     private val moreViewHolder = lazy {
         MoreScreenView(
             context,
-            { DiagnosticsSession(viewModel.coreCoordinator.loadedRomSnapshot(), viewModel.romSessionVerdict()) },
+            { DiagnosticsSession.sample(viewModel, retroAchievements) },
             ::navigateTo,
             viewModel::openAchievements
         )

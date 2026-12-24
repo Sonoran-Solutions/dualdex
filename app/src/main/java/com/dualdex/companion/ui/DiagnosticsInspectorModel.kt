@@ -6,13 +6,16 @@ import com.dualdex.DiagnosticsSnapshot
 import com.dualdex.calculator.CalcCapability
 import com.dualdex.calculator.CalcCapabilityPolicy
 import com.dualdex.calculator.CalcSupport
+import com.dualdex.companion.CompanionViewModel
 import com.dualdex.companion.RomSessionVerdict
 import com.dualdex.emulator.LoadedRomSnapshot
 import com.dualdex.emulator.LoadedRomStatus
 import com.dualdex.retroachievements.RaAccountStatus
 import com.dualdex.retroachievements.RaGameStatus
+import com.dualdex.retroachievements.RaRom
 import com.dualdex.retroachievements.RaScreenModel
 import com.dualdex.retroachievements.RaSessionState
+import com.dualdex.retroachievements.RetroAchievementsService
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
 import com.dualdex.system.SystemDescriptor
@@ -23,16 +26,36 @@ data class DiagnosticsRow(val label: String, val value: String)
 data class DiagnosticsSection(val title: String, val rows: List<DiagnosticsRow>)
 
 /**
- * The image the core holds next to the verdict the session published. A ROM switch replaces the
- * image first and publishes later, so in between the two describe different games.
+ * The image the core holds next to the verdict and the RetroAchievements state published for it. A ROM
+ * switch replaces the image first and each of the others follows on its own, so in between they
+ * describe different games. [raRom] is null when nothing is loaded or the image has no usable MD5.
  */
-data class DiagnosticsSession(val loadedRom: LoadedRomSnapshot, val verdict: RomSessionVerdict) {
+data class DiagnosticsSession(
+    val loadedRom: LoadedRomSnapshot,
+    val raRom: RaRom?,
+    val verdict: RomSessionVerdict,
+    val achievements: RaSessionState
+) {
     val isConsistent: Boolean
+        get() = verdictMatchesCore && achievementsMatchCore
+
+    private val verdictMatchesCore: Boolean
         get() = when (val identity = verdict.identity) {
             null -> loadedRom.status == LoadedRomStatus.UNLOADED
             else -> loadedRom.status == LoadedRomStatus.BOUND &&
                 identity.sha256.equals(loadedRom.sha256, ignoreCase = true)
         }
+
+    private val achievementsMatchCore: Boolean
+        get() = achievements.observedRom == raRom && (raRom != null || achievements.game == RaGameStatus.NONE)
+
+    companion object {
+        fun sample(viewModel: CompanionViewModel, retroAchievements: RetroAchievementsService): DiagnosticsSession {
+            val core = viewModel.coreCoordinator
+            val (loadedRom, raRom) = core.executeExclusive { core.loadedRomSnapshotLocked() to core.raRom.value }
+            return DiagnosticsSession(loadedRom, raRom, viewModel.romSessionVerdict(), retroAchievements.state.value)
+        }
+    }
 }
 
 /**
@@ -205,16 +228,17 @@ class DiagnosticsInspectorModel(
             File(romCacheDir, "${sha256.lowercase()}.${system.canonicalExtension}")
 
         /**
-         * Collects from the session's current verdict. A ROM switch around [collect] would mix two
-         * games, so a result counts only if the core held the verdict's ROM, at the same core
-         * generation, before and after. Null when no attempt sees a settled session.
+         * Collects from one sample of the session. A ROM switch around [collect] would mix two
+         * games, so a result counts only if the core held the sample's ROM, at the same core
+         * generation, before and after. Achievement progress may move on meanwhile: [collect] only
+         * sees the sampled state. Null when no attempt sees a settled session.
          */
-        fun <T> collectForStableSession(session: () -> DiagnosticsSession, collect: (RomSessionVerdict) -> T): T? {
+        fun <T> collectForStableSession(session: () -> DiagnosticsSession, collect: (DiagnosticsSession) -> T): T? {
             repeat(MAX_COLLECT_ATTEMPTS) {
                 val before = session()
                 if (before.isConsistent) {
-                    val result = collect(before.verdict)
-                    if (session() == before) return result
+                    val result = collect(before)
+                    if (session().copy(achievements = before.achievements) == before) return result
                 }
             }
             return null

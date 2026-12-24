@@ -1671,13 +1671,16 @@ class RetroAchievementsTest {
     @Test
     fun sessionTransitionsDiscardOldGameAndKeepDisplayPreferences() {
         val signedOut = RaSessionState(hardcoreRequested = true, showBanners = false)
-        val checking = signedOut.signedIn("player").forRom(loaded = true, RaHardcorePolicy(true))
+        val rom = RaRom("a".repeat(32), 1L)
+        val checking = signedOut.signedIn("player").forRom(rom, RaHardcorePolicy(true))
+        assertEquals(rom, checking.observedRom)
         assertEquals(RaAccountStatus.SIGNED_IN, checking.account)
         assertEquals(RaGameStatus.LOADING, checking.game)
         assertTrue(checking.hardcorePolicy.isHardcoreActive)
 
         val playing = checking.copy(game = RaGameStatus.ACTIVE, gameTitle = "Game", richPresence = "Exploring")
-        val next = playing.forRom(loaded = false, RaHardcorePolicy())
+        val next = playing.forRom(null, RaHardcorePolicy())
+        assertNull(next.observedRom)
         assertEquals(RaGameStatus.NONE, next.game)
         assertEquals("player", next.username)
         assertNull(next.gameTitle)
@@ -1686,7 +1689,7 @@ class RetroAchievementsTest {
         assertTrue(protectedRetry.hardcorePolicy.isHardcoreActive)
         assertFalse(protectedRetry.isTrackingHardcore)
         val logout = playing.signedOut(RaHardcorePolicy())
-        assertEquals(signedOut, logout)
+        assertEquals("signing out does not change the loaded ROM", signedOut.copy(observedRom = rom), logout)
         assertNull(logout.username)
         assertFalse(logout.hardcorePolicy.isHardcoreActive)
     }
@@ -1948,11 +1951,12 @@ class RetroAchievementsTest {
         }
     }
 
-    private class FakeRaNativeBackend(private val rejectHardcore: Boolean = false) : RaNativeBackend {
+    internal class FakeRaNativeBackend(private val rejectHardcore: Boolean = false) : RaNativeBackend {
         var loginStatus = 0
         var gameStatus = 0
         var hardcoreEnabled = false
         var loadedMd5: String? = null
+        var achievementFields = emptyArray<String?>()
         override fun login(username: ByteArray, secret: ByteArray, useToken: Boolean) = true
         override fun logout() {
             loginStatus = 0
@@ -1972,7 +1976,7 @@ class RetroAchievementsTest {
         override fun nextRequest(): Array<ByteArray?>? = null
         override fun complete(id: Long, status: Int, body: ByteArray) = Unit
         override fun game() = arrayOf<String?>("Synthetic Game", "Playing")
-        override fun achievements() = emptyArray<String?>()
+        override fun achievements() = achievementFields
         override fun nextUnlock(): Array<String?>? = null
     }
 }

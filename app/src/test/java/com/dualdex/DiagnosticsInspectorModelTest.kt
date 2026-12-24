@@ -5,20 +5,28 @@ import com.dualdex.companion.ui.DiagnosticsInspectorModel
 import com.dualdex.companion.ui.DiagnosticsSession
 import com.dualdex.emulator.LibretroCoreBridge
 import com.dualdex.emulator.LibretroCoreCoordinator
+import com.dualdex.emulator.RomDurableResumeTest
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.RomSessionManager
 import com.dualdex.retroachievements.RaAccountStatus
+import com.dualdex.retroachievements.RaCredentials
 import com.dualdex.retroachievements.RaGameStatus
 import com.dualdex.retroachievements.RaHardcorePolicy
+import com.dualdex.retroachievements.RaScreenModel
 import com.dualdex.retroachievements.RaSessionState
+import com.dualdex.retroachievements.RaTokenStore
+import com.dualdex.retroachievements.RetroAchievementsService
+import com.dualdex.retroachievements.RetroAchievementsTest
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
+import com.dualdex.settings.SettingsManager
 import com.dualdex.system.SystemDescriptor
 import com.dualdex.system.SystemId
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -233,13 +241,39 @@ class DiagnosticsInspectorModelTest {
         assertEquals("HEADER_TITLE", noConsole.value("Game", "Detected by"))
     }
 
-    /** A real coordinator and view model, driven in the order [RomSessionManager] switches ROMs. */
-    private inner class Session {
+    /**
+     * A real coordinator, view model, and RetroAchievements service, driven in the order
+     * [RomSessionManager] switches ROMs. The service only advances in [catchUpAchievements].
+     */
+    private inner class Session(signedIn: Boolean = false) {
         val core = LibretroCoreCoordinator(bridge = object : LibretroCoreBridge {})
         val viewModel = CompanionViewModel(coreCoordinator = core)
         val a = RomIdentity("a".repeat(64), "a")
         val b = RomIdentity("b".repeat(64), "b")
         val collected = mutableListOf<String?>()
+        val native = RetroAchievementsTest.FakeRaNativeBackend().apply { loginStatus = 2 } // NATIVE_READY
+        val achievements = RetroAchievementsService(
+            core,
+            RaTokenStore(RomDurableResumeTest.FakeSharedPreferences()).apply {
+                if (signedIn) save(RaCredentials("player", "saved-token"))
+            },
+            SettingsManager(RomDurableResumeTest.FakeSharedPreferences()).apply { retroAchievementsHardcore = true },
+            native,
+            autoStart = false
+        )
+
+        fun catchUpAchievements() = runBlocking { achievements.drainForTest() }
+
+        fun sample() = DiagnosticsSession.sample(viewModel, achievements)
+
+        /** The RetroAchievements rows of a report, or null when collection failed closed. */
+        fun achievementRows(during: () -> Unit = {}): Map<String, String>? =
+            DiagnosticsInspectorModel.collectForStableSession(::sample) {
+                during()
+                DiagnosticsInspectorModel(snapshot(), gba, it.verdict.profile, it.verdict.trust, it.achievements)
+                    .sections.single { section -> section.title == "RetroAchievements" }
+                    .rows.associate { row -> row.label to row.value }
+            }
 
         fun load(identity: RomIdentity) {
             core.unloadRom()
@@ -259,12 +293,11 @@ class DiagnosticsInspectorModelTest {
                 identity
             )
 
-        fun collect(during: () -> Unit = {}): String? = DiagnosticsInspectorModel.collectForStableSession(
-            { DiagnosticsSession(core.loadedRomSnapshot(), viewModel.romSessionVerdict()) }
-        ) { verdict ->
-            collected += verdict.identity?.displayName
+        fun collect(during: () -> Unit = {}): String? = DiagnosticsInspectorModel.collectForStableSession(::sample) {
+            val name = it.verdict.identity?.displayName
+            collected += name
             during()
-            verdict.identity?.displayName ?: "none"
+            name ?: "none"
         }
     }
 
@@ -321,5 +354,95 @@ class DiagnosticsInspectorModelTest {
         session.publish(session.a)
         assertEquals("a", session.collect { if (session.collected.size == 1) session.load(session.a) })
         assertEquals(listOf<String?>("a", "a"), session.collected)
+    }
+
+    @Test
+    fun achievementsOfAnEarlierGameNeverReachTheReport() {
+        val session = Session(signedIn = true)
+        val a = session.a.copy(md5 = "a".repeat(32))
+        val b = session.b.copy(md5 = "b".repeat(32))
+        val unlocked = arrayOf<String?>("1", "First", "", "5", "1", "0", null, "0")
+        val locked = arrayOf<String?>("2", "Second", "", "5", "0", "0", null, "0")
+        session.catchUpAchievements()
+
+        session.load(a)
+        session.publish(a)
+        session.native.gameStatus = 2 // NATIVE_ACTIVE
+        session.native.achievementFields = unlocked + locked
+        session.catchUpAchievements()
+        val rowsOfA = session.achievementRows()!!
+        assertEquals("Yes", rowsOfA["Hardcore active"])
+        assertEquals(RaScreenModel.progress(session.achievements.state.value.achievements).label, rowsOfA["Set"])
+
+        // Core and view model agree on B while the service still publishes A's set.
+        session.load(b)
+        session.publish(b)
+        assertEquals(2, session.achievements.state.value.achievements.size)
+        assertNull(session.achievementRows())
+
+        session.native.gameStatus = 3 // NATIVE_NO_SET
+        session.catchUpAchievements()
+        val rowsOfB = session.achievementRows()!!
+        assertEquals("No set for this ROM", rowsOfB["Set"])
+        assertEquals("No", rowsOfB["Hardcore active"])
+
+        // Reloading the same ROM is a new load, too.
+        session.load(b)
+        assertNull(session.achievementRows())
+        session.catchUpAchievements()
+        assertEquals(rowsOfB, session.achievementRows())
+
+        // Close Game: the host unloads the native set together with the ROM.
+        session.core.unloadRom()
+        session.native.gameStatus = 0 // NATIVE_NONE
+        session.viewModel.clearRomSession()
+        assertNull(session.achievementRows())
+        session.catchUpAchievements()
+        assertEquals("None", session.achievementRows()!!["Set"])
+        assertFalse(
+            "a set cannot belong to an unloaded game",
+            session.sample().run { copy(achievements = achievements.copy(game = RaGameStatus.ACTIVE)) }.isConsistent
+        )
+    }
+
+    @Test
+    fun achievementProgressDuringCollectionKeepsTheSampledState() {
+        val session = Session(signedIn = true)
+        val a = session.a.copy(md5 = "a".repeat(32))
+        session.load(a)
+        session.publish(a)
+        session.catchUpAchievements()
+        var attempts = 0
+        val rows = session.achievementRows {
+            attempts++
+            session.native.gameStatus = 2 // NATIVE_ACTIVE
+            session.catchUpAchievements()
+        }
+        assertEquals("Looking up", rows!!["Set"])
+        assertEquals(1, attempts)
+        assertEquals(RaGameStatus.ACTIVE, session.achievements.state.value.game)
+    }
+
+    @Test
+    fun signedOutPlayersCanCollectForEveryGame() {
+        val session = Session()
+        val a = session.a.copy(md5 = "a".repeat(32))
+        val b = session.b.copy(md5 = "b".repeat(32))
+        assertEquals("Signed out", session.achievementRows()!!["Account"])
+        for (rom in listOf(a, b)) {
+            session.load(rom)
+            session.publish(rom)
+            assertNull(session.achievementRows())
+            session.catchUpAchievements()
+            assertEquals("Signed out", session.achievementRows()!!["Account"])
+        }
+
+        // The game closes before the service gets to a sign-in requested while it ran.
+        session.native.loginStatus = 1 // Still pending
+        session.achievements.signIn("player", "pw".encodeToByteArray())
+        session.core.unloadRom()
+        session.viewModel.clearRomSession()
+        session.catchUpAchievements()
+        assertEquals("Signing in", session.achievementRows()!!["Account"])
     }
 }

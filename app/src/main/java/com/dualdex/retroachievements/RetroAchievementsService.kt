@@ -174,7 +174,7 @@ class RetroAchievementsService internal constructor(
             val command = if (wait == null) commands.receive() else withTimeoutOrNull(wait) { commands.receive() }
             try {
                 handleCommand(command)
-                publishHardcorePolicy()
+                publishCoreState()
                 if (nativeSession && activeEpoch == epoch) poll()
             } catch (_: LinkageError) {
                 unavailable = true
@@ -206,7 +206,7 @@ class RetroAchievementsService internal constructor(
             val command = commands.tryReceive().getOrNull() ?: break
             handleCommand(command)
         }
-        publishHardcorePolicy()
+        publishCoreState()
         if (nativeSession && activeEpoch == epoch) poll()
     }
 
@@ -329,7 +329,7 @@ class RetroAchievementsService internal constructor(
             retryGameAt = Long.MAX_VALUE
             synchronized(authentication) {
                 unlocks.clear()
-                if (epoch == activeEpoch) current.value = current.value.forRom(rom != null, core.raHardcorePolicy)
+                if (epoch == activeEpoch) current.value = current.value.forRom(rom, core.raHardcorePolicy)
             }
         }
 
@@ -397,7 +397,7 @@ class RetroAchievementsService internal constructor(
                     username = account.username
                     retryLoginDelay = RETRY_DELAY
                     core.armRaHardcore(current.value.hardcoreRequested)
-                    current.value = current.value.signedIn(account.username).forRom(rom != null, sample.policy)
+                    current.value = current.value.signedIn(account.username).forRom(rom, sample.policy)
                 }
             } finally {
                 token.fill(0)
@@ -467,10 +467,18 @@ class RetroAchievementsService internal constructor(
         }
     }
 
-    /** The core enforces the policy with or without a signed-in client, so the UI state follows the core. */
-    private fun publishHardcorePolicy() = update {
-        val policy = core.raHardcorePolicy
-        if (it.hardcorePolicy == policy) it else it.copy(hardcorePolicy = policy)
+    /**
+     * The core enforces the policy with or without a signed-in client, so the UI state follows the core.
+     * Only a signed-in state carries game data, and only [poll] can clear it for the next ROM. Any other
+     * state already describes whatever the core holds, and nothing polls to say so.
+     */
+    private fun publishCoreState() = update {
+        // The core publishes a load's policy before its ROM; reading in reverse never pairs a ROM with an older policy.
+        val rom = core.raRom.value
+        it.copy(
+            hardcorePolicy = core.raHardcorePolicy,
+            observedRom = if (it.account == RaAccountStatus.SIGNED_IN) it.observedRom else rom
+        )
     }
 
     private fun update(transform: (RaSessionState) -> RaSessionState) {
@@ -521,16 +529,16 @@ class RetroAchievementsService internal constructor(
 internal fun RaSessionState.signedOut(policy: RaHardcorePolicy, message: String? = null, canRetry: Boolean = false) =
     RaSessionState(
         hardcoreRequested = hardcoreRequested, hardcorePolicy = policy, message = message, canRetrySignIn = canRetry,
-        showBanners = showBanners, playUnlockSound = playUnlockSound
+        showBanners = showBanners, playUnlockSound = playUnlockSound, observedRom = observedRom
     )
 
 internal fun RaSessionState.signedIn(username: String) =
     copy(account = RaAccountStatus.SIGNED_IN, username = username, message = null, canRetrySignIn = false)
 
-internal fun RaSessionState.forRom(loaded: Boolean, policy: RaHardcorePolicy) = copy(
-    game = if (loaded && account == RaAccountStatus.SIGNED_IN) RaGameStatus.LOADING else RaGameStatus.NONE,
+internal fun RaSessionState.forRom(rom: RaRom?, policy: RaHardcorePolicy) = copy(
+    game = if (rom != null && account == RaAccountStatus.SIGNED_IN) RaGameStatus.LOADING else RaGameStatus.NONE,
     gameTitle = null, richPresence = "", achievements = emptyList(), attempts = emptyList(),
-    hardcorePolicy = policy, message = null
+    hardcorePolicy = policy, message = null, observedRom = rom
 )
 
 /** Native points are unsigned; an invalid, negative, or oversized score must not corrupt the totals. */

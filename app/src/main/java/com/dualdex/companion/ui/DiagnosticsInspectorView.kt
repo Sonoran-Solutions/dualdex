@@ -15,11 +15,9 @@ import com.dualdex.BuildInfo
 import com.dualdex.CompanionCapabilitiesSummary
 import com.dualdex.DiagnosticsSnapshot
 import com.dualdex.DisplayDescriptor
-import com.dualdex.companion.RomSessionVerdict
 import com.dualdex.emulator.CoreLocator
 import com.dualdex.emulator.CoreProvenance
 import com.dualdex.emulator.SaveStateManager
-import com.dualdex.retroachievements.RetroAchievementsService
 import com.dualdex.system.SystemDescriptor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -140,13 +138,14 @@ class DiagnosticsInspectorView(
             SaveStateManager.getInstance(context).activeIdentity?.takeIf { it.isValid }
                 ?.let { DiagnosticsInspectorModel.systemOfCachedRom(romCacheDir(context), it.sha256) }
 
-        /** Describes the running game with the verdict its session published; nothing is detected again. */
-        private fun collect(context: Context, session: RomSessionVerdict): DiagnosticsInspectorModel {
+        /** Describes the running game with what [session] sampled for it; nothing is detected or read again. */
+        private fun collect(context: Context, session: DiagnosticsSession): DiagnosticsInspectorModel {
             val app = context.applicationContext
-            val (identity, profile) = session
+            val verdict = session.verdict
+            val (identity, profile) = verdict
             // A session bound without compatibility evidence has an identity but an empty verdict.
-            val trust = session.trust.takeIf { it.hasActiveRom || identity == null }
-                ?: session.trust.copy(activeRomSha256 = identity?.sha256)
+            val trust = verdict.trust.takeIf { it.hasActiveRom || identity == null }
+                ?: verdict.trust.copy(activeRomSha256 = identity?.sha256)
             val system = identity?.let { DiagnosticsInspectorModel.systemOfCachedRom(romCacheDir(app), it.sha256) }
             val abi = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().ifBlank { "unknown" }
             val snapshot = DiagnosticsSnapshot(
@@ -174,9 +173,7 @@ class DiagnosticsInspectorView(
                     CoreLocator.locate(app.applicationInfo?.nativeLibraryDir), abi
                 )
             )
-            return DiagnosticsInspectorModel(
-                snapshot, system, profile, trust, RetroAchievementsService.get(app).state.value
-            )
+            return DiagnosticsInspectorModel(snapshot, system, profile, trust, session.achievements)
         }
 
         private fun displays(context: Context): List<DisplayDescriptor> {

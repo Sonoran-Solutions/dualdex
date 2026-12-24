@@ -33,7 +33,9 @@ data class RaSessionState(
     val message: String? = null,
     val canRetrySignIn: Boolean = false,
     val showBanners: Boolean = true,
-    val playUnlockSound: Boolean = false
+    val playUnlockSound: Boolean = false,
+    /** The core's ROM load this state describes. It trails the core until the service catches up. */
+    val observedRom: RaRom? = null
 ) {
     /**
      * Hardcore locks are on and unlocks are being tracked. [hardcorePolicy] alone only says the locks
@@ -69,4 +71,5 @@ internal class RaUnlockQueue {
     }
 }
 
-internal data class RaRom(val md5: String, val generation: Long)
+/** One ROM load in the core. [generation] differs for every load, so reloading the same ROM is not equal. */
+data class RaRom(val md5: String, val generation: Long)

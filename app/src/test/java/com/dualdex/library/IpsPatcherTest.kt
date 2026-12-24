@@ -50,6 +50,46 @@ class IpsPatcherTest {
         assertEquals(0x454F47, eofOffset.outputBytes.size)
     }
 
+    /** The outcome of [patch], after checking that the in-memory and file paths agree on it. */
+    private fun applyBothWays(patch: ByteArray): PatchOutcome {
+        val file = tmp.newFile().apply { writeBytes(patch) }
+        val fromMemory = apply(patch)
+        val fromFile = RomPatcher.apply(source, file)
+        assertEquals(fromMemory is PatchOutcome.Success, fromFile is PatchOutcome.Success)
+        if (fromMemory is PatchOutcome.Success) {
+            assertArrayEquals(fromMemory.outputBytes, (fromFile as PatchOutcome.Success).outputBytes)
+        } else {
+            assertEquals((fromMemory as PatchOutcome.Failure).reason, (fromFile as PatchOutcome.Failure).reason)
+        }
+        return fromMemory
+    }
+
+    @Test
+    fun ips32SizeAfterEeofTruncates() {
+        val exact = "IPS32EEOF".toByteArray() + byteArrayOf(0, 0, 0, 3)
+        assertArrayEquals("abc".toByteArray(), (applyBothWays(exact) as PatchOutcome.Success).outputBytes)
+        assertEquals(RomPatcher.inspect(exact), RomPatcher.inspect(tmp.newFile().apply { writeBytes(exact) }))
+        val cut = ips32(finalSize = 4) { literal(3, "XYZ"); run(6, 9, 'R') }
+        assertArrayEquals("abcX".toByteArray(), (applyBothWays(cut) as PatchOutcome.Success).outputBytes)
+        assertArrayEquals(source, (applyBothWays(ips32(finalSize = 8) { }) as PatchOutcome.Success).outputBytes)
+    }
+
+    @Test
+    fun ips32FinalSizeIsValidatedAsUnsigned() {
+        fun reason(patch: ByteArray) = (applyBothWays(patch) as PatchOutcome.Failure).reason
+        assertTrue(reason(ips32(finalSize = 0) { }).contains("empty ROM"))
+        assertTrue(reason(ips32(finalSize = 9) { }).contains("final size is larger than the patched ROM"))
+        // The last one is 0xFFFFFFFF, which must not become -1.
+        for (size in listOf(RomPatcher.MAX_ROM_BYTES + 1, Int.MIN_VALUE, -1)) {
+            val patch = ips32(finalSize = size) { }
+            assertTrue(reason(patch), reason(patch).contains("ROM limit"))
+            assertThrows(IllegalArgumentException::class.java) { RomPatcher.inspect(patch) }
+        }
+        for (extra in listOf(1, 2, 3, 5, 6, 8)) {
+            assertTrue("$extra", reason(ips32 { literal(0, "X") } + ByteArray(extra)).contains("unexpected data"))
+        }
+    }
+
     @Test
     fun everyTruncationIsRejected() {
         for (patch in listOf(ips { literal(1, "XY"); run(2, 4, 'R') }, ips32 { literal(1, "XY"); run(2, 4, 'R') })) {
@@ -147,8 +187,9 @@ class IpsPatcherTest {
         out.toByteArray()
     }
 
-    private fun ips32(block: Records.() -> Unit): ByteArray = Records(4).run {
+    private fun ips32(finalSize: Int? = null, block: Records.() -> Unit): ByteArray = Records(4).run {
         out.write("IPS32".toByteArray()); block(); out.write("EEOF".toByteArray())
+        if (finalSize != null) number(finalSize, 4)
         out.toByteArray()
     }
 }

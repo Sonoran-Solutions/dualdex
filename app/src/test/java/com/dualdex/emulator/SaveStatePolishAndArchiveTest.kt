@@ -1,14 +1,20 @@
 package com.dualdex.emulator
 
-import com.dualdex.emulator.RomSaveIntegrityTest.Companion.HASH_A
+import com.dualdex.emulator.RomDurableResumeTest.FakeSharedPreferences
+import com.dualdex.emulator.storage.AtomicSaveFile
+import com.dualdex.emulator.storage.BatterySaveFormat
 import com.dualdex.emulator.storage.SaveStateFiles
 import com.dualdex.emulator.storage.UnifiedSaveArchive
 import com.dualdex.emulator.storage.UnifiedSaveArchive.Contents
 import com.dualdex.emulator.storage.UnifiedSaveArchive.ReadResult
+import com.dualdex.settings.SettingsManager
+import com.dualdex.settings.StorageSchemaMigration
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -17,6 +23,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -24,7 +31,7 @@ import java.util.zip.ZipOutputStream
 
 class SaveStatePolishAndArchiveTest {
     @get:Rule val tmp = TemporaryFolder()
-    private val rom = RomIdentity.create(HASH_A, "FireRed")
+    private val rom = RomIdentity.create(ROM_SHA, "FireRed")
     private val key = rom.storageKey
     private lateinit var root: File
     private lateinit var romDir: File
@@ -35,6 +42,12 @@ class SaveStatePolishAndArchiveTest {
         root = tmp.newFolder("saves_v2")
         romDir = File(root, key).apply { mkdirs() }
         thumbs = SaveStateThumbnailStore(root)
+    }
+
+    @After
+    fun tearDown() {
+        AtomicSaveFile.syncHook = null
+        AtomicSaveFile.backupHook = null
     }
 
     // ---- Thumbnails ----
@@ -55,6 +68,7 @@ class SaveStatePolishAndArchiveTest {
     @Test
     fun thumbnailKeysAndSlotsCannotLeaveTheSavesFolder() {
         File(tmp.root, "slot_1.png").writeBytes(png)
+        assertNotEquals("the key must contain letters for the uppercase case to test anything", key, key.uppercase())
         for (bad in listOf("", ".", "..", "../", "$key/..", "../saves_v2/$key", key.uppercase(), key.dropLast(1), "$key\n")) {
             assertNull(bad, thumbs.read(bad, 1))
             assertFalse(bad, thumbs.write(bad, 1, png))
@@ -107,6 +121,41 @@ class SaveStatePolishAndArchiveTest {
         )
     }
 
+    @Test
+    fun savingASlotReplacesItsThumbnailOrRemovesTheOldOne() {
+        var frame: () -> ByteArray? = { png }
+        val base = tmp.newFolder()
+        val saves = SaveStateManager(
+            customBaseDir = base, coreBridge = RomSaveIntegrityTest.TestCoreBridge(), customFrameCapture = { frame() }
+        )
+        saves.setActiveGame(rom)
+        val store = SaveStateThumbnailStore(saves.canonicalBaseDirPath())
+        val failures = listOf<() -> ByteArray?>({ null }, { throw IOException("no frame") }, { "not an image".toByteArray() })
+        for (failure in failures) {
+            frame = { png }
+            assertTrue(saves.saveSlot(rom, 1))
+            assertTrue(saves.saveSlot(rom, 2))
+            assertArrayEquals(png, store.read(key, 1))
+            frame = failure
+            assertTrue("the save itself still succeeds", saves.saveSlot(rom, 1))
+            assertNull("the old picture shows another state", store.read(key, 1))
+            assertFalse(saves.canonicalFilePath(rom, "slot_1.png").exists())
+            assertArrayEquals("other slots keep theirs", png, store.read(key, 2))
+        }
+    }
+
+    @Test
+    fun aFailedSaveKeepsTheThumbnailOfTheStateStillInTheSlot() {
+        val bridge = RomSaveIntegrityTest.TestCoreBridge()
+        val saves = SaveStateManager(customBaseDir = tmp.newFolder(), coreBridge = bridge, customFrameCapture = { png })
+        saves.setActiveGame(rom)
+        assertTrue(saves.saveSlot(rom, 1))
+        bridge.saveStateResult = false
+        AtomicSaveFile.syncHook = { throw IOException("disk full") }
+        assertFalse(saves.saveSlot(rom, 1))
+        assertArrayEquals(png, SaveStateThumbnailStore(saves.canonicalBaseDirPath()).read(key, 1))
+    }
+
     // ---- Undo and Hardcore ----
 
     private fun managerWithLoadedSlot(): SaveStateManager {
@@ -137,15 +186,22 @@ class SaveStatePolishAndArchiveTest {
         for (name in listOf("undo_load.state.bak", "undo_load.state.bak.mtime", "undo_load.state.no_autoload")) {
             File(dir, name).writeText("x")
         }
-        saves.getStagingFile(rom, SaveStateFiles.UNDO_LOAD).writeText("x")
+        val staged = saves.getStagingFile(rom, SaveStateFiles.UNDO_LOAD).apply { writeText("x") }
+        val unrelated = listOf(
+            File(dir, "undo_load.state.keep"), File(dir, "undo_load"),
+            File(staged.parentFile, "${staged.name}.keep"), saves.getStagingFile(rom, SaveStateFiles.QUICK_SAVE)
+        ).onEach { it.writeText("x") }
 
         saves.setHardcore(true)
         val refused = undo.undoLastLoad(rom)
         assertFalse(refused.success)
         assertTrue(refused.userMessage.orEmpty(), refused.userMessage.orEmpty().contains("Hardcore"))
         assertFalse(undo.isAvailable(rom))
-        assertEquals(emptyList<String>(), dir.list()!!.filter { it.startsWith("undo_load") })
-        assertFalse(saves.getStagingFile(rom, SaveStateFiles.UNDO_LOAD).exists())
+        assertEquals(
+            setOf("undo_load", "undo_load.state.keep"), dir.list()!!.filter { it.startsWith("undo_load") }.toSet()
+        )
+        assertFalse(staged.exists())
+        for (file in unrelated) assertTrue(file.name, file.exists())
         assertTrue("other states stay", File(dir, SaveStateFiles.QUICK_SAVE).exists())
 
         saves.setHardcore(false)
@@ -153,12 +209,61 @@ class SaveStatePolishAndArchiveTest {
     }
 
     @Test
-    fun hardcoreLeavesNewerSchemaFilesAloneButStillRefuses() {
+    fun hardcoreEndsUndoEvenWhenNothingAsksAboutItMeanwhile() {
         val saves = managerWithLoadedSlot()
-        val undo = SaveStateUndoManager(saves) { true }
+        val snapshot = saves.canonicalFilePath(rom, SaveStateFiles.UNDO_LOAD)
+        assertTrue(snapshot.exists())
         saves.setHardcore(true)
-        assertFalse(undo.isAvailable(rom))
-        assertTrue(saves.canonicalFilePath(rom, SaveStateFiles.UNDO_LOAD).exists())
+        saves.setHardcore(false)
+        // No undo manager, screen or query existed until here.
+        assertFalse(snapshot.exists())
+        assertFalse(saves.hasUndoLoad(rom))
+        assertFalse(saves.undoLoad(rom))
+        assertFalse(SaveStateUndoManager(saves).isAvailable(rom))
+
+        assertTrue("a load after Hardcore can be undone again", saves.quickLoad(rom))
+        assertTrue(SaveStateUndoManager(saves).isAvailable(rom))
+    }
+
+    @Test
+    fun loadingARomStraightIntoHardcoreEndsUndo() {
+        val saves = managerWithLoadedSlot()
+        val snapshot = saves.canonicalFilePath(rom, SaveStateFiles.UNDO_LOAD)
+        val core = saves.coreCoordinator
+        core.armRaHardcore(true)
+        assertTrue(core.loadVerifiedRom("rom.gba", rom.copy(md5 = "0123456789abcdef".repeat(2))))
+        assertTrue(core.raHardcorePolicy.isHardcoreActive)
+        assertFalse(snapshot.exists())
+        saves.setHardcore(false)
+        assertFalse(saves.hasUndoLoad(rom))
+    }
+
+    @Test
+    fun hardcoreIsNoticedOnAReplacedCoordinator() {
+        val saves = managerWithLoadedSlot()
+        val replacement = LibretroCoreCoordinator(RomSaveIntegrityTest.TestCoreBridge())
+        saves.coreCoordinator = replacement
+        assertTrue(saves.quickLoad(rom))
+        assertTrue(saves.hasUndoLoad(rom))
+        saves.setHardcore(true)
+        saves.setHardcore(false)
+        assertFalse(saves.hasUndoLoad(rom))
+    }
+
+    @Test
+    fun hardcoreLeavesNewerSchemaFilesAloneButStillRefuses() {
+        val newer = FakeSharedPreferences().apply {
+            edit().putInt(StorageSchemaMigration.KEY_STORAGE_SCHEMA_VERSION, 99).apply()
+        }
+        val saves = SaveStateManager(
+            customBaseDir = tmp.newFolder(), coreBridge = RomSaveIntegrityTest.TestCoreBridge(),
+            customSettingsManager = SettingsManager(newer)
+        )
+        saves.setActiveGame(rom)
+        val snapshot = saves.getCanonicalFile(rom, SaveStateFiles.UNDO_LOAD).apply { writeText("x") }
+        saves.setHardcore(true)
+        assertFalse(SaveStateUndoManager(saves).isAvailable(rom))
+        assertTrue(snapshot.exists())
     }
 
     // ---- Save archive ----
@@ -167,7 +272,7 @@ class SaveStatePolishAndArchiveTest {
     private val rtc = ByteArray(48) { it.toByte() }
 
     private fun archive(rtc: ByteArray? = this.rtc): ByteArray = ByteArrayOutputStream().also {
-        UnifiedSaveArchive.write(it, Contents(HASH_A, 1_791_639_902_000L, sav, rtc))
+        UnifiedSaveArchive.write(it, Contents(ROM_SHA, 1_791_639_902_000L, sav, rtc))
     }.toByteArray()
 
     private fun entries(zip: ByteArray): LinkedHashMap<String, ByteArray> = LinkedHashMap<String, ByteArray>().also { out ->
@@ -204,7 +309,7 @@ class SaveStatePolishAndArchiveTest {
                 entries(zip).keys.toList()
             )
             val contents = (UnifiedSaveArchive.read(zip.inputStream()) as ReadResult.Valid).contents
-            assertEquals(HASH_A.lowercase(), contents.romSha256)
+            assertEquals(ROM_SHA, contents.romSha256)
             assertEquals(1_791_639_902_000L, contents.exportedAtMs)
             assertArrayEquals(sav, contents.batterySav)
             assertArrayEquals(clock, contents.rtc)
@@ -285,27 +390,277 @@ class SaveStatePolishAndArchiveTest {
     }
 
     @Test
-    fun clockFileIsBoundedAndNeverReadThroughASymlink() {
-        assertNull(UnifiedSaveArchive.readRtc(romDir))
-        assertTrue(UnifiedSaveArchive.writeRtc(romDir, rtc))
-        assertArrayEquals(rtc, UnifiedSaveArchive.readRtc(romDir))
-        assertFalse(UnifiedSaveArchive.writeRtc(romDir, ByteArray(UnifiedSaveArchive.MAX_RTC_BYTES + 1)))
+    fun emptyClockEntriesAreRejected() {
+        val empty = ByteArray(0)
+        val emptySha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        val zip = rewritten {
+            put("battery.rtc", empty)
+            val json = JSONObject(String(getValue("manifest.json")))
+            json.getJSONArray("files").getJSONObject(1).put("sizeBytes", 0).put("sha256", emptySha)
+            put("manifest.json", json.toString().toByteArray())
+        }
+        assertRejected(zip, "clock data is empty")
+    }
 
-        val file = File(romDir, UnifiedSaveArchive.RTC)
-        file.writeBytes(ByteArray(UnifiedSaveArchive.MAX_RTC_BYTES + 1))
-        assertNull(UnifiedSaveArchive.readRtc(romDir))
-        file.delete()
-        Files.createSymbolicLink(file.toPath(), tmp.newFile("private").apply { writeBytes(rtc) }.toPath())
-        assertNull(UnifiedSaveArchive.readRtc(romDir))
+    // ---- Save archive through the save manager ----
+
+    /** A core whose `.sav` is SRAM followed by its clock, with the native host's size rules. */
+    private class CartBridge(sramBytes: Int, private val rtcBytes: Int) : LibretroCoreBridge {
+        var sram = ByteArray(sramBytes) { 0x11 }
+        var clock = ByteArray(rtcBytes) { 0x22 }
+        var resets = 0
+        var refuseCandidate = false
+
+        override fun getSaveRamSize(): Long = sram.size.toLong()
+        override fun getRtcSize(): Long = rtcBytes.toLong()
+        override fun flushSaveRam(savePath: String): Boolean { File(savePath).writeBytes(sram + clock); return true }
+        override fun loadSaveRam(savePath: String): Boolean {
+            if (refuseCandidate && "__import_candidate" in savePath) return false
+            val bytes = File(savePath).readBytes()
+            when (bytes.size) {
+                sram.size -> Unit
+                sram.size + rtcBytes -> clock = bytes.copyOfRange(sram.size, bytes.size)
+                else -> return false
+            }
+            sram = bytes.copyOf(sram.size)
+            return true
+        }
+        override fun saveState(statePath: String): Boolean { File(statePath).writeBytes(ByteArray(262144)); return true }
+        override fun resetCore() { resets++ }
+    }
+
+    private val gbSram = ByteArray(32 * 1024) { (it * 7).toByte() }
+    private val otherSram = ByteArray(32 * 1024) { (it * 13 + 1).toByte() }
+    private val otherClock = ByteArray(48) { (100 + it).toByte() }
+
+    private fun manager(bridge: LibretroCoreBridge) =
+        SaveStateManager(customBaseDir = tmp.newFolder(), coreBridge = bridge).apply { setActiveGame(rom) }
+
+    private fun SaveStateManager.battery() = canonicalFilePath(rom, SaveStateFiles.BATTERY)
+
+    private fun SaveStateManager.exported(): Contents {
+        val out = ByteArrayOutputStream()
+        assertTrue(exportSaveArchive(rom) { out }.success)
+        return (UnifiedSaveArchive.read(out.toByteArray().inputStream()) as ReadResult.Valid).contents
+    }
+
+    private fun gbArchive(sram: ByteArray = gbSram, rtc: ByteArray? = this.rtc, sha: String = ROM_SHA) = Contents(sha, 1L, sram, rtc)
+
+    /** A clock cartridge that is running [otherSram] and [otherClock], stored, with a resume state. */
+    private fun clockGame(): Pair<SaveStateManager, CartBridge> {
+        val bridge = CartBridge(32 * 1024, 48).apply { sram = otherSram; clock = otherClock }
+        val saves = manager(bridge)
+        assertTrue(saves.flushBatterySave(rom) is com.dualdex.emulator.storage.SaveWriteResult.Success)
+        saves.getCanonicalFile(rom, SaveStateFiles.AUTO_RESUME).writeText("resume")
+        return saves to bridge
+    }
+
+    private fun assertUntouched(saves: SaveStateManager, bridge: CartBridge) {
+        assertArrayEquals("live SRAM", otherSram, bridge.sram)
+        assertArrayEquals("live clock", otherClock, bridge.clock)
+        assertArrayEquals("stored save", otherSram + otherClock, saves.battery().readBytes())
+        assertEquals("no reset", 0, bridge.resets)
+        assertTrue("resume state kept", saves.canonicalFilePath(rom, SaveStateFiles.AUTO_RESUME).exists())
+        assertFalse(saves.canonicalFilePath(rom, SaveStateFiles.RESUME_BARRIER).exists())
+        assertEquals(
+            "no temp files", emptyList<String>(),
+            saves.battery().parentFile!!.parentFile!!.parentFile!!.walkTopDown()
+                .filter { it.isFile && !Files.isSymbolicLink(it.toPath()) && (it.name.endsWith(".tmp") || "__import_" in it.name) }
+                .map { it.name }.toList()
+        )
     }
 
     @Test
-    fun exportedArchiveImportsIntoTheSaveManager() {
-        val saves = SaveStateManager(customBaseDir = tmp.newFolder(), coreBridge = RomSaveIntegrityTest.TestCoreBridge())
-        saves.setActiveGame(rom)
-        val contents = (UnifiedSaveArchive.read(archive().inputStream()) as ReadResult.Valid).contents
-        assertTrue(saves.importBatterySaveDetailed(rom, contents.batterySav.inputStream()).success)
-        assertArrayEquals(sav, saves.canonicalFilePath(rom, SaveStateFiles.BATTERY).readBytes())
+    fun sramAndClockSurviveExportAndImportByteForByte() {
+        val source = CartBridge(32 * 1024, 48).apply { sram = gbSram; clock = rtc }
+        val contents = manager(source).exported()
+        assertArrayEquals(gbSram, contents.batterySav)
+        assertArrayEquals(rtc, contents.rtc)
+
+        val (saves, bridge) = clockGame()
+        assertTrue(saves.importSaveArchive(rom, contents).success)
+        assertArrayEquals(gbSram, bridge.sram)
+        assertArrayEquals(rtc, bridge.clock)
+        assertEquals(1, bridge.resets)
+        assertArrayEquals("one file holds both", gbSram + rtc, saves.battery().readBytes())
+        assertFalse(saves.canonicalFilePath(rom, UnifiedSaveArchive.RTC).exists())
+        assertFalse(saves.canonicalFilePath(rom, SaveStateFiles.AUTO_RESUME).exists())
+        assertArrayEquals("previous save", otherSram + otherClock, File(saves.battery().path + ".bak").readBytes())
+        assertTrue(saves.loadBatterySave(rom))
+        assertArrayEquals(rtc, bridge.clock)
+    }
+
+    @Test
+    fun saveWithoutClockImportsIntoAClockGameAndKeepsItsClock() {
+        val (saves, bridge) = clockGame()
+        assertTrue(saves.importSaveArchive(rom, gbArchive(rtc = null)).success)
+        assertArrayEquals(gbSram, bridge.sram)
+        assertArrayEquals(otherClock, bridge.clock)
+    }
+
+    @Test
+    fun gamesWithoutAClockExportNone() {
+        val bridge = CartBridge(128 * 1024, 0).apply { sram = sav }
+        val contents = manager(bridge).exported()
+        assertArrayEquals(sav, contents.batterySav)
+        assertNull(contents.rtc)
+        val target = CartBridge(128 * 1024, 0)
+        val saves = manager(target)
+        assertTrue(saves.importSaveArchive(rom, contents).success)
+        assertArrayEquals(sav, target.sram)
+        assertArrayEquals(sav, saves.battery().readBytes())
+    }
+
+    @Test
+    fun aFailedImportRestoresSramClockAndStoredSave() {
+        val failures = mapOf<String, (CartBridge) -> Unit>(
+            "core refuses the candidate" to { it.refuseCandidate = true },
+            "disk write fails" to { AtomicSaveFile.syncHook = { throw IOException("disk full") } },
+            // The pre-import copy is a new file, so only the commit itself rotates a backup.
+            "backup rotation fails" to { AtomicSaveFile.backupHook = { _, _ -> false } },
+            "backup rotation throws" to { AtomicSaveFile.backupHook = { _, _ -> throw IllegalStateException("boom") } }
+        )
+        for ((name, fail) in failures) {
+            val (saves, bridge) = clockGame()
+            fail(bridge)
+            val outcome = saves.importSaveArchive(rom, gbArchive())
+            tearDown()
+            assertFalse(name, outcome.success)
+            assertUntouched(saves, bridge)
+        }
+    }
+
+    @Test
+    fun aSaveReplacedBeforeTheFailureIsPutBack() {
+        val (saves, bridge) = clockGame()
+        // Stands in for a commit that reached the disk but could not be verified.
+        AtomicSaveFile.backupHook = { target, _ -> target.writeBytes(ByteArray(9)); false }
+        assertFalse(saves.importSaveArchive(rom, gbArchive()).success)
+        assertUntouched(saves, bridge)
+    }
+
+    @Test
+    fun unusableArchivesAreRefusedBeforeAnythingChanges() {
+        val bad = listOf(
+            gbArchive(rtc = ByteArray(0)), gbArchive(rtc = ByteArray(47)), gbArchive(rtc = ByteArray(49)),
+            gbArchive(sram = ByteArray(0)), gbArchive(sram = ByteArray(8 * 1024)), gbArchive(sram = gbSram + rtc),
+            gbArchive(sha = "b".repeat(64))
+        )
+        for (contents in bad) {
+            val (saves, bridge) = clockGame()
+            assertFalse(saves.importSaveArchive(rom, contents).success)
+            assertUntouched(saves, bridge)
+        }
+        val plain = CartBridge(32 * 1024, 0)
+        assertFalse("a clock the game cannot use is not dropped silently", manager(plain).importSaveArchive(rom, gbArchive()).success)
+        assertEquals(0, plain.resets)
+    }
+
+    @Test
+    fun importNeverWritesThroughASymlink() {
+        val names = AtomicSaveFile.siblingNames(UnifiedSaveArchive.RTC) +
+            AtomicSaveFile.siblingNames(SaveStateFiles.BATTERY).drop(1) + SaveStateFiles.RESUME_BARRIER
+        for (name in names) {
+            val (saves, bridge) = clockGame()
+            val sentinel = tmp.newFile().apply { writeText("outside") }
+            val link = saves.canonicalFilePath(rom, name).toPath()
+            Files.deleteIfExists(link)
+            Files.createSymbolicLink(link, sentinel.toPath())
+            assertFalse(name, saves.importSaveArchive(rom, gbArchive()).success)
+            assertEquals(name, "outside", sentinel.readText())
+            assertTrue(name, Files.isSymbolicLink(link))
+            assertArrayEquals(name, otherSram, bridge.sram)
+            assertArrayEquals(name, otherSram + otherClock, saves.battery().readBytes())
+            assertEquals(name, 0, bridge.resets)
+        }
+    }
+
+    @Test
+    fun importRefusesLinkedSaveAndStagingFolders() {
+        val (saves, bridge) = clockGame()
+        val outside = tmp.newFolder()
+        val staging = saves.getStagingFile(rom, "x").parentFile!!
+        staging.deleteRecursively()
+        Files.createSymbolicLink(staging.toPath(), outside.toPath())
+        assertFalse(saves.importSaveArchive(rom, gbArchive()).success)
+        assertEquals(0, outside.list()!!.size)
+        assertArrayEquals(otherSram, bridge.sram)
+    }
+
+    @Test
+    fun atomicWritesRefuseLinksAndDoNotUsePredictableTempNames() {
+        val bytes = "new".toByteArray()
+        val source = tmp.newFile().apply { writeBytes(bytes) }
+        for (linked in AtomicSaveFile.siblingNames("battery.rtc")) {
+            val dir = tmp.newFolder()
+            val sentinel = tmp.newFile().apply { writeText("outside") }
+            Files.createSymbolicLink(File(dir, linked).toPath(), sentinel.toPath())
+            assertFalse(linked, AtomicSaveFile.writeBytes(File(dir, "battery.rtc"), bytes))
+            assertFalse(linked, AtomicSaveFile.copyFromStaging(source, File(dir, "battery.rtc")))
+            assertFalse(linked, AtomicSaveFile.restoreBackup(File(dir, "battery.rtc")))
+            assertEquals(linked, "outside", sentinel.readText())
+            assertEquals(linked, listOf(linked), dir.list()!!.toList())
+        }
+
+        val dir = tmp.newFolder()
+        var during = emptyList<String>()
+        AtomicSaveFile.syncHook = { during = dir.list()!!.toList() }
+        assertTrue(AtomicSaveFile.writeBytes(File(dir, "battery.rtc"), bytes))
+        assertEquals(1, during.size)
+        assertNotEquals("battery.rtc.tmp", during.single())
+        assertTrue(during.single(), AtomicSaveFile.isInternalSidecarName(during.single()))
+        assertEquals(listOf("battery.rtc"), dir.list()!!.toList())
+    }
+
+    @Test
+    fun leftoverTempFilesAreRemovedOnRecoveryButOtherFilesStay() {
+        val dir = tmp.newFolder()
+        val target = File(dir, "battery.sav").apply { writeText("save") }
+        val leftovers = listOf("battery.sav.tmp", "battery.sav.${java.util.UUID.randomUUID()}.tmp", "battery.sav.bak.mtime.${java.util.UUID.randomUUID()}.tmp")
+        val others = listOf("battery.sav.mine.tmp", "xbattery.sav.tmp")
+        for (name in leftovers + others) File(dir, name).writeText("x")
+        assertTrue(AtomicSaveFile.recoverInterrupted(target))
+        assertEquals((others + "battery.sav").toSet(), dir.list()!!.toSet())
+    }
+
+    @Test
+    fun aSaveWithItsClockIsNotMistakenForAnInterruptedWrite() {
+        val (saves, bridge) = clockGame()
+        val backup = File(saves.battery().path + ".bak").apply { writeBytes(gbSram) }
+        assertEquals(32L * 1024 + 48, saves.getBatterySaveInfo(rom).sizeBytes)
+        assertTrue(saves.loadBatterySave(rom))
+        assertArrayEquals(otherSram, bridge.sram)
+        assertArrayEquals(otherClock, bridge.clock)
+
+        bridge.sram = sav.copyOf(32 * 1024)
+        assertTrue(saves.flushBatterySave(rom) is com.dualdex.emulator.storage.SaveWriteResult.Success)
+        assertArrayEquals("the replaced save becomes the backup", otherSram + otherClock, backup.readBytes())
+
+        saves.battery().writeBytes(ByteArray(100))
+        assertTrue(saves.loadBatterySave(rom))
+        assertArrayEquals("a truncated save is recovered with its clock", otherClock, bridge.clock)
+        assertArrayEquals(otherSram, bridge.sram)
+    }
+
+    @Test
+    fun failedExportNeverOpensTheDestination() {
+        val bridge = RomSaveIntegrityTest.TestCoreBridge().apply { flushSaveRamResult = false }
+        var opened = false
+        val outcome = manager(bridge).exportSaveArchive(rom) { opened = true; ByteArrayOutputStream() }
+        assertFalse(outcome.success)
+        assertFalse(opened)
+    }
+
+    @Test
+    fun splitAndJoinAreInverse() {
+        val format = BatterySaveFormat(32L * 1024, 48)
+        val (sram, clock) = format.split(gbSram + rtc)!!
+        assertArrayEquals(gbSram, sram)
+        assertArrayEquals(rtc, clock)
+        assertArrayEquals(gbSram + rtc, format.join(sram, clock))
+        assertNull(format.split(gbSram)!!.second)
+        assertNull(format.split(gbSram + ByteArray(1)))
+        assertNull(BatterySaveFormat(32L * 1024, 0).split(gbSram + rtc))
     }
 
     @Test
@@ -321,4 +676,9 @@ class SaveStatePolishAndArchiveTest {
             zip[at] == 'P'.code.toByte() && zip[at + 1] == 'K'.code.toByte() && zip[at + 2].toInt() == 1 && zip[at + 3].toInt() == 2 &&
                 String(zip, at + 46, minOf(name.length, zip.size - at - 46)) == name
         }
+
+    private companion object {
+        /** Contains letters, so a wrong-case key differs from it. */
+        const val ROM_SHA = "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9"
+    }
 }

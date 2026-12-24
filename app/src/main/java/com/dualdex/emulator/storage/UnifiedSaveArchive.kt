@@ -5,12 +5,9 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -18,7 +15,8 @@ import java.util.zip.ZipOutputStream
 
 /**
  * One game's cartridge save as a ZIP: `battery.sav`, an optional `battery.rtc` clock and a
- * `manifest.json` naming the ROM and the SHA-256 of each file.
+ * `manifest.json` naming the ROM and the SHA-256 of each file. DualDex itself keeps SRAM and clock in
+ * one `battery.sav`; [BatterySaveFormat] converts between the two.
  *
  * An archive to import can come from anywhere, so [read] accepts exactly what [write] produces and
  * refuses everything else. Nothing is ever extracted by entry name.
@@ -81,21 +79,6 @@ object UnifiedSaveArchive {
         zip.flush()
     }
 
-    /** The clock file kept beside `battery.sav`, or null when there is none that can be archived. */
-    fun readRtc(romDir: File): ByteArray? = try {
-        Files.newInputStream(romDir.toPath().resolve(RTC), LinkOption.NOFOLLOW_LINKS)
-            .use { readBounded(it, MAX_RTC_BYTES, RTC) }.takeIf { it.isNotEmpty() }
-    } catch (_: IOException) {
-        null
-    } catch (_: RejectedException) {
-        null
-    }
-
-    fun writeRtc(romDir: File, rtc: ByteArray): Boolean {
-        if (rtc.size !in 1..MAX_RTC_BYTES || Files.isSymbolicLink(romDir.toPath())) return false
-        return AtomicSaveFile.writeBytes(File(romDir, RTC), rtc)
-    }
-
     /** Fully validates an archive in memory. Every read is bounded, whatever sizes the ZIP claims. */
     fun read(input: InputStream): ReadResult = try {
         val archive = readBounded(input, MAX_ARCHIVE_BYTES, "The archive")
@@ -145,7 +128,9 @@ object UnifiedSaveArchive {
         }
         val sav = payload[SaveStateFiles.BATTERY]
         if (sav == null || sav.isEmpty()) reject("The archive has no battery save.")
-        return Contents(romSha256, manifest.optLong("exportedAtMs"), sav, payload[RTC])
+        val rtc = payload[RTC]
+        if (rtc != null && rtc.isEmpty()) reject("The archive's clock data is empty.")
+        return Contents(romSha256, manifest.optLong("exportedAtMs"), sav, rtc)
     }
 
     /**

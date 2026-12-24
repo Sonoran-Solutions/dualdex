@@ -666,15 +666,14 @@ open class RomSessionManager(
             sourceDisplayName: String?
         ): Pair<RomCompatibility, String> {
             if (system.id == SystemId.GBA) {
-                val detection = RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle)
+                val detection = RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle, system)
                 return detection to sessionTitle(preferredTitle, detection)
             }
             val title = preferredTitle?.takeIf { it.isNotBlank() }
                 ?: sourceTitleStem(sourceDisplayName)
                 ?: cachedRomFile.nameWithoutExtension
-            return RomCompatibility.unsupported(
-                sha256 = sha256,
-                reason = "${system.displayName} ROMs have no DualDex game profiles; emulation only"
+            return RomHackDetector.detectCompatibilityFromBytes(
+                headerBytes = ByteArray(0), sha256 = sha256, profiles = loadedProfiles, system = system
             ) to title
         }
 

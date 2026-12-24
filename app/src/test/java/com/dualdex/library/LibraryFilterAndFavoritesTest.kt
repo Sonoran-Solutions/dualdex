@@ -4,13 +4,19 @@ import com.dualdex.emulator.RomDurableResumeTest.FakeSharedPreferences
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RomCompatibility
+import com.dualdex.romhack.RomCompatibilityStatus
+import com.dualdex.romhack.RomHackDetector
+import com.dualdex.settings.StrictSharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.File
 
 class LibraryFilterAndFavoritesTest {
+    @get:Rule val tmp = TemporaryFolder()
     private val hashA = "a".repeat(64)
     private val hashB = "b".repeat(64)
 
@@ -68,6 +74,56 @@ class LibraryFilterAndFavoritesTest {
         assertEquals(listOf("Emerald"), state.titles(entries))
     }
 
+    private val profiled = listOf(
+        profiled("Emerald", "Emerald.gba", "Pokemon Emerald", RomCompatibilityStatus.VERIFIED),
+        profiled("Emerald Kaizo", "Kaizo.gba", "Pokemon Emerald Kaizo", RomCompatibilityStatus.RECOGNIZED_UNVERIFIED),
+        profiled("Expanded", "Expanded.gba", "", RomCompatibilityStatus.RECOGNIZED_UNVERIFIED),
+        profiled("Homebrew", "Homebrew.gba", "", RomCompatibilityStatus.UNSUPPORTED),
+        profiled("Emerald GB", "Emerald.gb", "", RomCompatibilityStatus.UNSUPPORTED),
+        profiled("Unread", "Unread.gba", "", null),
+        profiled("FireRed", "FireRed.gba", "Pokemon FireRed", RomCompatibilityStatus.RECOGNIZED_UNVERIFIED)
+    )
+
+    private fun profiled(title: String, fileName: String, profile: String, status: RomCompatibilityStatus?) =
+        RomLibraryIndex.LibraryEntryInput(title, fileName, "content://tree/$fileName", "1 MB", status, "", profile)
+
+    @Test
+    fun profileChipsSeparateVanillaGamesFromHacks() {
+        val entries = RomLibraryIndex.annotate(profiled, lastPlayedLookup = { _, _ -> null })
+        fun titles(profile: LibraryProfileFilter) = LibraryFilterState(profile = profile).titles(entries)
+        assertEquals(listOf("All", "Vanilla", "ROM Hacks"), LibraryProfileFilter.entries.map { it.label })
+        assertEquals(profiled.size, titles(LibraryProfileFilter.ALL).size)
+        assertEquals(listOf("Emerald", "FireRed"), titles(LibraryProfileFilter.VANILLA))
+        assertEquals(listOf("Emerald Kaizo", "Expanded"), titles(LibraryProfileFilter.ROM_HACKS))
+    }
+
+    @Test
+    fun profileChipCombinesWithEveryOtherControl() {
+        val entries = RomLibraryIndex.annotate(
+            profiled,
+            lastPlayedLookup = { uri, _ -> if (uri.endsWith("Expanded.gba")) 5L else null },
+            isFavorite = { uri, _ -> uri.endsWith("Kaizo.gba") || uri.endsWith("Emerald.gba") }
+        )
+        val hacks = LibraryFilterState(profile = LibraryProfileFilter.ROM_HACKS)
+        assertEquals(listOf("Emerald Kaizo"), hacks.copy(query = "emerald").titles(entries))
+        assertEquals(listOf("Emerald Kaizo"), hacks.copy(favoritesOnly = true).titles(entries))
+        assertEquals(emptyList<String>(), hacks.copy(system = LibrarySystemFilter.GB_GBC).titles(entries))
+        assertEquals(
+            "favorites lead, then the most recent",
+            listOf("Emerald Kaizo", "Expanded"), hacks.copy(sort = LibrarySortOrder.RECENT).titles(entries)
+        )
+        val vanilla = LibraryFilterState(profile = LibraryProfileFilter.VANILLA, system = LibrarySystemFilter.GBA)
+        assertEquals(listOf("Emerald", "FireRed"), vanilla.copy(sort = LibrarySortOrder.SYSTEM).titles(entries))
+        assertEquals(listOf("Emerald"), vanilla.copy(query = "emer", favoritesOnly = true).titles(entries))
+    }
+
+    @Test
+    fun vanillaNamesMatchTheBundledProfiles() {
+        assertEquals(
+            profiles.filter { it.id.startsWith("vanilla_") }.map { it.name }.toSet(), RomLibraryIndex.VANILLA_PROFILE_NAMES
+        )
+    }
+
     // ---- Sorting ----
 
     @Test
@@ -123,12 +179,64 @@ class LibraryFilterAndFavoritesTest {
         assertTrue(LibraryPrefs(prefs).favorites().isEmpty())
     }
 
+    @Test
+    fun valuesOfAnotherTypeReadAsDefaultsAndCanBeReplaced() {
+        val prefs = StrictSharedPreferences()
+        prefs.edit().putString("favorites", "x").putInt("hidden", 1).putBoolean("last_played_at_ms_json", true)
+            .putInt("persisted_rom_uris_json", 2).putInt("steamgriddb_key", 3).putInt("name:u", 4)
+            .putString("accept:$hashA", "yes").apply()
+        val library = LibraryPrefs(prefs)
+        assertEquals(emptySet<String>(), library.favorites())
+        assertEquals(emptySet<String>(), library.hidden())
+        assertEquals(emptyList<String>(), library.persistedRomUris())
+        assertEquals(null, library.lastPlayedAtMs("u", hashA))
+        assertEquals(null, library.steamGridDbKey)
+        assertEquals(null, library.customName("u"))
+        assertFalse(library.isUnsupportedAccepted(hashA))
+
+        library.setFavorite("content://rom", hashA, true)
+        assertTrue(library.isFavorite("content://rom", hashA))
+    }
+
     // ---- ROM info ----
 
-    private fun profile(id: String) = ProfileLoader.loadAllProfiles(
+    private val profiles = ProfileLoader.loadAllProfiles(
         generateSequence(File("").absoluteFile) { it.parentFile }
             .map { File(it, "app/src/main/assets/profiles") }.first { it.isDirectory }
-    ).first { it.id == id }
+    )
+
+    private fun profile(id: String) = profiles.first { it.id == id }
+
+    @Test
+    fun romsOfOtherSystemsNeverMatchAGbaProfile() {
+        // A GBA-looking header as well: at those offsets a Game Boy ROM holds code.
+        val header = ByteArray(192).also { "POKEMON EMERBPEE".toByteArray().copyInto(it, 0xA0) }
+        val hns = profile("heart_and_soul")
+        for (name in listOf("HNS.gbc", "Unbound.gb", "Emerald.nds")) {
+            for (sha in listOf(sums.sha256, hns.sha256Hashes.first())) {
+                val compat = RomHackDetector.detectCompatibilityFromBytes(header, sha, profiles, name, 16L * 1024 * 1024)
+                assertEquals(name, RomCompatibilityStatus.UNSUPPORTED, compat.status)
+                assertEquals(name, null, compat.detectedProfile)
+                val info = RomInfo.details(name, sums, compat)
+                assertEquals(name, "None", info.profile)
+                assertEquals(name, "None", info.dataPack)
+                assertEquals(name, "Not available", info.calculator)
+            }
+        }
+        val gba = RomHackDetector.detectCompatibilityFromBytes(header, "", profiles, "HNS.gba", 1L)
+        assertEquals("the same name still matches as GBA", hns, gba.detectedProfile)
+    }
+
+    @Test
+    fun libraryScanScopesDetectionToTheRomsSystem() {
+        val dir = tmp.newFolder()
+        for (name in listOf("HNS.gba", "HNS.gbc", "Unbound.gb", "Emerald.nds")) File(dir, name).writeBytes(ByteArray(512))
+        val records = LibraryScanner.scanPrivateRomDirectory(dir, RomScanCache(File(tmp.root, "cache.json"), profiles), profiles)
+        assertEquals(
+            mapOf("HNS.gba" to "Pokemon Heart & Soul", "HNS.gbc" to "", "Unbound.gb" to "", "Emerald.nds" to ""),
+            records.associate { it.fileName to it.profileName }
+        )
+    }
 
     private val sums = RomInfo.checksums("abc".toByteArray().inputStream())
 

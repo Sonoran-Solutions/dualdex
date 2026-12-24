@@ -29,6 +29,7 @@ import com.dualdex.library.LibraryPrefs
 import com.dualdex.library.LibraryScanDiagnostics
 import com.dualdex.library.LibraryScanner
 import com.dualdex.library.LibrarySortOrder
+import com.dualdex.library.LibraryProfileFilter
 import com.dualdex.library.LibrarySystemFilter
 import com.dualdex.library.OnboardingPolicy
 import com.dualdex.library.PatchFlow
@@ -386,6 +387,18 @@ class HomeScreenView(
                 onItemSelected = { updateFilter(filter.copy(system = systemFilters[it])) }
             ),
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        )
+        val profileFilters = LibraryProfileFilter.entries
+        content.addView(
+            DualDexComponents.segmentedControl(
+                context = context,
+                items = profileFilters.map { it.label },
+                initialIndex = profileFilters.indexOf(filter.profile),
+                onItemSelected = { updateFilter(filter.copy(profile = profileFilters[it])) }
+            ),
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(DualDexTheme.Spacing.compact)
+            }
         )
         favoritesFilterBtn = DualDexComponents.ghostControl(context, "") {
             updateFilter(filter.copy(favoritesOnly = !filter.favoritesOnly))

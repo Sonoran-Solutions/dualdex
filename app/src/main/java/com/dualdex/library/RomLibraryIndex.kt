@@ -18,12 +18,16 @@ enum class LibrarySystemFilter(val label: String, val systems: Set<SystemId>) {
     NDS("NDS", setOf(SystemId.NDS))
 }
 
+/** Library chips by what a ROM was recognized as. A ROM that is neither known nor a hack shows only in [ALL]. */
+enum class LibraryProfileFilter(val label: String) { ALL("All"), VANILLA("Vanilla"), ROM_HACKS("ROM Hacks") }
+
 enum class LibrarySortOrder(val label: String) { RECENT("Recent"), NAME("Name"), SYSTEM("System") }
 
 /** What the library list is narrowed to. Favorites come first in every [sort]. */
 data class LibraryFilterState(
     val query: String = "",
     val system: LibrarySystemFilter = LibrarySystemFilter.ALL,
+    val profile: LibraryProfileFilter = LibraryProfileFilter.ALL,
     val favoritesOnly: Boolean = false,
     val sort: LibrarySortOrder = LibrarySortOrder.NAME
 ) {
@@ -32,6 +36,7 @@ data class LibraryFilterState(
         return entries.filter { item ->
             (!favoritesOnly || item.isFavorite) &&
                 (system.systems.isEmpty() || item.system in system.systems) &&
+                (profile == LibraryProfileFilter.ALL || item.profileGroup == profile) &&
                 (needle.isEmpty() || listOfNotNull(item.entry.title, item.entry.fileName, item.hackVersionLabel)
                     .any { it.contains(needle, ignoreCase = true) })
         }.sortedWith(ORDER.getValue(sort))
@@ -78,7 +83,9 @@ object RomLibraryIndex {
         val lastPlayedAtMs: Long?,
         val lastPlayedLabel: String?,
         val system: SystemId?,
-        val isFavorite: Boolean
+        val isFavorite: Boolean,
+        /** [LibraryProfileFilter.VANILLA], [LibraryProfileFilter.ROM_HACKS], or null when neither is known. */
+        val profileGroup: LibraryProfileFilter?
     )
 
     data class DuplicateGroup(
@@ -187,7 +194,8 @@ object RomLibraryIndex {
                 lastPlayedAtMs = playedAt,
                 lastPlayedLabel = formatLastPlayed(playedAt, nowMs, locale, timeZone),
                 system = SystemDescriptor.fromFilename(entry.fileName)?.id,
-                isFavorite = isFavorite(entry.uriString, hash)
+                isFavorite = isFavorite(entry.uriString, hash),
+                profileGroup = profileGroup(entry.status, entry.profileName)
             )
         }
     }
@@ -206,6 +214,21 @@ object RomLibraryIndex {
         val trimmed = profileName.trim()
         if (trimmed.isEmpty() || trimmed.equals("Unsupported ROM", ignoreCase = true)) return null
         return trimmed
+    }
+
+    /** Names of the bundled `vanilla_*` profiles; the scan keeps only a ROM's profile name. */
+    internal val VANILLA_PROFILE_NAMES = setOf(
+        "Pokemon Ruby", "Pokemon Sapphire", "Pokemon Emerald", "Pokemon FireRed", "Pokemon LeafGreen"
+    )
+
+    /**
+     * Whether a ROM was recognized as an original game or as a hack. A ROM recognized by its base
+     * game alone, without a profile, is an expanded image of that game: a hack DualDex has no name for.
+     */
+    fun profileGroup(status: RomCompatibilityStatus?, profileName: String): LibraryProfileFilter? = when {
+        status == null || status == RomCompatibilityStatus.UNSUPPORTED -> null
+        profileName.trim() in VANILLA_PROFILE_NAMES -> LibraryProfileFilter.VANILLA
+        else -> LibraryProfileFilter.ROM_HACKS
     }
 
     fun formatLastPlayed(

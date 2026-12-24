@@ -1580,6 +1580,20 @@ Java_com_dualdex_emulator_LibretroHost_nativeFlushSaveRam(JNIEnv* env, jobject t
 }
 
 JNIEXPORT jboolean JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeSetCoreOption(JNIEnv* env, jobject thiz, jstring key,
+                                                           jstring value) {
+    (void)thiz;
+    if (!key || !value) return JNI_FALSE;
+    const char* key_str = (*env)->GetStringUTFChars(env, key, NULL);
+    if (!key_str) return JNI_FALSE;
+    const char* value_str = (*env)->GetStringUTFChars(env, value, NULL);
+    bool ok = value_str && libretro_host_set_core_option(key_str, value_str);
+    if (value_str) (*env)->ReleaseStringUTFChars(env, value, value_str);
+    (*env)->ReleaseStringUTFChars(env, key, key_str);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
 Java_com_dualdex_emulator_LibretroHost_nativeUnloadRom(JNIEnv* env, jobject thiz) {
     (void)env;
     (void)thiz;
@@ -1592,6 +1606,13 @@ Java_com_dualdex_emulator_LibretroHost_nativeGetSaveRamSize(JNIEnv* env, jobject
     (void)env;
     (void)thiz;
     return (jlong)libretro_host_get_save_ram_size();
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_dualdex_emulator_LibretroHost_nativeGetRtcSize(JNIEnv* env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    return (jlong)libretro_host_get_rtc_size();
 }
 
 JNIEXPORT jlong JNICALL

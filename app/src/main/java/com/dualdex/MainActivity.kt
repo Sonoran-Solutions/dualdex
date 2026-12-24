@@ -43,6 +43,7 @@ import com.dualdex.companion.ui.BattleGlanceHudView
 import com.dualdex.companion.ui.CompanionScreenView
 import com.dualdex.companion.ui.DualDexComponents
 import com.dualdex.companion.ui.DualDexTheme
+import com.dualdex.companion.ui.SaveStateScreenView
 import com.dualdex.emulator.AudioDriver
 import com.dualdex.emulator.CoreLocator
 import com.dualdex.emulator.CoreOwner
@@ -68,6 +69,7 @@ import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibilityMessages
 import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
+import com.dualdex.settings.DisplayAudioBinding
 import com.dualdex.settings.RewindHotkey
 import com.dualdex.settings.SettingsManager
 import com.dualdex.settings.TriggerShortcutMode
@@ -112,6 +114,20 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private val loadedProfiles: List<RomHackProfile> get() = session.loadedProfiles
     private val audioDriver: AudioDriver get() = session.audioDriver
     private var romScanJob: kotlinx.coroutines.Job? = null
+    private val displayAudioBinding by lazy {
+        DisplayAudioBinding(
+            settings = settingsManager,
+            core = LibretroCoreCoordinator.defaultInstance,
+            audioDriver = audioDriver,
+            setConsoleShader = { shader -> emulatorView?.setConsoleShader(shader) },
+            setIntegerScaling = { enabled -> emulatorView?.setIntegerScaling(enabled) },
+            runOffMainThread = { work ->
+                lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching(work).onFailure { Log.w("DualDex", "Display setting not applied: ${it.message}") }
+                }
+            }
+        )
+    }
     private val holdSpeedState get() = session.holdSpeedState
 
     /** The one content view; its game pane is attached once and never reparented. */
@@ -1003,6 +1019,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             // 6. Setup display UI
             DualDexTheme.style = settingsManager.companionVisualStyle
             setContentView(buildAdaptiveRoot())
+            // Before any companion is built: both screens' settings and save pickers go through these.
+            displayAudioBinding.install()
+            SaveStateScreenView.hostPickerRegistry = activityResultRegistry
             setupDisplays()
             syncEffectiveRewindBinding(syncCoordinatorRewindFlag = false)
 
@@ -1866,6 +1885,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         com.dualdex.library.PatchFlow.pickPatchRequest = null
         com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = null
         SaveBackupExporter.requestBackupExport = null
+        displayAudioBinding.release()
+        if (SaveStateScreenView.hostPickerRegistry === activityResultRegistry) SaveStateScreenView.hostPickerRegistry = null
         session.inputManager.onShortcut = null
         session.inputManager.onTriggerHold = null
         session.inputManager.onChord = null

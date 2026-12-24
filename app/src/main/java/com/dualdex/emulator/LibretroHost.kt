@@ -15,8 +15,13 @@ object LibretroHost {
 
     external fun nativeLoadCore(coreLibPath: String): Boolean
     external fun nativeLoadRom(romPath: String): Boolean
+    /** Overrides a core option until the core is cleaned up. The core sees the change on its next frame. */
+    external fun nativeSetCoreOption(key: String, value: String): Boolean
     external fun nativeUnloadRom(): Boolean
+    /** Battery RAM alone; the `.sav` this cartridge writes is this followed by [nativeGetRtcSize]. */
     external fun nativeGetSaveRamSize(): Long
+    /** RTC block of an MBC3 clock cartridge, else 0. */
+    external fun nativeGetRtcSize(): Long
     external fun nativeGetSaveStateSize(): Long
     external fun nativeStepFrame()
     external fun nativeSetInputButtons(buttonMask: Int)

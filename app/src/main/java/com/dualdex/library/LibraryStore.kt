@@ -9,6 +9,9 @@ import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.settings.SettingsManager
+import com.dualdex.settings.safeBoolean
+import com.dualdex.settings.safeString
+import com.dualdex.settings.safeStringSet
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,21 +36,21 @@ class LibraryPrefs internal constructor(
     }
 
     fun isHidden(uri: String) = uri in hidden()
-    fun hidden(): Set<String> = prefs.getStringSet("hidden", emptySet()).orEmpty()
+    fun hidden(): Set<String> = prefs.safeStringSet("hidden")
     fun setHidden(uri: String, hide: Boolean) {
         val next = hidden().toMutableSet().apply { if (hide) add(uri) else remove(uri) }
         editIfWritable { putStringSet("hidden", next) }
     }
 
     /** Pinned ROMs, keyed like last-played times; see [RomLibraryIndex.withFavorite]. */
-    fun favorites(): Set<String> = prefs.getStringSet(KEY_FAVORITES, emptySet()).orEmpty()
+    fun favorites(): Set<String> = prefs.safeStringSet(KEY_FAVORITES)
     fun isFavorite(uri: String, sha256: String?): Boolean = RomLibraryIndex.isFavorite(favorites(), uri, sha256)
     fun setFavorite(uri: String, sha256: String?, favorite: Boolean) {
         val next = RomLibraryIndex.withFavorite(favorites(), uri, sha256, favorite)
         editIfWritable { putStringSet(KEY_FAVORITES, next) }
     }
 
-    fun customName(uri: String): String? = prefs.getString("name:$uri", null)
+    fun customName(uri: String): String? = prefs.safeString("name:$uri", null)
     fun setCustomName(uri: String, name: String?) {
         editIfWritable {
             if (name.isNullOrBlank()) remove("name:$uri") else putString("name:$uri", name.trim())
@@ -55,14 +58,14 @@ class LibraryPrefs internal constructor(
     }
 
     /** Explicit "play anyway" acknowledgement for an unsupported ROM, keyed by SHA-256. */
-    fun isUnsupportedAccepted(sha256: String) = prefs.getBoolean("accept:$sha256", false)
+    fun isUnsupportedAccepted(sha256: String) = prefs.safeBoolean("accept:$sha256", false)
     fun acceptUnsupported(sha256: String) {
         editIfWritable { putBoolean("accept:$sha256", true) }
     }
 
     /** User-supplied SteamGridDB API key. Stored only in app-private prefs; never bundled. */
     var steamGridDbKey: String?
-        get() = prefs.getString("steamgriddb_key", null)
+        get() = prefs.safeString("steamgriddb_key", null)
         set(value) {
             editIfWritable {
                 if (value.isNullOrBlank()) remove("steamgriddb_key") else putString("steamgriddb_key", value.trim())
@@ -70,13 +73,13 @@ class LibraryPrefs internal constructor(
         }
 
     fun lastPlayedAtMs(uriString: String, sha256: String? = null): Long? {
-        val map = RomLibraryIndex.parseLastPlayedMap(prefs.getString(KEY_LAST_PLAYED_MAP, null))
+        val map = RomLibraryIndex.parseLastPlayedMap(prefs.safeString(KEY_LAST_PLAYED_MAP, null))
         return RomLibraryIndex.lookupLastPlayed(map, uriString, sha256)
     }
 
     fun recordLastPlayed(uriString: String, sha256: String?, playedAtMs: Long) {
         if (isReadOnly() || playedAtMs <= 0L) return
-        val existing = RomLibraryIndex.parseLastPlayedMap(prefs.getString(KEY_LAST_PLAYED_MAP, null))
+        val existing = RomLibraryIndex.parseLastPlayedMap(prefs.safeString(KEY_LAST_PLAYED_MAP, null))
         val updated = RomLibraryIndex.withRecordedLastPlayed(existing, uriString, sha256, playedAtMs)
         editIfWritable {
             putString(KEY_LAST_PLAYED_MAP, RomLibraryIndex.encodeLastPlayedMap(updated))
@@ -84,7 +87,7 @@ class LibraryPrefs internal constructor(
     }
 
     fun persistedRomUris(): List<String> =
-        RomLibraryIndex.parsePersistedUriList(prefs.getString(KEY_PERSISTED_ROM_URIS, null))
+        RomLibraryIndex.parsePersistedUriList(prefs.safeString(KEY_PERSISTED_ROM_URIS, null))
 
     fun addPersistedRomUri(uriString: String) {
         val trimmed = uriString.trim()

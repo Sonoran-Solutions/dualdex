@@ -13,22 +13,23 @@ import java.util.zip.CRC32
  * Clean-room IPS (`PATCH`…`EOF`) and IPS32 (`IPS32`…`EEOF`) decoder.
  *
  * A record is a big-endian offset (3 bytes for IPS, 4 for IPS32), a 2-byte length and that many
- * bytes; length 0 means a 2-byte run length and one fill byte. IPS may add a 3-byte final size
- * after `EOF`, which shortens the output.
+ * bytes; length 0 means a 2-byte run length and one fill byte. A final size as wide as an offset may
+ * follow the end marker, which shortens the output.
  *
  * The format stores no checksums and does not say which ROM it is for, so the structure is all
  * that can be verified: every record is checked before the output is allocated, and the caller
  * must have the user name the base ROM.
  */
 object IpsPatcher {
-    private class Layout(val offsetBytes: Int, val endMarker: Long, val allowsFinalSize: Boolean)
+    /** [offsetBytes] is also the width of the optional final size. */
+    private class Layout(val offsetBytes: Int, val endMarker: Long)
 
-    /** [extent] is the end of the furthest write; [finalSize] is the optional size after `EOF`. */
+    /** [extent] is the end of the furthest write; [finalSize] is the optional size after the end marker. */
     private class Scan(val extent: Int, val finalSize: Int?)
 
     private fun layoutOf(format: PatchFormat): Layout = when (format) {
-        PatchFormat.IPS -> Layout(offsetBytes = 3, endMarker = 0x454F46, allowsFinalSize = true)
-        PatchFormat.IPS32 -> Layout(offsetBytes = 4, endMarker = 0x45454F46, allowsFinalSize = false)
+        PatchFormat.IPS -> Layout(offsetBytes = 3, endMarker = 0x454F46)
+        PatchFormat.IPS32 -> Layout(offsetBytes = 4, endMarker = 0x45454F46)
         PatchFormat.BPS, PatchFormat.UPS -> throw PatchException("${format.name} is not an IPS format.")
     }
 
@@ -120,7 +121,7 @@ object IpsPatcher {
         fun fill(offset: Int, length: Int, value: Byte)
     }
 
-    /** Feeds each record to [sink] and returns the final size after `EOF`, if there is one. */
+    /** Feeds each record to [sink] and returns the final size after the end marker, if there is one. */
     private fun readRecords(reader: IpsReader, format: PatchFormat, sink: RecordSink): Int? {
         val layout = layoutOf(format)
         for (expected in format.magic) {
@@ -144,7 +145,14 @@ object IpsPatcher {
         }
         return when {
             reader.remaining == 0L -> null
-            layout.allowsFinalSize && reader.remaining == 3L -> reader.number(3).toInt()
+            reader.remaining == layout.offsetBytes.toLong() -> {
+                // Unsigned: compared before it is narrowed, so four bytes cannot turn negative.
+                val size = reader.number(layout.offsetBytes)
+                if (size > RomPatcher.MAX_ROM_BYTES) {
+                    throw PatchException("IPS final size is larger than the ${RomPatcher.MAX_ROM_BYTES / (1024 * 1024)} MiB ROM limit.")
+                }
+                size.toInt()
+            }
             else -> throw PatchException("${format.name} patch has unexpected data after its end marker.")
         }
     }

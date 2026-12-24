@@ -45,7 +45,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -55,6 +54,22 @@ data class PendingSlotOverwrite(
     val slotIndex: Int,
     val existingFormattedDate: String
 )
+
+/**
+ * Where a save screen registers its archive pickers, and under which keys.
+ *
+ * Both displays use the same Activity's registry, and while the companion moves between them both
+ * screens are attached for a moment. With shared keys the one going away would unregister the
+ * pickers of the one that stays.
+ */
+internal class ArchivePickerHost private constructor(val registry: ActivityResultRegistry, val keyPrefix: String) {
+    companion object {
+        /** [own] is the registry of the Activity the screen is in; [host] the one supplied to a second display. */
+        fun select(own: ActivityResultRegistry?, host: ActivityResultRegistry?): ArchivePickerHost? =
+            own?.let { ArchivePickerHost(it, "save_archive") }
+                ?: host?.let { ArchivePickerHost(it, "save_archive_secondary") }
+    }
+}
 
 /**
  * Pure-JVM state machine for inline `#178`-safe save-slot overwrite confirmations.
@@ -197,7 +212,7 @@ class SaveStateScreenView(
 
     private val saveStateManager = SaveStateManager.getInstance(context)
     private val settingsManager = SettingsManager(context)
-    private val undoManager = SaveStateUndoManager(saveStateManager) { settingsManager.isSchemaReadOnly }
+    private val undoManager = SaveStateUndoManager(saveStateManager)
     private val thumbnailStore = SaveStateThumbnailStore(saveStateManager.canonicalBaseDirPath())
     private var viewScope: CoroutineScope? = null
     private val busyDependentButtons = mutableListOf<Pair<TextView, Boolean>>()
@@ -859,15 +874,14 @@ class SaveStateScreenView(
     }
 
     private fun registerArchivePickers() {
-        val registry = hostPickerRegistry
-            ?: generateSequence(context) { (it as? ContextWrapper)?.baseContext }
-                .filterIsInstance<ComponentActivity>().firstOrNull()?.activityResultRegistry
-            ?: return
-        exportArchiveLauncher = registry.register(
-            "save_archive_export", ActivityResultContracts.CreateDocument("application/zip")
+        val activity = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<ComponentActivity>().firstOrNull()
+        val host = ArchivePickerHost.select(activity?.activityResultRegistry, hostPickerRegistry) ?: return
+        exportArchiveLauncher = host.registry.register(
+            "${host.keyPrefix}_export", ActivityResultContracts.CreateDocument("application/zip")
         ) { uri -> if (uri != null) exportArchive(uri) }
-        importArchiveLauncher = registry.register(
-            "save_archive_import", ActivityResultContracts.OpenDocument()
+        importArchiveLauncher = host.registry.register(
+            "${host.keyPrefix}_import", ActivityResultContracts.OpenDocument()
         ) { uri -> if (uri != null) inspectArchive(uri) }
     }
 
@@ -878,23 +892,8 @@ class SaveStateScreenView(
             return
         }
         performDetailedOperation("Save archive exported", UserFacingErrorMapper.ErrorOperation.EXPORT_BATTERY_SAVE) {
-            val sav = ByteArrayOutputStream()
-            if (!saveStateManager.exportBatterySave(identity, sav)) {
-                return@performDetailedOperation SaveOpOutcome(false, UserFacingErrorMapper.batterySaveExportFailed())
-            }
-            val archive = ByteArrayOutputStream()
-            UnifiedSaveArchive.write(
-                archive,
-                UnifiedSaveArchive.Contents(
-                    identity.sha256, System.currentTimeMillis(), sav.toByteArray(),
-                    UnifiedSaveArchive.readRtc(saveStateManager.canonicalRomDirPath(identity))
-                )
-            )
             // "wt": a longer file being replaced must not keep its old tail.
-            val out = context.contentResolver.openOutputStream(uri, "wt")
-                ?: return@performDetailedOperation SaveOpOutcome(false, UserFacingErrorMapper.batterySaveExportFailed())
-            out.use { it.write(archive.toByteArray()) }
-            SaveOpOutcome(true)
+            saveStateManager.exportSaveArchive(identity) { context.contentResolver.openOutputStream(uri, "wt") }
         }
     }
 
@@ -924,14 +923,7 @@ class SaveStateScreenView(
             "Save archive imported. The game restarted with it.",
             UserFacingErrorMapper.ErrorOperation.IMPORT_BATTERY_SAVE
         ) {
-            val outcome = saveStateManager.importBatterySaveDetailed(identity, contents.batterySav.inputStream())
-            if (outcome.success && contents.rtc != null &&
-                !UnifiedSaveArchive.writeRtc(saveStateManager.canonicalRomDirPath(identity), contents.rtc)
-            ) {
-                SaveOpOutcome(true, "Battery save imported, but its clock file could not be stored.")
-            } else {
-                outcome
-            }
+            saveStateManager.importSaveArchive(identity, contents)
         }
     }
 

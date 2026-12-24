@@ -1,15 +1,16 @@
 package com.dualdex.guide
 
 /**
- * Clean-room, hint-first progression catalogs for the verified primary profiles.
+ * Clean-room, hint-first progression catalogs: FireRed, Emerald and H&S here, DS games in [NdsGuideCatalog].
  *
  * All text is original, concise reference metadata written for DualDex; nothing is copied from
  * game scripts, ROM data dumps, or third-party guides. Hints stay spoiler-light (type specialty,
  * method kind, where to look); answers carry the exact facts.
  *
  * Catalogs are keyed by the exact `(profileId, gameId)` pair from `assets/profiles/<id>.json`.
- * Anything else (ROM hacks sharing a base game, unverified profiles, mismatched game ids) gets no
- * catalog, so a FireRed guide can never surface on Ghost Grey or another FireRed-based hack.
+ * Anything else (ROM hacks without a catalog of their own, mismatched game ids) gets none, so a
+ * FireRed guide can never surface on Ghost Grey, nor a Platinum guide on Renegade Platinum. Having a
+ * catalog does not make a profile verified; [supportedCatalogFor] still hides it until the ROM is.
  */
 object GuideCatalog {
     const val FIRERED_PROFILE_ID = "vanilla_firered"
@@ -20,13 +21,23 @@ object GuideCatalog {
     /** Matches `heart_and_soul.json` and `CompanionViewModel.HNS_GAME_ID` (6 is Ghost Grey). */
     const val HNS_GAME_ID = 8
 
-    /** Exact-pair lookup; `null` means no verified guide exists for this profile. */
+    /** Exact-pair lookup; `null` means no guide exists for this profile. */
     fun catalogFor(profileId: String, gameId: Int): List<GuideEntry>? = when {
         profileId == FIRERED_PROFILE_ID && gameId == FIRERED_GAME_ID -> fireRed
         profileId == EMERALD_PROFILE_ID && gameId == EMERALD_GAME_ID -> emerald
         profileId == HNS_PROFILE_ID && gameId == HNS_GAME_ID -> heartAndSoul
-        else -> null
+        else -> NdsGuideCatalog.catalogFor(profileId, gameId)
     }
+
+    /**
+     * Level caps in the order the bosses are fought, League and other checkpoints included. Empty when
+     * [catalogFor] has no catalog for the pair.
+     */
+    fun levelCapsFor(profileId: String, gameId: Int): List<BossLevelCap> =
+        catalogFor(profileId, gameId).orEmpty().mapNotNull { entry ->
+            val cap = entry.levelCap ?: return@mapNotNull null
+            BossLevelCap(entry.id, entry.title, entry.badgeIndex, cap, NdsGuideCatalog.levelCapNote(profileId))
+        }
 
     val fireRed: List<GuideEntry> by lazy { fireRedEntries() }
     val emerald: List<GuideEntry> by lazy { emeraldEntries() }
@@ -46,7 +57,7 @@ object GuideCatalog {
         spoilers: Set<Int> = emptySet()
     ) = GuideEntry(id, GuidePage.HERE, kind, title, hint, answer, areaNames = areas, spoilerSpeciesDexIds = spoilers)
 
-    private fun boss(
+    internal fun boss(
         id: String,
         badgeIndex: Int?,
         title: String,
@@ -54,14 +65,15 @@ object GuideCatalog {
         hint: String,
         answer: String,
         levelCap: Int?,
-        spoilers: Set<Int>
+        spoilers: Set<Int>,
+        isLeague: Boolean = false
     ) = GuideEntry(
         id, GuidePage.NEXT_BOSS, GuideEntryKind.BOSS, title, hint, answer,
         areaNames = setOfNotNull(area), badgeIndex = badgeIndex, levelCap = levelCap,
-        spoilerSpeciesDexIds = spoilers
+        spoilerSpeciesDexIds = spoilers, isLeagueMilestone = isLeague
     )
 
-    private fun evo(
+    internal fun evo(
         id: String,
         species: String,
         dex: Int,
@@ -73,13 +85,13 @@ object GuideCatalog {
         requiredSpeciesDex = dex, spoilerSpeciesDexIds = spoilers
     )
 
-    private fun tip(id: String, title: String, hint: String, answer: String) =
-        GuideEntry(id, GuidePage.TIPS, GuideEntryKind.TIP, title, hint, answer)
+    internal fun tip(id: String, title: String, hint: String, answer: String, spoilers: Set<Int> = emptySet()) =
+        GuideEntry(id, GuidePage.TIPS, GuideEntryKind.TIP, title, hint, answer, spoilerSpeciesDexIds = spoilers)
 
-    private const val STONE = "Evolution stone"
-    private const val LEVEL = "Level-up"
-    private const val FRIENDSHIP = "Friendship"
-    private const val TRADE = "Link trade"
+    internal const val STONE = "Evolution stone"
+    internal const val LEVEL = "Level-up"
+    internal const val FRIENDSHIP = "Friendship"
+    internal const val TRADE = "Link trade"
 
     // ---------------------------------------------------------------------------------------------
     // FireRed (Gen III Kanto)
@@ -185,7 +197,7 @@ object GuideCatalog {
         boss("frlg.boss.league", null, "Elite Four & Champion", "Indigo Plateau",
             "Five battles in a row with no healing trips: Ice, Fighting, Ghost, Dragon, then your rival. Stock Full Restores and Revives.",
             "Lorelei (Ice, ace Lapras Lv.56), Bruno (Fighting, ace Machamp Lv.58), Agatha (Ghost, ace Gengar Lv.60), Lance (Dragon, ace Dragonite Lv.62), then the Champion rival whose ace is the starter that beats yours, Lv.63. Level cap: Lv.63.",
-            63, setOf(131, 68, 94, 149)),
+            63, setOf(131, 68, 94, 149), isLeague = true),
 
         // EVOLUTIONS
         evo("frlg.evo.bulbasaur", "Bulbasaur", 1, LEVEL,
@@ -325,7 +337,7 @@ object GuideCatalog {
         boss("em.boss.league", null, "Elite Four & Champion Wallace", "Ever Grande City",
             "Five battles back to back: Dark, Ghost, Ice, Dragon, then a Water-focused Champion. Bring Electric and Grass coverage and plenty of healing.",
             "Sidney (Dark, ace Absol Lv.49), Phoebe (Ghost, ace Dusclops Lv.51), Glacia (Ice, ace Walrein Lv.53), Drake (Dragon, ace Salamence Lv.55), Champion Wallace (ace Milotic Lv.58; also Wailord, Tentacruel, Ludicolo, Whiscash, Gyarados). Level cap: Lv.58.",
-            58, setOf(359, 356, 365, 373, 350, 321, 73, 272, 340, 130)),
+            58, setOf(359, 356, 365, 373, 350, 321, 73, 272, 340, 130), isLeague = true),
 
         // EVOLUTIONS
         evo("em.evo.treecko", "Treecko", 252, LEVEL,
@@ -461,7 +473,7 @@ object GuideCatalog {
         boss("hns.boss.league", null, "Johto League", "Indigo Plateau",
             "Five battles in a row: Psychic, Poison, Fighting, Dark, then a Dragon Champion. Ice moves and healing items are key.",
             "Will (Psychic), Koga (Poison), Bruno (Fighting), Karen (Dark), then Champion Lance with several Dragonite. $HNS_DISCLAIMER",
-            null, setOf(149)),
+            null, setOf(149), isLeague = true),
         boss("hns.boss.kanto", null, "Kanto post-game", null,
             "After the League, a second region opens with eight more Gyms and a legendary final challenge.",
             "Sail to Kanto, earn its eight badges, then challenge Red atop Mt. Silver. Expect the hardest fights in the game. $HNS_DISCLAIMER",

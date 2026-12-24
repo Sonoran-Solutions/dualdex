@@ -64,11 +64,17 @@ typedef enum {
 typedef enum {
     DUALDEX_CORE_UNKNOWN = 0,
     DUALDEX_CORE_MGBA = 1,
-    DUALDEX_CORE_OTHER = 2
+    DUALDEX_CORE_OTHER = 2,
+    DUALDEX_CORE_MELONDSDS = 3
 } DualDexCoreId;
 
 /** GBA EWRAM size mGBA really backs RETRO_MEMORY_SYSTEM_RAM with in GBA mode. */
 #define DUALDEX_MGBA_GBA_EWRAM_BYTES 0x40000u
+
+/** DS main RAM, [0x02000000, 0x02400000). It overlaps the start of GBA EWRAM, which is 256 KiB. */
+#define DUALDEX_NDS_MAIN_RAM_BASE  0x02000000u
+#define DUALDEX_NDS_MAIN_RAM_BYTES 0x00400000u
+#define DUALDEX_NDS_MAIN_RAM_END   (DUALDEX_NDS_MAIN_RAM_BASE + DUALDEX_NDS_MAIN_RAM_BYTES)
 
 typedef struct {
     DualDexSystemId system_id;
@@ -76,6 +82,7 @@ typedef struct {
     bool   supports_gba_ewram_direct;  // RETRO_MEMORY_SYSTEM_RAM is GBA EWRAM
     bool   supports_gba_address_map;   // libretro_host_read_gba_address() is meaningful
     bool   supports_gb_wram_banks;     // GB/GBC banked WRAM semantics apply
+    bool   supports_nds_main_ram;      // libretro_host_read_nds_main_ram() is meaningful
     size_t expected_system_ram_bytes;  // 0x40000 GBA, 0x2000 GB, 0x8000 GBC, 0x400000 NDS, 0 unknown
     bool   apply_mgba_gba_ewram_size_workaround; // only GBA + mGBA
 } DualDexMemoryCapabilities;
@@ -83,7 +90,10 @@ typedef struct {
 /** System from a ROM path's extension (.gba/.gb/.gbc/.nds, case-insensitive); UNKNOWN otherwise. */
 DualDexSystemId libretro_host_detect_system_from_path(const char* rom_file_path);
 
-/** MGBA when the name/path contains "mgba" (case-insensitive), OTHER for any other name, UNKNOWN for NULL/empty. */
+/**
+ * MGBA when the name/path contains "mgba", MELONDSDS for "melonDS DS" or "melondsds" (both
+ * case-insensitive), OTHER for any other name, UNKNOWN for NULL/empty.
+ */
 DualDexCoreId libretro_host_detect_core_from_name(const char* core_name_or_path);
 
 /** System of the loaded ROM (UNKNOWN when nothing is loaded). */
@@ -104,25 +114,76 @@ DualDexMemoryCapabilities libretro_host_get_memory_capabilities(void);
 /**
  * Size of the EWRAM block that may be dereferenced through @p raw_ptr.
  *
- * Returns 0 (refuse) unless @p system_id is GBA and @p raw_ptr is non-NULL. The 0x40000 floor
- * that works around mGBA reporting the GB WRAM size for RETRO_MEMORY_SYSTEM_RAM is applied only
- * for GBA + mGBA; any other GBA core's @p reported_size is returned unchanged.
+ * Returns 0 (refuse) unless @p system_id is GBA and @p raw_ptr is non-NULL. mGBA reports the GB
+ * WRAM size for RETRO_MEMORY_SYSTEM_RAM whatever it emulates, and @p system_id is only the
+ * frontend's (file name) opinion, so for GBA + mGBA the 0x40000 floor applies only when
+ * @p mapped_ewram, the backing of the full 256 KiB at 0x02000000 in the core's own memory map
+ * (NULL when it published none), is that same block; otherwise the read is refused. Any other GBA
+ * core's @p reported_size is returned unchanged.
  */
 size_t libretro_host_effective_ewram_size(DualDexSystemId system_id, DualDexCoreId core_id,
-                                          const void* raw_ptr, size_t reported_size);
+                                          const void* raw_ptr, size_t reported_size,
+                                          const void* mapped_ewram);
 
 /**
- * Initialize the Libretro host and load the core from shared library path (e.g. mgba_libretro.so).
+ * The active system when the running core's own evidence agrees with it, else UNKNOWN. The core
+ * picks its hardware from the ROM contents, so a Game Boy ROM named `.bin` is active as GBA but
+ * never confirmed. Evidence is the published memory map, or, before the core publishes one (mGBA
+ * does on its first frame or serialize call), the native geometry reported at load. NDS needs all
+ * 4 MiB of main RAM: in the published map, or, from a core that published none, as
+ * RETRO_MEMORY_SYSTEM_RAM. A map that covers those 4 MiB in turn never confirms GBA.
  */
+DualDexSystemId libretro_host_get_confirmed_system(void);
+
+/**
+ * Make the core at @p core_lib_path the running one. A core already loaded from that path is kept;
+ * any other is first unloaded with libretro_host_unload_core(). On failure no core is loaded. The
+ * system and save directories have to be set before this call: melonDS DS reads them during it.
+ */
+bool libretro_host_load_core(const char* core_lib_path);
+
+/** Same as libretro_host_load_core(). */
 bool libretro_host_init(const char* core_lib_path);
 
 /**
- * Load a ROM file into the emulator core.
+ * Unload the game and the core library. Nothing of the core survives: its memory map, last frame,
+ * options, timing, pixel format and function pointers are all reset, as is the input state. The
+ * system and save directories are kept for the next core.
+ */
+void libretro_host_unload_core(void);
+
+/**
+ * Load a ROM file into the emulator core. The system comes from the file extension
+ * (see libretro_host_detect_system_from_path()).
  */
 bool libretro_host_load_rom(const char* rom_file_path);
 
 /**
- * Unload currently loaded ROM from core.
+ * Load a ROM whose system the frontend already decided. The system is made active before
+ * retro_load_game, and GB/GBC loads first apply the mGBA defaults for that hardware
+ * (mgba_sgb_borders = OFF, mgba_gb_model = Game Boy / Game Boy Color). UNKNOWN falls back to
+ * extension detection. An out-of-range value, or a system the loaded core does not emulate (NDS on
+ * mGBA, anything else on melonDS DS), is refused before the current game is unloaded. NDS goes
+ * through libretro_host_load_game_path().
+ */
+bool libretro_host_load_rom_for_system(const char* rom_file_path, DualDexSystemId system_id);
+
+/** Largest file libretro_host_load_game_path() accepts, the largest DS card (512 MiB). */
+#define DUALDEX_MAX_GAME_PATH_BYTES (512 * 1024 * 1024)
+
+/**
+ * Load a large ROM by mapping the file read-only, so its bytes are never copied into a host buffer.
+ * @p rom_file_path must be absolute, have no ".." component, and name a regular file (not a symlink)
+ * of 1 byte to DUALDEX_MAX_GAME_PATH_BYTES. Anything else is refused before the current game is
+ * unloaded. @p system_id is treated as in libretro_host_load_rom_for_system(), and NDS loads first
+ * apply libretro_host_apply_nds_default_options(). A core that sets need_fullpath gets the checked path
+ * and no data instead of the mapping.
+ */
+bool libretro_host_load_game_path(const char* rom_file_path, DualDexSystemId system_id);
+
+/**
+ * Unload currently loaded ROM from core. Its last video frame is withdrawn with it and every button is
+ * released. melonDS DS keeps the battery of an unloaded game, so the next load reinitializes that core.
  */
 bool libretro_host_unload_rom(void);
 
@@ -143,8 +204,11 @@ bool libretro_host_is_ra_hardcore_protected(void);
  */
 bool libretro_host_get_video_frame(EmulatorVideoFrame* out_frame);
 
-/** Byte capacity of the host framebuffer that core frames are copied into (512 x 512 x 4). */
-#define DUALDEX_VIDEO_FRAME_CAPACITY_BYTES (512u * 512u * 4u)
+/**
+ * Byte capacity of the host framebuffer that core frames are copied into. The largest frame is both DS
+ * screens at 4x, 1024 x 1536 XRGB8888 (6 MiB). Mirrored by CoreVideoGeometry.MAX_FRAME_BYTES.
+ */
+#define DUALDEX_VIDEO_FRAME_CAPACITY_BYTES (8u * 1024u * 1024u)
 
 /**
  * Overflow-safe geometry check for a frame of @p width x @p height in @p pixel_format
@@ -181,8 +245,35 @@ size_t libretro_host_get_audio_samples(int16_t* out_buffer, size_t max_samples);
  */
 void libretro_host_set_input_buttons(uint32_t button_mask);
 
+// ---------------------------------------------------------------------------
+// Nintendo DS input. Safe from any thread; only an NDS session reports any of it to its core.
+// Unloading the ROM or the core resets all three, and the buttons above.
+// ---------------------------------------------------------------------------
+
+/** Largest pointer coordinate; the libretro pointer spans [-DUALDEX_POINTER_MAX, DUALDEX_POINTER_MAX]. */
+#define DUALDEX_POINTER_MAX 0x7fff
+
+/**
+ * Touch position (RETRO_DEVICE_POINTER, index 0). The coordinates span the whole video frame, both
+ * screens, so with the stacked layout the touch screen is y >= 0. -0x8000 is clamped to -0x7fff. A
+ * press released again before any frame ran is still reported for one frame.
+ */
+void libretro_host_set_pointer(int16_t x, int16_t y, bool pressed);
+
+/** Blow into the microphone for as long as this is on (RETRO_DEVICE_ID_JOYPAD_L3). */
+void libretro_host_set_mic_active(bool active);
+
+/**
+ * Close or open the lid. Cores only offer a toggle key, so the host presses it for one frame whenever
+ * the lid has to change: L2+Y on melonDS DS (the game sees that frame's Y press), R3 on other cores.
+ * Resetting the console opens the lid.
+ */
+void libretro_host_set_lid_closed(bool closed);
+bool libretro_host_is_lid_closed(void);
+
 /**
  * Get a direct pointer to the 256 KB EWRAM memory block for zero-copy Pokemon parsing.
+ * NULL until the core itself confirms a GBA session (see libretro_host_get_confirmed_system()).
  */
 uint8_t* libretro_host_get_ewram(size_t* out_size);
 
@@ -221,6 +312,36 @@ typedef struct {
  * @return true only when the whole request was satisfied from a single mapped region.
  */
 bool libretro_host_read_gba_address(uint32_t address, void* out, size_t length);
+
+/** Linear addresses of CGB WRAM banks 2..7 (0x1000 bytes each) in mGBA's published map. */
+#define DUALDEX_CGB_WRAM_BANK2_BASE 0x10000u
+#define DUALDEX_CGB_WRAM_BANKS_END  0x16000u
+
+/**
+ * Read @p length bytes of physical GB/GBC work RAM through the core-published map:
+ *   0x0C000..0x0CFFF  WRAM bank 0
+ *   0x0D000..0x0DFFF  physical WRAM bank 1, never whichever bank SVBK currently selects
+ *   0x10000..0x15FFF  CGB WRAM banks 2..7 (GBC sessions only)
+ *
+ * Fails closed (false, @p out untouched) unless a GB/GBC session is active, for any other
+ * address, for a read that crosses a 0x1000 bank boundary, for an unmapped bank, and when the
+ * only region covering the address is a CPU-switched window.
+ */
+bool libretro_host_read_gb_wram(uint32_t address, void* out, size_t length);
+
+/**
+ * Read any address the GB/GBC core mapped (WRAM as above, plus HRAM, cartridge RAM, I/O, ...).
+ * Echo RAM (0xE000..0xFDFF) is only readable if the core maps it. Fails closed for unmapped
+ * addresses and for every non-GB/GBC session.
+ */
+bool libretro_host_read_gb_address(uint32_t address, void* out, size_t length);
+
+/**
+ * Read @p len bytes of DS main RAM at @p addr, which must lie with the whole read inside
+ * [DUALDEX_NDS_MAIN_RAM_BASE, DUALDEX_NDS_MAIN_RAM_END); mirrors are not translated. Fails closed
+ * (false, @p out untouched) unless libretro_host_get_confirmed_system() is NDS.
+ */
+bool libretro_host_read_nds_main_ram(uint32_t addr, uint8_t* out, size_t len);
 
 /**
  * Classify one published descriptor for @p system_id from its geometry. GBA regions are FIXED;
@@ -308,9 +429,15 @@ bool libretro_host_load_save_ram(const char* save_path);
 bool libretro_host_flush_save_ram(const char* save_path);
 
 /**
- * Get active core cartridge battery save RAM size in bytes.
+ * Get active core cartridge battery save RAM size in bytes, without any RTC block.
  */
 size_t libretro_host_get_save_ram_size(void);
+
+/**
+ * Size in bytes of the cartridge's RTC block (48 for MBC3 RTC carts on mGBA), 0 without one.
+ * libretro_host_flush_save_ram() writes save RAM followed by this block.
+ */
+size_t libretro_host_get_rtc_size(void);
 
 /**
  * Get active core serialize state size in bytes.
@@ -386,7 +513,14 @@ bool libretro_host_set_save_directory(const char* dir_path);
 void libretro_host_apply_gb_default_options(const char* gb_model_value);
 
 /**
- * Unload ROM and core. Also resets core options and directories to their defaults.
+ * Fixed melonDS DS options: DS mode with built-in system files and direct boot, one stacked
+ * 256x384 layout without a gap, software renderer, touch input, "blow" microphone on hold, no
+ * network, no JIT. Applied when that core loads and again before every NDS game.
+ */
+void libretro_host_apply_nds_default_options(void);
+
+/**
+ * libretro_host_unload_core() plus clearing the system and save directories.
  */
 void libretro_host_cleanup(void);
 

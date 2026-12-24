@@ -30,8 +30,9 @@ data class SystemDescriptor(
     val rewindSupportedByDefault: Boolean,
     val rewindBudgetBytes: Long,
     /**
-     * Whether the bundled libretro core (mGBA only) can run this system. A recognized system that
-     * is not runnable is rejected before any ROM bytes are copied or the active game is unloaded.
+     * Whether DualDex has a libretro core for this system: mGBA for GBA, GB and GBC, melonDS DS for
+     * NDS. A recognized system that is not runnable is rejected before any ROM bytes are copied or
+     * the active game is unloaded, and so is one whose core file this build does not carry.
      */
     val emulationSupportedByBundledCore: Boolean
 ) {
@@ -112,8 +113,7 @@ data class SystemDescriptor(
                 maxSaveBytes = 8L * MIB,
                 rewindSupportedByDefault = false,
                 rewindBudgetBytes = 0L,
-                // DualDex bundles only mGBA; DS needs a separate core that is not shipped yet.
-                emulationSupportedByBundledCore = false
+                emulationSupportedByBundledCore = true
             )
         )
 

@@ -71,7 +71,8 @@ data class CalcParticipantState(
     val itemProvenance: CalcItemProvenance = CalcItemProvenance.MANUAL,
     /** True when an observed item ID was outside the exact H&S item domain. */
     val itemOutOfDomain: Boolean = false,
-    val unbound: CalcUnboundParticipant? = null
+    val unbound: CalcUnboundParticipant? = null,
+    val gen45: CalcGen45Participant? = null
 ) {
     companion object {
         /**
@@ -566,7 +567,8 @@ object CalcInputPreparation {
         itemId = itemId,
         itemProvenance = itemProvenance,
         itemOutOfDomain = itemOutOfDomain,
-        unbound = unbound
+        unbound = unbound,
+        gen45 = gen45
     )
 
     /**

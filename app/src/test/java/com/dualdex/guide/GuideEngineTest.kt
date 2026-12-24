@@ -124,6 +124,9 @@ class GuideEngineTest {
             GuidePage.values().forEach { page -> assertTrue(catalog.any { it.page == page }) }
             val gyms = catalog.filter { it.page == GuidePage.NEXT_BOSS && it.badgeIndex != null }
             assertEquals((0..7).toList(), gyms.map { it.badgeIndex })
+            // The League is the entry right after the last Gym.
+            val bosses = catalog.filter { it.page == GuidePage.NEXT_BOSS }
+            assertEquals(listOf(bosses[8]), catalog.filter { it.isLeagueMilestone })
             catalog.forEach { assertTrue(it.hint.isNotBlank() && it.answer.isNotBlank()) }
         }
         val allIds = catalogs.flatten().map { it.id }
@@ -186,6 +189,26 @@ class GuideEngineTest {
         val hnsDone = buildCards(GuidePage.NEXT_BOSS, hns.copy(badgeCount = 8), GuideRevealState())
         assertEquals("hns.boss.league", hnsDone.single { it.isNextBoss }.entry.id)
         assertFalse(hnsDone.first { it.entry.id == "hns.boss.kanto" }.isDone)
+    }
+
+    @Test
+    fun nextBossFollowsGymOrderWhenBadgeBitsDoNot() {
+        // Fantina's badge is bit 4 but is won third; Cyrus gives no badge and comes before Volkner.
+        val platinum = ctx("nds_platinum", gameId = 0)
+        fun done(context: GuideLiveContext) = buildCards(GuidePage.NEXT_BOSS, context, GuideRevealState())
+            .filter { it.isDone }.map { it.entry.id }
+        val three = listOf("pt.boss.roark", "pt.boss.gardenia", "pt.boss.fantina")
+        assertEquals("pt.boss.fantina", nextBossId(platinum.copy(badgeBits = 0b11)))
+        assertEquals("pt.boss.maylene", nextBossId(platinum.copy(badgeBits = 0b10011)))
+        assertEquals(three, done(platinum.copy(badgeBits = 0b10011)))
+        assertEquals("pt.boss.maylene", nextBossId(platinum.copy(badgeCount = 3)))
+        assertEquals(three, done(platinum.copy(badgeCount = 3)))
+        assertEquals("pt.boss.volkner", nextBossId(platinum.copy(badgeBits = 0x7F)))
+        assertEquals("pt.boss.league", nextBossId(platinum.copy(badgeBits = 0xFF)))
+        assertEquals("pt.boss.league", nextBossId(platinum.copy(badgeCount = 8)))
+        // A checkpoint can never be ticked, so it must not hold up the next Gym.
+        assertEquals("rp.boss.gardenia", nextBossId(ctx("nds_renegade_platinum", gameId = 0, badgeBits = 1)))
+        assertNull(nextBossId(ctx("nds_diamond", gameId = 0, badgeBits = 1)))
     }
 
     @Test

@@ -1639,6 +1639,49 @@ object CalcRequestBoundary {
     }
 
     /**
+     * Gen 4/5 authorization. A manual hypothetical needs no ROM. A live read needs the exact verified ROM
+     * and a profile whose layout is itself verified. In a battle the battle layout has to be proven as
+     * well, both sides have to be the active battlers, and a Gen 5 battle is always refused because no
+     * layout for it is known. Out of battle the absence has to be observed: a party record is wrong for
+     * a Pokemon that is fighting.
+     */
+    private fun authorizeGen45(
+        profile: RomHackProfile,
+        trust: RuntimeRomTrust?,
+        request: DamageCalculationRequest,
+        ruleset: CalcRuleset,
+        liveReadHint: Boolean,
+        activeBattle: Boolean,
+        battlePresence: com.dualdex.battle.BattlePresence?
+    ): CalcRequestOutcome {
+        val limitations = LinkedHashSet(request.preparationLimitations)
+        val participants = listOf(request.attacker, request.defender)
+        if (liveReadHint && !request.isFromLiveRead()) limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+        if (liveReadHint || request.isFromLiveRead()) {
+            val inBattle = activeBattle || battlePresence == com.dualdex.battle.BattlePresence.OBSERVED ||
+                participants.any { it.gen45?.isBattler == true }
+            val readable = Gen45CalcInputs.mayReadLive(profile, trust) && if (inBattle) {
+                profile.battleStateReadVerified && trust?.mayReadBattleState == true
+            } else {
+                battlePresence == com.dualdex.battle.BattlePresence.NOT_OBSERVED
+            }
+            if (!readable) limitations += CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
+            if (inBattle) {
+                limitations += CalcLimitation.GEN45_LIVE_EFFECTS_UNREAD
+                if (ruleset == CalcRuleset.GEN5_NDS) limitations += CalcLimitation.GEN45_GEN5_BATTLE_UNAVAILABLE
+                if (participants.any { it.origin != CalcInputOrigin.LIVE_READ || it.gen45?.isBattler != true }) {
+                    limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+                }
+            }
+        }
+        val verdict = CalcCapabilityPolicy.evaluate(
+            profile, trust, request.copy(preparationLimitations = limitations.toList())
+        )
+        val authorized = verdict.request ?: return CalcRequestOutcome.Refused(verdict)
+        return CalcRequestOutcome.Ready(authorized, verdict)
+    }
+
+    /**
      * The single authorization decision every entrypoint above funnels into.
      *
      * Trust and completeness are evaluated separately because they are separate defects with
@@ -1659,6 +1702,9 @@ object CalcRequestBoundary {
         liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null
     ): CalcRequestOutcome {
         val ruleset = CalcCapabilityPolicy.capabilityFor(profile)?.ruleset
+        if (ruleset != null && Gen45CalcInputs.isGen45(ruleset)) {
+            return authorizeGen45(profile, trust, request, ruleset, liveReadHint, activeBattle, battlePresence)
+        }
         if (ruleset == CalcRuleset.UNBOUND_CFRU) {
             val isLiveRead = liveReadHint || request.isFromLiveRead()
             val hasLiveSnapshots = livePlayerBattler != null || liveEnemyBattler != null

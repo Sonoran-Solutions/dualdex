@@ -29,6 +29,12 @@ data class RomIdentity(
         private const val DEFAULT_TITLE = "game"
         private const val DEFAULT_SHORT_HASH = "000000000000"
 
+        /** Files are hashed and copied through one buffer of this size, never read whole. */
+        internal const val HASH_CHUNK_BYTES = 64 * 1024
+
+        /** Largest image any supported system has (an NDS card); anything longer has no identity. */
+        internal const val MAX_ROM_BYTES = 512L * 1024 * 1024
+
         fun sanitizeTitle(title: String): String {
             val clean = title.trim()
                 .replace(Regex("[^a-zA-Z0-9_-]"), "_")
@@ -46,16 +52,21 @@ data class RomIdentity(
             )
         }
 
-        private fun MessageDigest.hexDigest(): String =
+        internal fun MessageDigest.hexDigest(): String =
             digest().joinToString("") { "%02x".format(it) }
 
         private fun hashFile(file: File, vararg algorithms: String): List<String> {
-            if (!file.exists() || file.length() == 0L) return algorithms.map { "" }
+            val noIdentity = algorithms.map { "" }
+            if (!file.exists() || file.length() == 0L || file.length() > MAX_ROM_BYTES) return noIdentity
             val digests = algorithms.map(MessageDigest::getInstance)
             FileInputStream(file).use { stream ->
-                val buffer = ByteArray(8192)
-                var bytesRead: Int
-                while (stream.read(buffer).also { bytesRead = it } != -1) {
+                val buffer = ByteArray(HASH_CHUNK_BYTES)
+                var total = 0L
+                while (true) {
+                    val bytesRead = stream.read(buffer)
+                    if (bytesRead < 0) break
+                    total += bytesRead
+                    if (total > MAX_ROM_BYTES) return noIdentity // grew while being read
                     digests.forEach { it.update(buffer, 0, bytesRead) }
                 }
             }
@@ -67,6 +78,7 @@ data class RomIdentity(
             return MessageDigest.getInstance(algorithm).apply { update(bytes) }.hexDigest()
         }
 
+        /** Blank for a missing, empty, or over-[MAX_ROM_BYTES] file. */
         fun calculateSha256(file: File): String = hashFile(file, "SHA-256").single()
         fun calculateSha256(bytes: ByteArray): String = hashBytes(bytes, "SHA-256")
         fun calculateMd5(file: File): String = hashFile(file, "MD5").single()

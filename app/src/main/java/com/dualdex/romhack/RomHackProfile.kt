@@ -1,5 +1,7 @@
 package com.dualdex.romhack
 
+import com.dualdex.community.CommunityManifestV1
+
 data class SpeciesOverride(
     val name: String,
     val type1: String,
@@ -65,8 +67,17 @@ data class RomHackProfile(
     val partySwitchVerified: Boolean = false,
     val partyActionMenuVerified: Boolean = false,
     val gameDataPackId: String? = null,
-    val schemaVersion: Int = CURRENT_SCHEMA_VERSION
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    /** The user-imported manifest this profile came from; null for every bundled profile. */
+    val communityManifest: CommunityManifestV1? = null
 ) {
+    /**
+     * True for user-imported metadata. [RuntimeRomTrust] and [RomCompatibility] refuse live memory
+     * for such a profile whatever its other flags say.
+     */
+    val isCommunityManifest: Boolean
+        get() = communityManifest != null
+
     fun isSupportedVanillaGen3(): Boolean =
         isVerified && memoryLayoutVerified && engine.equals("Vanilla", ignoreCase = true) && !hasPhysSpecSplit && customSpecies.isEmpty() && gameId in 1..5
 

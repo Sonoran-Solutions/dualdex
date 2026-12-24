@@ -873,6 +873,13 @@ class SettingsScreenView(
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
 
+        content.addView(
+            CommunityManifestsView(context, viewModel),
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = context.dp(DualDexTheme.Spacing.section)
+            }
+        )
+
         // 6. Controls Reference Section
         val controlsCard = DualDexComponents.surfaceCard(context, elevated = false).apply {
             addView(DualDexComponents.sectionTitle(context, "Controls"))

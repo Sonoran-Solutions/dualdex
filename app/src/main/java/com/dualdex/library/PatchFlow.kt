@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import com.dualdex.community.CommunityManifestRegistry
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackDetector
@@ -118,7 +119,7 @@ object PatchFlow {
                 sha256 = result.sha256,
                 stem = outputStem,
                 extension = extension
-            ) { ProfileLoader.loadProfilesFromAssets(context) }
+            ) { CommunityManifestRegistry.withCommunityProfiles(ProfileLoader.loadProfilesFromAssets(context)) }
             val linkedOutput = saveToFolder(context, root, outputStem, result.outputBytes, extension)
             if (linkedOutput != null) {
                 return Status.Saved(linkedOutput.first, linkedOutput.second, folder, compatibility, nextSaveId.incrementAndGet())

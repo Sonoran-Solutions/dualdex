@@ -86,7 +86,7 @@ class RomScanCache(private val file: File, profiles: List<RomHackProfile>) {
         // Profile order is significant: detection chooses the first matching profile.
         internal fun fingerprint(profiles: List<RomHackProfile>): String {
             val identity = JSONArray(profiles.map { p ->
-                JSONArray(listOf(
+                JSONArray(listOfNotNull(p.communityManifest?.digest) + listOf(
                     p.id, p.name, p.baseGame, JSONArray(p.headerTitles),
                     JSONArray(p.sha256Hashes.map { it.lowercase() }.sorted()), p.gameDataPackId,
                     p.isVerified, p.memoryLayoutVerified, p.interactiveControlsVerified,

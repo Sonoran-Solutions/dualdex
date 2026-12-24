@@ -1,5 +1,8 @@
 package com.dualdex.romhack
 
+import com.dualdex.community.CommunityManifestValidator
+import com.dualdex.system.SystemDescriptor
+import com.dualdex.system.SystemId
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
@@ -64,34 +67,95 @@ object RomHackDetector {
             sha256,
             profiles,
             preferredTitle ?: romFile.name,
-            romLength = romFile.length()
+            romLength = romFile.length(),
+            system = SystemDescriptor.fromFilename(romFile.name)?.id ?: SystemId.GBA
         )
     }
 
     /**
      * [romLength] is the real size of the whole ROM in bytes, as reported by its storage; null
      * means unknown and is treated as not retail-size (no vanilla profile by header or base game).
+     *
+     * Community profiles in [profiles] are consulted only after the bundled ones, wherever they
+     * appear in the list; see [detectCommunityManifest].
      */
     fun detectCompatibilityFromBytes(
         headerBytes: ByteArray,
         sha256: String = "",
         profiles: List<RomHackProfile>,
         fileName: String = "",
-        romLength: Long? = null
+        romLength: Long? = null,
+        system: SystemId = SystemDescriptor.fromFilename(fileName)?.id ?: SystemId.GBA
+    ): RomCompatibility {
+        val (community, bundled) = profiles.partition { it.isCommunityManifest }
+        val builtIn = detectBundledProfile(headerBytes, sha256, bundled, fileName, romLength)
+        return detectCommunityManifest(builtIn, headerBytes, sha256, community, fileName, system) ?: builtIn
+    }
+
+    /**
+     * The community profile for a ROM that bundled detection resolved to [builtIn], or null to keep
+     * [builtIn]. A bundled exact hash always wins. A community exact hash outranks only bundled
+     * *heuristics*, which are guesses from a name; community heuristics fill in when no bundled
+     * profile recognized the hack by name. The result is always
+     * [RomCompatibilityStatus.COMMUNITY_UNVERIFIED].
+     */
+    internal fun detectCommunityManifest(
+        builtIn: RomCompatibility,
+        headerBytes: ByteArray,
+        sha256: String,
+        profiles: List<RomHackProfile>,
+        fileName: String,
+        system: SystemId
+    ): RomCompatibility? {
+        if (builtIn.matchMethod == ProfileMatchMethod.EXACT_SHA256) return null
+        val candidates = profiles.filter { it.communityManifest?.console == system }
+
+        candidates.firstOrNull { p -> sha256.isNotBlank() && p.sha256Hashes.any { it.equals(sha256, ignoreCase = true) } }
+            ?.let { return RomCompatibility.communityUnverified(it, sha256, ProfileMatchMethod.EXACT_SHA256, builtIn) }
+        if (builtIn.matchMethod == ProfileMatchMethod.FILENAME_KEYWORD || builtIn.matchMethod == ProfileMatchMethod.HEADER_TITLE) {
+            return null
+        }
+
+        // The 0xA0 title and 0xAC code exist only in GBA cartridge headers.
+        val title = if (system == SystemId.GBA) gbaHeaderTitle(headerBytes) else ""
+        val code = if (system == SystemId.GBA) gbaGameCode(headerBytes) else ""
+        for (p in candidates) {
+            val romCode = p.communityManifest?.romCode
+            if (romCode != null && romCode != code) continue
+            val method = when {
+                p.headerTitles.any { keywordMatches(fileName, it) } -> ProfileMatchMethod.FILENAME_KEYWORD
+                p.headerTitles.any { keywordMatches(title, it) } -> ProfileMatchMethod.HEADER_TITLE
+                // A code alone identifies a hack only when it is not a retail game's code.
+                p.headerTitles.isEmpty() && romCode != null && !CommunityManifestValidator.isGenericRomCode(romCode) ->
+                    ProfileMatchMethod.HEADER_TITLE
+                else -> continue
+            }
+            return RomCompatibility.communityUnverified(p, sha256, method, builtIn)
+        }
+        return null
+    }
+
+    /** 12-byte ROM title at offset 0xA0 (160). */
+    private fun gbaHeaderTitle(headerBytes: ByteArray): String = headerAscii(headerBytes, 160 until 172)
+
+    /** 4-byte game code at offset 0xAC (172). */
+    private fun gbaGameCode(headerBytes: ByteArray): String = headerAscii(headerBytes, 172 until 176)
+
+    private fun headerAscii(headerBytes: ByteArray, range: IntRange): String =
+        if (headerBytes.size > range.last) {
+            String(headerBytes.sliceArray(range), Charsets.US_ASCII).trim().replace("\u0000", "")
+        } else ""
+
+    private fun detectBundledProfile(
+        headerBytes: ByteArray,
+        sha256: String,
+        profiles: List<RomHackProfile>,
+        fileName: String,
+        romLength: Long?
     ): RomCompatibility {
         val retailSize = romLength == RETAIL_ROM_SIZE
-
-        // Extract 12-byte ROM title at offset 0xA0 (160)
-        val titleStr = if (headerBytes.size >= 172) {
-            val titleBytes = headerBytes.sliceArray(160 until 172)
-            String(titleBytes, Charsets.US_ASCII).trim().replace("\u0000", "")
-        } else ""
-
-        // Extract 4-byte Game Code at offset 0xAC (172)
-        val codeStr = if (headerBytes.size >= 176) {
-            val codeBytes = headerBytes.sliceArray(172 until 176)
-            String(codeBytes, Charsets.US_ASCII).trim().replace("\u0000", "")
-        } else ""
+        val titleStr = gbaHeaderTitle(headerBytes)
+        val codeStr = gbaGameCode(headerBytes)
 
         // 1. Exact SHA-256 is the only path to VERIFIED.
         if (sha256.isNotBlank()) {

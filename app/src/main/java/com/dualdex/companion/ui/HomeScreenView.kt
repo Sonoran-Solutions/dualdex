@@ -648,7 +648,8 @@ class HomeScreenView(
         val badgeColor = when {
             isUnavailable -> DualDexTheme.Color.danger
             rom.status == RomCompatibilityStatus.VERIFIED -> DualDexTheme.Color.success
-            rom.status == RomCompatibilityStatus.RECOGNIZED_UNVERIFIED -> DualDexTheme.Color.warning
+            rom.status == RomCompatibilityStatus.RECOGNIZED_UNVERIFIED ||
+                rom.status == RomCompatibilityStatus.COMMUNITY_UNVERIFIED -> DualDexTheme.Color.warning
             rom.status == RomCompatibilityStatus.UNSUPPORTED -> DualDexTheme.Color.textSecondary
             else -> DualDexTheme.Color.textSecondary
         }

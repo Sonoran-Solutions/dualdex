@@ -708,7 +708,8 @@ open class RomSessionManager(
             sourceDisplayName: String?
         ): Pair<RomCompatibility, String> {
             if (system.id == SystemId.GBA) {
-                val detection = RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle)
+                val detection =
+                    RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle, system.id)
                 return detection to sessionTitle(preferredTitle, detection)
             }
             val title = preferredTitle?.takeIf { it.isNotBlank() }

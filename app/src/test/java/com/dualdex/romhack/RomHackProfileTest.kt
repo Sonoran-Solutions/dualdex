@@ -139,7 +139,8 @@ class RomHackProfileTest {
             "gs_chronicles" to "GAME_GS_CHRONICLES",
             "pokemon_odyssey" to "GAME_POKEMON_ODYSSEY"
         )
-        val profiles = loadBundledProfiles()
+        // DS profiles have no GBA layout ID; ndsProfilesDeclareTheirSystemGameCodesAndNothingVerified covers them.
+        val profiles = loadBundledProfiles().filter { it.system != com.dualdex.system.SystemId.NDS }
         val nativeIds = nativeGameIds()
 
         val reservedWave2NativeIds = emptyMap<String, Int>()
@@ -662,7 +663,7 @@ class RomHackProfileTest {
         val profilesDir = File(repositoryRoot(), "app/src/main/assets/profiles")
         val loaded = ProfileLoader.loadAllProfilesValidated(profilesDir)
         assertTrue("Unexpected profile load failures: ${loaded.failures}", loaded.failures.isEmpty())
-        assertEquals(17, loaded.profiles.size)
+        assertEquals(30, loaded.profiles.size)
         loaded.profiles.forEach { profile ->
             assertEquals("${profile.id} schemaVersion", RomHackProfile.CURRENT_SCHEMA_VERSION, profile.schemaVersion)
         }
@@ -684,5 +685,28 @@ class RomHackProfileTest {
             assertFalse("$uiId must keep interactiveControlsVerified=false", unlocked.interactiveControlsVerified)
         }
         assertFalse("ghost_grey must keep battleStateReadVerified=false", byId.getValue("ghost_grey").battleStateReadVerified)
+    }
+
+    @Test
+    fun ndsProfilesDeclareTheirSystemGameCodesAndNothingVerified() {
+        val expected = mapOf(
+            "nds_diamond" to listOf("ADAE"), "nds_pearl" to listOf("APAE"), "nds_platinum" to listOf("CPUE"),
+            "nds_heartgold" to listOf("IPKE"), "nds_soulsilver" to listOf("IPGE"),
+            "nds_black" to listOf("IRBO"), "nds_white" to listOf("IRAO"),
+            "nds_black2" to listOf("IREO"), "nds_white2" to listOf("IRDO"),
+            "nds_renegade_platinum" to listOf("CPUE"), "nds_platinum_kaizo" to listOf("CPUE"),
+            "nds_sacred_gold_storm_silver" to listOf("IPKE", "IPGE"),
+            "nds_blaze_black2_volt_white2_redux" to listOf("IREO", "IRDO")
+        )
+        val nds = ProfileLoader.loadAllProfilesValidated(File(repositoryRoot(), "app/src/main/assets/profiles"))
+            .profiles.filter { it.system == com.dualdex.system.SystemId.NDS }
+        assertEquals(expected, nds.associate { it.id to it.gameCodes })
+        nds.forEach { profile ->
+            assertFalse(profile.id, profile.isVerified || profile.memoryLayoutVerified)
+            assertFalse(profile.id, profile.battleStateReadVerified || profile.battleUiVerified)
+            assertTrue(profile.id, profile.sha256Hashes.isEmpty())
+            assertEquals("${profile.id} has no GBA layout", 0, profile.gameId)
+            assertEquals(profile.id, 0L, profile.playerPartyOffset + profile.enemyPartyOffset)
+        }
     }
 }

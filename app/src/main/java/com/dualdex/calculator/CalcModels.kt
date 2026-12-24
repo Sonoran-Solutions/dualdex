@@ -53,7 +53,8 @@ data class CalcPokemonInput(
     val itemProvenance: CalcItemProvenance = CalcItemProvenance.MANUAL,
     /** True when an observed item ID was outside the exact H&S item domain. */
     val itemOutOfDomain: Boolean = false,
-    val unbound: CalcUnboundParticipant? = null
+    val unbound: CalcUnboundParticipant? = null,
+    val gen45: CalcGen45Participant? = null
 )
 
 data class StatBlock(
@@ -67,7 +68,8 @@ data class StatBlock(
 
 data class CalcMoveInput(
     val name: String,
-    val isCrit: Boolean = false
+    val isCrit: Boolean = false,
+    val gen45: CalcGen45Move? = null
 )
 
 data class SideConditions(
@@ -94,7 +96,8 @@ data class CalcFieldInput(
     val gameType: String = CalcGameTypes.SINGLES,
     val weather: String? = null,
     val terrain: String? = null,
-    val defenderSide: SideConditions? = null
+    val defenderSide: SideConditions? = null,
+    val gen45: CalcGen45Field? = null
 )
 
 data class CalcSpeciesOverride(
@@ -507,7 +510,8 @@ data class DamageCalculationRequest(
     val hnsLiveBattleState: CalcHnsLiveBattleState? = null,
     val vanillaLiveBattleState: CalcVanillaLiveBattleState? = null,
     val unboundOperands: CalcUnboundOperands? = null,
-    val expansionTierBOperands: CalcExpansionTierBOperands? = null
+    val expansionTierBOperands: CalcExpansionTierBOperands? = null,
+    val gen45Operands: CalcGen45Operands? = null
 )
 
 data class DamageCalculationResponse(

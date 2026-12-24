@@ -153,6 +153,9 @@ data class NdsActiveBattle(
 /** [battle] is null when the game is running but not in a battle. */
 data class NdsBattleSnapshot(val battle: NdsActiveBattle?)
 
+/** One poll of a running DS game. Null means not read, never "empty" or "not in a battle". */
+data class NdsLiveState(val party: NdsPartySnapshot?, val battle: NdsBattleSnapshot?)
+
 data class NdsGen4Progress(
     val trainerId: Int, val trainerSecretId: Int,
     /** Sinnoh or Johto. */

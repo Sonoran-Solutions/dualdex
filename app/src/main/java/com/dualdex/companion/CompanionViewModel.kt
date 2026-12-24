@@ -1,6 +1,7 @@
 package com.dualdex.companion
 
 import android.net.Uri
+import com.dualdex.calculator.Gen45CalcInputs
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.LoadedRomStatus
 import com.dualdex.emulator.RomIdentity
@@ -23,11 +24,15 @@ import com.dualdex.pokemon.PokedexSnapshot
 import com.dualdex.pokemon.RegionMapDatabase
 import com.dualdex.pokemon.RegionMapSection
 import com.dualdex.pokemon.RomIconCache
+import com.dualdex.pokemon.nds.NdsGen4Variant
+import com.dualdex.pokemon.nds.NdsGen5Variant
+import com.dualdex.pokemon.nds.NdsLiveState
 import com.dualdex.pokemon.resolveSpeciesByRomSpeciesId
 import com.dualdex.pokemon.unbound.UnboundMapNames
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
+import com.dualdex.system.SystemId
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -1182,6 +1187,10 @@ class CompanionViewModel(
 
     private var pollingJob: Job? = null
     private var generationWatcherJob: Job? = null
+    /** The running DS game's party and battle, or null when nothing may be read from it. */
+    private val _ndsLiveState = MutableStateFlow<NdsLiveState?>(null)
+    val ndsLiveState: StateFlow<NdsLiveState?> = _ndsLiveState.asStateFlow()
+
     private val battlePresenceStabilizer = com.dualdex.battle.BattlePresenceStabilizer()
 
     private val playerPartyStabilizer = LiveObservationStabilizer()
@@ -1749,11 +1758,35 @@ class CompanionViewModel(
         }
     }
 
+    /** The battle is read only when its own layout is verified too; Gen 5 has none, so it stays null there. */
+    private fun readNdsLiveState(profile: RomHackProfile, trust: RuntimeRomTrust): NdsLiveState? {
+        if (!Gen45CalcInputs.mayReadLive(profile, trust)) return null
+        val mayReadBattle = trust.mayReadBattleState
+        NdsGen4Variant.forProfile(profile.id)?.let { variant ->
+            return NdsLiveState(
+                party = coreCoordinator.readNdsGen4Party(variant),
+                battle = if (mayReadBattle) coreCoordinator.readNdsGen4Battle(variant) else null
+            )
+        }
+        return NdsGen5Variant.forProfile(profile.id)?.let { variant ->
+            NdsLiveState(
+                party = coreCoordinator.readNdsGen5Party(variant),
+                battle = if (mayReadBattle) coreCoordinator.readNdsGen5Battle(variant) else null
+            )
+        }
+    }
+
     /**
      * Reads profile-dependent memory. Only reachable while [RuntimeRomTrust.mayReadLiveMemory] holds,
      * so every offset used here belongs to the verified layout of the running ROM.
      */
     internal fun pollVerifiedRomMemory() {
+        val profile = _activeProfile.value
+        if (profile.system == SystemId.NDS) {
+            // None of the GBA readers below may ever run against DS memory.
+            _ndsLiveState.value = readNdsLiveState(profile, _runtimeRomTrust.value)
+            return
+        }
         val gameId = _activeGameId.value
 
         // R.O.W.E. v2.1.9.1 Experimental (gameId = 10): strictly player-party-only.
@@ -2205,6 +2238,7 @@ class CompanionViewModel(
         if (_enemyBattlerState.value != null) _enemyBattlerState.value = null
         if (_livePlayerBattler.value != null) _livePlayerBattler.value = null
         if (_liveEnemyBattler.value != null) _liveEnemyBattler.value = null
+        _ndsLiveState.value = null
         _playerLocation.value = null
         _resolvedLocation.value = null
         _locationUnavailableReason.value = null

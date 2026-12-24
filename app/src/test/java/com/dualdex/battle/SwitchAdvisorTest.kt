@@ -269,8 +269,8 @@ class SwitchAdvisorTest {
         val swipeOnly = rank(falseSwipe)
         assertEquals(FALSE_SWIPE, swipeOnly.bestMoveId)
         assertFalse(swipeOnly.reasonTag, swipeOnly.reasonTag.contains("HKO"))
-        // 14 of 15 HP at most: 56 points against the capped 150% * 0.6 + 35 of a guaranteed KO.
-        assertEquals(125.0 - 56.0, quickOnly.score - swipeOnly.score, 1e-9)
+        // A non-lethal move adds 30 points at most, against the capped 150% * 0.6 + 35 of a guaranteed KO.
+        assertEquals(125.0 - 30.0, quickOnly.score - swipeOnly.score, 1e-9)
         // Being faster is worth 6, and 8 more only with a real KO to land first.
         assertEquals(6.0, rank(falseSwipe, speed = 101).score - swipeOnly.score, 1e-9)
         assertEquals(14.0, rank(quickAttack, speed = 101).score - quickOnly.score, 1e-9)
@@ -283,16 +283,52 @@ class SwitchAdvisorTest {
         fun rank(vararg moves: Pair<Int, Pair<Int, IntRange>>) = rankAgainstSnorlax(*moves, hp = 45, maxHp = 160)
 
         val swipeOnly = rank(falseSwipe)
+        val quickOnly = rank(quickAttack(2))
         for (both in listOf(rank(falseSwipe, quickAttack(2)), rank(quickAttack(2), falseSwipe))) {
             assertEquals(QUICK_ATTACK, both.bestMoveId)
             assertTrue(both.reasonTag, both.reasonTag.startsWith("2HKO"))
-            // Knowing a finisher as well never ranks a team member lower.
-            assertEquals(swipeOnly.score, both.score, 1e-9)
+            assertEquals(quickOnly.score, both.score, 1e-9)
+            assertTrue(both.score > swipeOnly.score)
         }
         // One PP cannot finish, so the harder hit is the better one again.
         for (both in listOf(rank(falseSwipe, quickAttack(1)), rank(quickAttack(1), falseSwipe))) {
             assertEquals(FALSE_SWIPE, both.bestMoveId)
             assertFalse(both.reasonTag, both.reasonTag.contains("HKO"))
+        }
+    }
+
+    /** Nicknames of two otherwise equal benched Scyther, best first, against a 45-HP Snorlax. */
+    private fun rankedNames(vararg bench: Pair<String, IntArray>, quickAttack: IntRange = 23..28): List<String> =
+        SwitchAdvisor.rankSwitches(
+            playerParty = listOf(mon(species = 3, nickname = "Venusaur")) + bench.map { (name, moves) ->
+                mon(species = 123, nickname = name, moves = moves.copyOf(4), pp = IntArray(4) { if (it < moves.size) 2 else 0 })
+            },
+            activePlayerSlot = 0,
+            opponent = mon(species = 143, nickname = "Snorlax", currentHp = 45, maxHp = 160),
+            profile = verifiedFireRed, dataPack = Gen3VanillaDataPack, runtimeTrust = exactTrust
+        ) { _, defender, moveId ->
+            val range = when (moveId) {
+                FALSE_SWIPE -> 60..70
+                QUICK_ATTACK -> quickAttack
+                else -> 1..1
+            }
+            SwitchDamageEstimate(range.first, range.last, defender.maxHp, CalcSupport.VERIFIED)
+        }.map { it.displayName }
+
+    @Test
+    fun `a teammate with a guaranteed two-hit KO outranks a False Swipe user in either party order`() {
+        val swipe = "Swipe" to intArrayOf(FALSE_SWIPE)
+        for (finisher in listOf(
+            "Quick" to intArrayOf(QUICK_ATTACK),
+            "Both" to intArrayOf(FALSE_SWIPE, QUICK_ATTACK),
+            "Both" to intArrayOf(QUICK_ATTACK, FALSE_SWIPE)
+        )) {
+            // 23 of 45 HP twice is the weakest guaranteed two-hit KO there is.
+            for (damage in listOf(23..28, 23..23)) {
+                val expected = listOf(finisher.first, "Swipe")
+                assertEquals(expected, rankedNames(swipe, finisher, quickAttack = damage))
+                assertEquals(expected, rankedNames(finisher, swipe, quickAttack = damage))
+            }
         }
     }
 

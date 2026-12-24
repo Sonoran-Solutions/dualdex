@@ -19,7 +19,10 @@ import com.dualdex.pokemon.Gen3VanillaDataPack
 import com.dualdex.pokemon.LiveBattlerSnapshot
 import com.dualdex.pokemon.LiveBattlerStatus
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.hns.BattlerRuntimeObservation
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
+import com.dualdex.pokemon.hns.HnsBattlerRuntimeState
+import com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus
 import com.dualdex.romhack.RomHackProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -162,8 +165,46 @@ class KoPlannerAttackTest {
         // A boxed Pokémon is a hypothetical, and a transformed battler's PP is not the party's.
         assertNull(calcPp(1, boxed = true))
         assertNull(calcPp(1, inBattle = true, live = live(157, 0, 0, 0)))
+        // Transform copied the same Rock Slide into the same slot: it has its own 5 PP.
+        assertNull(calcPp(1, inBattle = true, live = live(53, 0, 157, 85)))
         // No attacker at all: the benchmark moves have no slot, so no PP.
         assertTrue(CalcTabScreenView.resolveDisplayedMoves(false, false, false, 0, null, null, null).isEmpty())
+    }
+
+    @Test
+    fun `a transformed attacker keeps none of its party PP`() {
+        fun pp(party: IntArray, live: LiveBattlerSnapshot?, hns: Boolean = false, transformed: Boolean = false, inBattle: Boolean = true) =
+            CalcTabScreenView.resolveDisplayedMoves(
+                inBattle = inBattle, isExactHns = hns, isPcBoxHypothetical = false, selectedPartySlot = 0,
+                attackerMoves = party, attackerPp = intArrayOf(9, 1, 0, 0), livePlayerBattler = live, isTransformed = transformed
+            ).map { it.id to it.pp }
+
+        // [Transform, Rock Slide] became [Tackle, Rock Slide].
+        val ditto = intArrayOf(144, 157, 0, 0)
+        val copied = pp(ditto, live(33, 157, 0, 0))
+        assertEquals(listOf(33 to null, 157 to null), copied)
+        assertEquals(listOf(144 to 9, 157 to 1), pp(ditto, live(144, 157, 0, 0)))
+
+        val raw = engine("Machamp", "Rock Slide", snorlaxHp = 80)
+        val copiedPp = copied.last().second
+        assertEquals("guaranteed 2HKO", KoClaims.correct(raw, "Rock Slide", pack, copiedPp).koChanceText)
+        assertEquals(4, KoPlannerAttack.of(raw, "Rock Slide", pack, copiedPp)!!.turns)
+
+        // Mimic replaces only itself, so the last Rock Slide is still the last one.
+        assertEquals(listOf(33 to null, 157 to 1), pp(intArrayOf(102, 157, 0, 0), live(33, 157, 0, 0)))
+
+        // H&S lists the party's moves and reports Transform itself.
+        assertEquals(listOf(144 to null, 157 to null), pp(ditto, null, hns = true, transformed = true))
+        assertEquals(listOf(144 to 9, 157 to 1), pp(ditto, null, hns = true))
+        assertEquals(listOf(144 to 9, 157 to 1), pp(ditto, null, hns = true, transformed = true, inBattle = false))
+
+        fun observed(slot: Int, transformed: Boolean, status: HnsBattlerRuntimeStatus = HnsBattlerRuntimeStatus.OBSERVED) =
+            BattlerRuntimeObservation(HnsBattlerRuntimeState(status = status, partySlot = slot, volatileTransformed = transformed))
+        assertTrue(CalcTabScreenView.isObservedTransformed(observed(0, true), 0))
+        assertFalse(CalcTabScreenView.isObservedTransformed(observed(1, true), 0))
+        assertFalse(CalcTabScreenView.isObservedTransformed(observed(0, false), 0))
+        assertFalse(CalcTabScreenView.isObservedTransformed(observed(0, true, HnsBattlerRuntimeStatus.UNAVAILABLE), 0))
+        assertFalse(CalcTabScreenView.isObservedTransformed(null, 0))
     }
 
     @Test
@@ -218,17 +259,23 @@ class KoPlannerAttackTest {
 
     @Test
     fun `a malformed multi-hit response is refused`() {
-        fun parse(damage: String = "[[57,68],[57,68]]", range: String = "[114,136]", min: String = "[57,68]") = parseCalcResponseJson(
+        fun parse(damage: String = "[[57,68],[57,68]]", range: String = "[114,136]", min: String = "[57,68]", max: String = "[57,68]") = parseCalcResponseJson(
             request("Double Kick"),
-            """{"success":true,"damage":$damage,"minDamage":$min,"maxDamage":[57,68],"range":$range,"moveName":"Double Kick"}"""
+            """{"success":true,"damage":$damage,"minDamage":$min,"maxDamage":$max,"range":$range,"moveName":"Double Kick"}"""
         )
         assertEquals(114 to 136, parse().let { it.minDamage to it.maxDamage })
-        assertEquals(114 to 136, parse(min = "57").let { it.minDamage to it.maxDamage })
+        assertEquals(114 to 136, parse(min = "114").let { it.minDamage to it.maxDamage })
+        assertEquals(114 to 136, parse(min = "114", max = "136").let { it.minDamage to it.maxDamage })
         val broken = listOf(
             parse(range = "[114]"), parse(range = "[114,137]"), parse(range = "[136,114]"), parse(range = "[114,136.5]"),
             parse(range = "[\"x\",136]"), parse(range = "null"), parse(damage = "[[57,68],[57,\"68\"]]"),
             parse(damage = "[[57,68],[]]"), parse(damage = "[[57,68],68]"), parse(damage = "[]", range = "[0,0]"),
-            parse(damage = "null"), parse(damage = "[[-1,68],[58,68]]", range = "[57,136]")
+            parse(damage = "null"), parse(damage = "[[-1,68],[58,68]]", range = "[57,136]"),
+            // Plain endpoints are held to the same sums.
+            parse(min = "114", max = "200", range = "[114,200]"), parse(min = "114", max = "200"), parse(min = "57"),
+            parse(min = "100", max = "136"), parse(min = "114", max = "136", range = "[114,200]"), parse(min = "null"),
+            parse(min = "[57,67]"), parse(max = "[57,200]"),
+            parse(damage = "[68,[57,68]]", min = "114", max = "136")
         )
         for (response in broken) {
             assertFalse(response.success)

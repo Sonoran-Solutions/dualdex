@@ -112,8 +112,9 @@ internal fun parseCalcResponseJson(
         )
     }
 
-    // A multi-hit response has one row of rolls where the endpoints belong; the totals are in `range`.
-    val isMatrix = !isAddon && (resObj.opt("minDamage") is JSONArray || resObj.opt("maxDamage") is JSONArray)
+    // A multi-hit response has one row of rolls per hit; the totals are in `range`.
+    val isMatrix = !isAddon && (resObj.opt("minDamage") is JSONArray || resObj.opt("maxDamage") is JSONArray ||
+        resObj.optJSONArray("damage")?.let { rows -> (0 until rows.length()).any { rows.opt(it) is JSONArray } } == true)
     val (minDamage, maxDamage) = if (isMatrix) {
         multiHitTotals(resObj) ?: return DamageCalculationResponse(success = false, error = "Invalid multi-hit damage")
     } else resObj.optInt("minDamage", 0) to resObj.optInt("maxDamage", 0)
@@ -234,7 +235,11 @@ internal fun parseCalcResponseJson(
     )
 }
 
-/** The `range` of a per-hit roll matrix, or null unless it is exactly the sum of every hit's lowest and highest roll. */
+/**
+ * The `range` of a per-hit roll matrix, or null unless it is exactly the sum of every hit's lowest and
+ * highest roll. `minDamage` and `maxDamage` must each be that same total, or the first and last hit's
+ * rolls, which the shipped bundle reports there.
+ */
 private fun multiHitTotals(response: JSONObject): Pair<Int, Int>? {
     fun ints(array: JSONArray?): List<Int>? =
         array?.let { a -> (0 until a.length()).map { a.opt(it) as? Int ?: return null } }
@@ -244,7 +249,12 @@ private fun multiHitTotals(response: JSONObject): Pair<Int, Int>? {
         ints(matrix.optJSONArray(hit))?.takeIf { rolls -> rolls.isNotEmpty() && rolls.all { it >= 0 } } ?: return null
     }
     val totals = hits.sumOf { it.min().toLong() } to hits.sumOf { it.max().toLong() }
-    return (range[0] to range[1]).takeIf { hits.isNotEmpty() && totals == range[0].toLong() to range[1].toLong() }
+    if (hits.isEmpty() || totals != range[0].toLong() to range[1].toLong()) return null
+    fun agrees(endpoint: Any?, total: Int, hit: List<Int>) =
+        if (endpoint is JSONArray) ints(endpoint) == hit else endpoint == total
+    return (range[0] to range[1]).takeIf {
+        agrees(response.opt("minDamage"), range[0], hits.first()) && agrees(response.opt("maxDamage"), range[1], hits.last())
+    }
 }
 
 /**

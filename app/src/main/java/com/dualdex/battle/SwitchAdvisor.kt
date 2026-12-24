@@ -103,6 +103,14 @@ object SwitchAdvisor {
 
     private const val PARALYSIS_MASK = 1L shl 6
 
+    private const val DAMAGE_WEIGHT = 0.60
+
+    /**
+     * Most a non-lethal move adds to its owner's score. A guaranteed two-hit KO averages at least 50%
+     * per hit and adds its bonus on top, so it always scores higher.
+     */
+    private const val NON_LETHAL_SCORE_CAP = 50.0 * DAMAGE_WEIGHT
+
     private data class OpponentMoveScan(
         val usableDamagingMoves: List<MoveInfo>,
         val unresolvedMoveCount: Int
@@ -293,7 +301,7 @@ object SwitchAdvisor {
         // Summed as integers first, so equal averages give identical scores and reach the tie-break.
         val total = estimate.minDamage.coerceIn(0, cap).toLong() + estimate.maxDamage.coerceIn(0, cap)
         val average = (total * 50.0 / opponentHp).coerceAtMost(150.0)
-        return average * 0.60 + (claim?.bonus ?: 0.0)
+        return average * DAMAGE_WEIGHT + (claim?.bonus ?: 0.0)
     }
 
     private fun evaluateOffense(
@@ -338,7 +346,10 @@ object SwitchAdvisor {
                 val tier = tierFromSupport(estimate.support, runtimeTrust)
                 val claim = koClaim(moveInfo, pp, estimate, opponentHp, dataPack)
                 val score = offenseScore(moveInfo, estimate, claim, opponentHp)
-                topCalcScore = maxOf(topCalcScore, score)
+                topCalcScore = maxOf(
+                    topCalcScore,
+                    if (TacticsMoveTraits.isNonLethal(moveInfo.name)) score.coerceAtMost(NON_LETHAL_SCORE_CAP) else score
+                )
                 val prev = bestCalcEstimate
                 // A better KO outcome comes first, then the score; overkill only breaks ties.
                 val rank = claim?.ordinal ?: KoClaim.entries.size

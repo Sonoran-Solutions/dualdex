@@ -107,15 +107,26 @@ fun effectiveRewindHotkey(
     policy: RaHardcorePolicy
 ): RewindHotkey = if (!rewindEnabled || !policy.mayUseRewind) RewindHotkey.OFF else configuredHotkey
 
-/** A value stored under another type reads as absent; Android's getters throw [ClassCastException]. */
+/**
+ * A value stored under another type reads as absent; Android's getters throw [ClassCastException].
+ * A schema marker is the exception: absent would mean "legacy, migrate and overwrite", so one that
+ * cannot be read counts as newer than any known schema, which keeps the store read-only.
+ */
 private class TypeTolerantPreferences(private val raw: SharedPreferences) : SharedPreferences by raw {
     private inline fun <T> readOr(default: T, read: () -> T): T =
         try { read() } catch (_: ClassCastException) { default }
 
     override fun getString(key: String?, defValue: String?): String? = readOr(defValue) { raw.getString(key, defValue) }
     override fun getBoolean(key: String?, defValue: Boolean): Boolean = readOr(defValue) { raw.getBoolean(key, defValue) }
-    override fun getInt(key: String?, defValue: Int): Int = readOr(defValue) { raw.getInt(key, defValue) }
+    override fun getInt(key: String?, defValue: Int): Int =
+        readOr(if (key in SCHEMA_MARKERS) Int.MAX_VALUE else defValue) { raw.getInt(key, defValue) }
     override fun getFloat(key: String?, defValue: Float): Float = readOr(defValue) { raw.getFloat(key, defValue) }
+
+    private companion object {
+        val SCHEMA_MARKERS = setOf(
+            StorageSchemaMigration.KEY_STORAGE_SCHEMA_VERSION, StorageSchemaMigration.KEY_SETTINGS_SCHEMA_VERSION
+        )
+    }
 }
 
 open class SettingsManager(storedPrefs: SharedPreferences) {
@@ -128,7 +139,7 @@ open class SettingsManager(storedPrefs: SharedPreferences) {
         get() = lastSchemaMigrationOutcome
 
     /**
-     * True when persisted storage/settings schema is newer than supported by this build.
+     * True when persisted storage/settings schema is newer than supported by this build, or unreadable.
      * All preference writes and destructive legacy cleanups are blocked to protect newer data.
      */
     val isSchemaReadOnly: Boolean

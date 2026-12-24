@@ -208,6 +208,10 @@ object TouchControlsLayoutEngine {
     private const val MIN_FIT_SCALE = 0.4f
 
     private const val CLEAR_SHRINK_STEP = 0.95f
+
+    // A control at both maximum user scales may shrink as far as one at the default size.
+    private const val MIN_CLEAR_SCALE = MIN_FIT_SCALE / (MAX_SCALE * TouchControlPlacement.MAX_SCALE)
+    private const val MIN_CLEAR_SIZE_PX = 1f
     private const val ROUNDING_PX = 0.05f
 
     fun clampScale(scale: Float) = if (scale.isFinite()) scale.coerceIn(MIN_SCALE, MAX_SCALE) else DEFAULT_SCALE
@@ -256,7 +260,7 @@ object TouchControlsLayoutEngine {
         }
         val placed = clearExclusions(
             applyCustomLayout(base, request.customLayout, safe, request.effectiveDensity),
-            request.exclusions.map { it.toFloatRect() }, safe, request.effectiveDensity
+            pass.exclusions, pass.touchScreen, request.customLayout, safe, request.effectiveDensity
         )
         return if (request.floatingStick) placed.copy(stickZone = stickZone(placed, request, safe)) else placed
     }
@@ -290,11 +294,12 @@ object TouchControlsLayoutEngine {
         g: TouchControlsGeometry, id: TouchControlId, p: TouchControlPlacement, safe: FloatRect, d: Float
     ): TouchControlsGeometry {
         val origin = g.boundsOf(id) ?: return g
-        var scaled = scaleControl(g, id, origin.centerX, origin.centerY, p.scale, d)
+        var scaled = scaleControl(g, id, origin.centerX, origin.centerY, p.scale, MIN_TARGET_DP * d)
         var bounds = scaled.boundsOf(id) ?: return g
         val fit = min(safe.width / bounds.width, safe.height / bounds.height)
         if (fit < 1f) {
-            scaled = scaleControl(g, id, origin.centerX, origin.centerY, p.scale * fit * 0.999f, d) // Clear of rounding.
+            // Clear of rounding.
+            scaled = scaleControl(g, id, origin.centerX, origin.centerY, p.scale * fit * 0.999f, MIN_TARGET_DP * d)
             bounds = scaled.boundsOf(id) ?: return g
         }
         val margin = CUSTOM_EDGE_MARGIN_DP * d
@@ -308,32 +313,49 @@ object TouchControlsLayoutEngine {
         return moveControl(scaled, id, cx - bounds.centerX, cy - bounds.centerY)
     }
 
-    /** Moves each control that covers an exclusion to the nearest clear spot in [safe]. */
+    /**
+     * Moves each control that covers an exclusion to the nearest clear spot in [safe]. The DS
+     * [touchScreen] is excluded too, except for controls the user has positioned.
+     */
     private fun clearExclusions(
-        base: TouchControlsGeometry, exclusions: List<FloatRect>, safe: FloatRect, d: Float
+        base: TouchControlsGeometry, exclusions: List<FloatRect>, touchScreen: FloatRect?, layout: TouchCustomLayout,
+        safe: FloatRect, d: Float
     ): TouchControlsGeometry {
         var g = base
-        if (exclusions.isNotEmpty()) for (id in base.controlIds) g = clearControl(g, id, exclusions, safe, d)
+        for (id in base.controlIds) {
+            val avoid = if (layout[id].x == null) exclusions + listOfNotNull(touchScreen) else exclusions
+            if (avoid.isNotEmpty()) g = clearControl(g, id, avoid, safe, d)
+        }
         return g
     }
 
-    /** Shrinks [id] only when no clear spot is big enough for it. */
+    /**
+     * Shrinks [id] only when no clear spot is big enough for it, giving up its 48 dp targets last.
+     * The result never covers an exclusion; with no clear spot at all the control is left out.
+     */
     private fun clearControl(
         g: TouchControlsGeometry, id: TouchControlId, exclusions: List<FloatRect>, safe: FloatRect, d: Float
     ): TouchControlsGeometry {
         val bounds = g.boundsOf(id) ?: return g
         if (exclusions.none { it.intersects(bounds) }) return g
-        var scale = 1f
-        while (scale >= MIN_FIT_SCALE) {
-            val scaled = if (scale == 1f) g else scaleControl(g, id, bounds.centerX, bounds.centerY, scale, d)
-            val size = scaled.boundsOf(id) ?: return g
-            for (gap in listOf(CUSTOM_EDGE_MARGIN_DP * d, ROUNDING_PX)) {
-                val (x, y) = nearestClearCentre(size, exclusions, safe, gap) ?: continue
-                return moveControl(scaled, id, x - size.centerX, y - size.centerY)
+        for (target in listOf(MIN_TARGET_DP * d, 0f)) {
+            val minScale = if (target > 0f) MIN_CLEAR_SCALE else MIN_CLEAR_SIZE_PX / max(bounds.width, bounds.height)
+            var scale = 1f
+            while (scale >= minScale) {
+                val scaled = if (scale == 1f) g else scaleControl(g, id, bounds.centerX, bounds.centerY, scale, target)
+                val size = scaled.boundsOf(id) ?: return g
+                for (gap in listOf(CUSTOM_EDGE_MARGIN_DP * d, ROUNDING_PX)) {
+                    val (x, y) = nearestClearCentre(size, exclusions, safe, gap) ?: continue
+                    return moveControl(scaled, id, x - size.centerX, y - size.centerY)
+                }
+                scale *= CLEAR_SHRINK_STEP
             }
-            scale *= CLEAR_SHRINK_STEP
         }
-        return g
+        return g.copy(
+            dpad = g.dpad.takeIf { id != TouchControlId.DPAD },
+            buttons = g.buttons.filter { id.bits and it.bit == 0 },
+            utilities = g.utilities.filter { it.action != id.utility }
+        )
     }
 
     /** Exclusions grown by half the control's size are the forbidden centres; the nearest free one is on an edge. */
@@ -370,11 +392,10 @@ object TouchControlsLayoutEngine {
         )
     }
 
-    /** Touch targets follow the drawn size but never drop below 48 dp (or their default, if smaller). */
+    /** Touch targets follow the drawn size but never drop below [target] px (or their default, if smaller). */
     private fun scaleControl(
-        g: TouchControlsGeometry, id: TouchControlId, ox: Float, oy: Float, s: Float, d: Float
+        g: TouchControlsGeometry, id: TouchControlId, ox: Float, oy: Float, s: Float, target: Float
     ): TouchControlsGeometry {
-        val target = MIN_TARGET_DP * d
         fun scaled(rect: FloatRect) = FloatRect.centered(
             ox + (rect.centerX - ox) * s, oy + (rect.centerY - oy) * s, rect.width * s, rect.height * s
         )
@@ -570,7 +591,7 @@ object TouchControlsLayoutEngine {
             }
             val minHeight = columnFixedHeight() + DPAD_MIN_DP * MIN_SCALE * d
             val above = covering?.takeIf { it.top - safe.top >= minHeight }
-            val beside = covering?.takeIf { above == null && it.left - safe.left >= 2 * COLUMN_TIGHT_DP * d }
+            val beside = covering?.takeIf { above == null && it.left - safe.left >= 2 * MIN_GUTTER_DP * d }
             val bottom = above?.top ?: safe.bottom
             val right = beside?.let { min(it.left, safe.right) } ?: safe.right
             val w = min(full, (right - safe.left) / 2f)

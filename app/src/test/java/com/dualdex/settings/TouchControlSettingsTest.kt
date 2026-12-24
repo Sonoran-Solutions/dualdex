@@ -121,7 +121,7 @@ class TouchControlSettingsTest {
             )) putBoolean(name, true)
             for (name in listOf(
                 "touch_floating_stick", "touch_auto_hide_on_gamepad", "touch_floating_stick_diagonals",
-                "touch_controls_scale", "touch_controls_opacity", "key_fast_forward", "key_settings_schema_version"
+                "touch_controls_scale", "touch_controls_opacity", "key_fast_forward"
             )) putString(name, "corrupt")
         }.apply()
         try {
@@ -151,6 +151,36 @@ class TouchControlSettingsTest {
             assertEquals(TouchVisualSkin.CLASSIC_RETRO, touchVisualSkin)
             assertTrue(isFloatingStickEnabled)
             assertEquals(layout(0.3f), touchLayout(key))
+        }
+    }
+
+    /** An unreadable marker is an unknown schema, not a missing one: nothing may be migrated or written. */
+    @Test
+    fun anUnreadableSchemaMarkerMakesTheStoreReadOnly() {
+        val markers = listOf(
+            StorageSchemaMigration.KEY_STORAGE_SCHEMA_VERSION, StorageSchemaMigration.KEY_SETTINGS_SCHEMA_VERSION
+        )
+        for (unreadable in markers) for (other in listOf(null, 1)) {
+            val prefs = StrictPreferences(FakeSharedPreferences())
+            prefs.edit().apply {
+                putString(unreadable, "2.0-beta")
+                if (other != null) putInt((markers - unreadable).single(), other)
+                putString("key_gemini_model", "keep")
+                putBoolean("key_battle_tab_enabled", false)
+                putBoolean("touch_controls_skin", true)
+            }.apply()
+            val before = prefs.all.toMap()
+            SettingsManager(prefs).apply {
+                val name = "$unreadable, other marker $other"
+                assertTrue(name, lastSchemaMigrationOutcome is StorageSchemaMigration.Outcome.UnsupportedNewerSchema)
+                assertTrue(name, isSchemaReadOnly)
+                assertEquals("$name: ordinary fallback", TouchVisualSkin.MODERN_TRANSLUCENT, touchVisualSkin)
+                touchVisualSkin = TouchVisualSkin.CLASSIC_RETRO
+                fastForwardMultiplier = 3
+                migrateSwapABDefault("AYN", "AYN", "Odin 2")
+                resetAllTouchLayouts()
+                assertEquals(name, before, prefs.all)
+            }
         }
     }
 

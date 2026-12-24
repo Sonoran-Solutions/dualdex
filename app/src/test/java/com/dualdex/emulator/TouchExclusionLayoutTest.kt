@@ -154,6 +154,42 @@ class TouchExclusionLayoutTest {
         }
     }
 
+    /** Both maximum scales together: a 275 dp D-pad beside a HUD that leaves 108 dp. */
+    @Test
+    fun maximumScaleControlsStayOffTheHudOnANarrowClamshell() {
+        for ((w, h) in listOf(360 to 915, 360 to 740, 320 to 640)) for (console in TouchConsoleProfile.values()) {
+            val name = "$w x $h / $console"
+            val request = request(
+                w, h, override = UserLayoutOverride.CLAMSHELL_TABLETOP, console = console,
+                scale = TouchControlsLayoutEngine.MAX_SCALE, expectHud = true,
+                expectLayout = TouchControlsLayout.TABLETOP_SPLIT_DECK
+            )
+            sweep(name, request)
+            val everything = TouchControlId.values().fold(TouchCustomLayout.DEFAULT) { layout, id ->
+                layout.with(id, TouchControlPlacement(0.5f, 0.5f, TouchControlPlacement.MAX_SCALE))
+            }
+            val g = TouchControlsLayoutEngine.compute(request.copy(customLayout = everything))
+            assertClear("$name, everything on the HUD", request, g)
+            assertEquals(name, TouchControlsLayoutEngine.compute(request).controlIds, g.controlIds)
+            assertTrue("$name: D-pad still usable", (g.dpad?.radius ?: 0f) * 2f >= 48f)
+        }
+    }
+
+    /** Whatever is excluded, a control is never left underneath it. */
+    @Test
+    fun aControlIsNeverLeftOnAnExclusionHoweverLittleRoomThereIs() {
+        val request = TouchControlsLayoutRequest(360, 400, 1f, TouchControlsLayout.TABLETOP_SPLIT_DECK, rewindAvailable = true)
+        val ids = TouchControlsLayoutEngine.compute(request).controlIds
+        for (free in listOf(100, 40, 10)) {
+            val squeezed = request.copy(exclusions = listOf(RectPx(free, 0, 360, 400)))
+            val g = TouchControlsLayoutEngine.compute(squeezed)
+            assertClear("$free px free", squeezed, g)
+            assertEquals("$free px free", ids, g.controlIds)
+        }
+        val covered = request.copy(exclusions = listOf(RectPx(0, 0, 360, 400)))
+        assertEquals(emptyList<TouchControlId>(), TouchControlsLayoutEngine.compute(covered).controlIds)
+    }
+
     @Test
     fun aFloatingStickDoesNotSpawnUnderTheHud() {
         val request = request(1280, 800, override = UserLayoutOverride.GAME_FULLSCREEN).copy(
@@ -165,6 +201,56 @@ class TouchExclusionLayoutTest {
     }
 
     // ---- Side-by-side DS ----
+
+    @Test
+    fun narrowSideBySideDsKeepsTheStylusScreenClear() {
+        for (scale in listOf(0.8f, 1f, 1.25f)) {
+            val request = TouchControlsLayoutRequest(
+                512, 360, 1f, TouchControlsLayout.CORNER_ANCHORED_BOUNDED, RectPx(0, 84, 512, 276),
+                scale = scale, rewindAvailable = true, console = TouchConsoleProfile.NDS
+            )
+            val stylus = FloatRect(256f, 84f, 512f, 276f)
+            assertEquals(stylus, TouchConsoleProfile.NDS.touchScreenRect(request.videoViewport))
+            val g = TouchControlsLayoutEngine.compute(request)
+            for (id in g.controlIds) {
+                assertFalse("@ $scale: $id ${g.boundsOf(id)}", g.boundsOf(id)?.intersects(stylus) == true)
+            }
+            assertEquals(TouchConsoleProfile.NDS.buttonBits, g.buttons.fold(0) { bits, b -> bits or b.bit })
+            assertClear("@ $scale", request, g)
+            assertEquals("@ $scale", emptySet<TouchControlId>(), TouchLayoutEditorState(TouchCustomLayout.DEFAULT, request).overlapping())
+        }
+    }
+
+    /** Below the width that fits two columns beside the stylus screen, controls still never cover it. */
+    @Test
+    fun tinySideBySideDsWindowsKeepTheStylusScreenClear() {
+        val sideBySide = CorePresentationSpec(CoreKind.NDS, 512f / 192f)
+        for ((w, h) in listOf(512 to 360, 512 to 320, 480 to 320, 440 to 300, 400 to 300)) for (scale in listOf(0.8f, 1f, 1.25f)) {
+            val request = request(
+                w, h, insets = InsetsPx.ZERO, override = UserLayoutOverride.GAME_FULLSCREEN,
+                console = TouchConsoleProfile.NDS, scale = scale, core = sideBySide
+            )
+            val name = "$w x $h @ $scale"
+            val stylus = TouchConsoleProfile.NDS.touchScreenRect(request.videoViewport) ?: throw AssertionError(name)
+            val g = TouchControlsLayoutEngine.compute(request)
+            assertClear(name, request, g)
+            for (id in g.controlIds) assertFalse("$name: $id", g.boundsOf(id)?.intersects(stylus) == true)
+            if (h == 360) {
+                val state = TouchLayoutEditorState(TouchCustomLayout.DEFAULT, request)
+                assertEquals("$name: overlapping controls", emptySet<TouchControlId>(), state.overlapping())
+            }
+        }
+    }
+
+    @Test
+    fun aControlTheUserPutOnTheStylusScreenStaysThere() {
+        val request = TouchControlsLayoutRequest(
+            512, 360, 1f, TouchControlsLayout.CORNER_ANCHORED_BOUNDED, RectPx(0, 84, 512, 276),
+            console = TouchConsoleProfile.NDS,
+            customLayout = TouchCustomLayout.DEFAULT.with(TouchControlId.R, TouchControlPlacement(0.75f, 0.5f))
+        )
+        assertEquals(384f, TouchControlsLayoutEngine.compute(request).boundsOf(TouchControlId.R)?.centerX ?: 0f, 0.01f)
+    }
 
     @Test
     fun sideBySideDsControlsLeaveTheTouchScreenClear() {

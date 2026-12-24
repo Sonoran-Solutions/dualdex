@@ -24,7 +24,10 @@ object ControllerInputRouter {
     // Serialize writes separately: physical updates must not wait on a core-lock acquisition
     // during exclusive macros, and leaf [lock] is never held across a core-lock wait.
     private val dispatchLock = Any()
+    // Everything held: [gamepadMask] or [touchMask]. The two sources are written under [lock].
     @Volatile private var physicalMask = 0
+    private var gamepadMask = 0
+    private var touchMask = 0
     private var automatedMask = 0
     private var automatedGeneration: Long? = null
     private var automatedCoordinator: LibretroCoreCoordinator? = null
@@ -45,6 +48,8 @@ object ControllerInputRouter {
     private val turboScheduler = TurboInputScheduler()
     private var turboHeld = 0
     private var turboOutput = 0
+    // Touches whose turbo Hardcore ended: no input until lifted. The gamepad's own hold still counts.
+    private var revokedTouchMask = 0
 
     private class ExclusiveAutomationToken(
         val token: Any
@@ -61,8 +66,11 @@ object ControllerInputRouter {
 
     class PhysicalButtonHeld : RuntimeException()
 
-    private fun physicalEffectiveMask() =
-        if (exclusive) 0 else ((physicalMask and turboHeld.inv()) or turboOutput) and latchedMask.inv()
+    private fun physicalEffectiveMask(): Int {
+        if (exclusive) return 0
+        val held = gamepadMask or (touchMask and revokedTouchMask.inv())
+        return ((held and turboHeld.inv()) or turboOutput) and latchedMask.inv()
+    }
 
     private fun effectiveMask() = physicalEffectiveMask() or automatedMask
 
@@ -85,9 +93,9 @@ object ControllerInputRouter {
         turboOutput = turboScheduler.output(held, frame)
     }
 
-    /** Buttons that were pulsing stay released until pressed again; a new press is a normal hold. */
+    /** Touches that were pulsing stay released until pressed again; a new press is a normal hold. */
     private fun stopTurboLocked() {
-        latchedMask = latchedMask or (turboHeld and physicalMask)
+        revokedTouchMask = revokedTouchMask or (turboHeld and touchMask)
         turboHeld = 0
         turboOutput = 0
         turboScheduler.reset()
@@ -233,15 +241,22 @@ object ControllerInputRouter {
         }
     }
 
-    /** [turboMask] is the part of [mask] that auto-fires at [cadence]; see [driveTurbo]. */
-    fun setPhysicalMask(mask: Int, turboMask: Int = 0, cadence: TurboCadence = TurboCadence.HZ_15) {
+    /**
+     * Publishes what the [gamepad] and the on-screen controls ([touch]) hold. [turbo] applies to
+     * touch only, and a button the gamepad also holds is a real hold and never pulses; see [driveTurbo].
+     */
+    fun setPhysicalMask(gamepad: Int, touch: Int = 0, turbo: TurboConfig = TurboConfig()) {
         val needsAutomatedDispatch: Boolean
         synchronized(lock) {
-            physicalMask = mask
-            latchedMask = latchedMask and mask
+            gamepadMask = gamepad
+            touchMask = touch
+            physicalMask = gamepad or touch
+            latchedMask = latchedMask and physicalMask
+            revokedTouchMask = revokedTouchMask and touch
+            val turboMask = touch and turbo.buttons and gamepad.inv()
             if (turboMask or turboHeld != 0) {
                 val core = automatedCoordinator ?: coordinatorProvider()
-                updateTurboLocked(mask and turboMask, cadence, core, core.completedFrames)
+                updateTurboLocked(turboMask, turbo.cadence, core, core.completedFrames)
             }
             if (exclusive) return
             if (automatedMask == 0) {
@@ -578,6 +593,9 @@ object ControllerInputRouter {
         synchronized(dispatchLock) {
             synchronized(lock) {
                 physicalMask = 0
+                gamepadMask = 0
+                touchMask = 0
+                revokedTouchMask = 0
                 automatedMask = 0
                 automatedGeneration = null
                 automatedCoordinator = null

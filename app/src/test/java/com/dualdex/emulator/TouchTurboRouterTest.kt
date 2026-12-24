@@ -22,7 +22,10 @@ class TouchTurboRouterTest {
 
     private inner class FakeCore : LibretroCoreCoordinator(
         bridge = object : LibretroCoreBridge {
-            override fun loadRom(romPath: String) = true
+            override fun loadRom(romPath: String): Boolean {
+                duringLoad()
+                return true
+            }
             override fun stepFrame(): Boolean {
                 frames += native
                 return true
@@ -33,6 +36,7 @@ class TouchTurboRouterTest {
     }
 
     @Volatile private var native = 0
+    private var duringLoad: () -> Unit = {}
     private val previousProvider = ControllerInputRouter.coordinatorProvider
     private lateinit var core: LibretroCoreCoordinator
     private lateinit var scope: CoroutineScope
@@ -118,6 +122,57 @@ class TouchTurboRouterTest {
             step(12)
             assertEquals("$name: a new press is a plain hold", "#".repeat(12), pattern())
         }
+    }
+
+    /** Loading an armed ROM activates Hardcore after its generation change, with no save restore to follow. */
+    @Test
+    fun loadingAnArmedRomCutsATurboHoldBeforeTheFirstProtectedFrame() {
+        val identity = RomIdentity(sha256 = "a".repeat(64), displayName = "Synthetic", md5 = "b".repeat(32))
+        for (pressedDuringLoad in listOf(false, true)) {
+            tearDown()
+            start()
+            val name = "pressed during load: $pressedDuringLoad"
+            input.touchTurbo = TurboConfig(BTN_A, TurboCadence.HZ_30)
+            val press = { input.touchMask = BTN_A or BTN_B }
+            if (pressedDuringLoad) duringLoad = press else press()
+            core.armRaHardcore(true)
+            assertTrue(core.loadVerifiedRom("synthetic.gba", identity))
+            duringLoad = {}
+
+            assertTrue(name, core.raHardcorePolicy.isHardcoreActive)
+            assertEquals("$name: native mask", BTN_B, native)
+            step(10)
+            assertEquals("$name: assisted frames", ".".repeat(10), pattern())
+            assertEquals("$name: ordinary holds continue", "#".repeat(10), pattern(BTN_B))
+        }
+    }
+
+    @Test
+    fun aGamepadPressIsDeliveredWhileARevokedTurboTouchIsStillDown() {
+        val key = android.view.KeyEvent.KEYCODE_BUTTON_A
+        input.touchTurbo = TurboConfig(BTN_A, TurboCadence.HZ_30)
+        input.touchMask = BTN_A
+        step(3)
+        activateHardcore()
+        assertEquals(0, native)
+
+        input.onKeyDown(key)
+        assertEquals("the real press goes through at once", BTN_A, native)
+        frames.clear()
+        step(6)
+        assertEquals("######", pattern())
+        input.onKeyUp(key)
+        assertEquals("the revoked touch is still revoked", 0, native)
+
+        // Lifting the finger under a gamepad hold ends the revocation without disturbing the hold.
+        input.onKeyDown(key)
+        input.touchMask = 0
+        assertEquals(BTN_A, native)
+        input.touchMask = BTN_A
+        input.onKeyUp(key)
+        assertEquals("a new touch is a plain hold", BTN_A, native)
+        input.touchMask = 0
+        assertEquals(0, native)
     }
 
     @Test

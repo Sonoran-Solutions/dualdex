@@ -229,6 +229,9 @@ open class LibretroCoreCoordinator(
             ?.let { RaRom(it, stateGeneration) }
         val policy = RaHardcorePolicy(raHardcoreArmed && rom != null)
         _raHardcore.value = policy
+        // The load's advanceGeneration() ran before this activation, so input published since then
+        // was still judged by the old policy.
+        if (policy.isHardcoreActive) ControllerInputRouter.revokeAutomatedMaskAndSync(this)
         rewindBuffer.enforceHardcorePolicy(policy)
         if (!policy.mayUseRewind) {
             rewindFrameCounter = 0L

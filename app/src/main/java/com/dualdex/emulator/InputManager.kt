@@ -106,11 +106,7 @@ class InputManager {
 
     private fun publish() {
         currentMask = chords.gameMask
-        val turbo = touchTurbo
-        // A button the gamepad also holds is a real hold and never pulses.
-        ControllerInputRouter.setPhysicalMask(
-            currentMask or touchMask, touchMask and turbo.buttons and currentMask.inv(), turbo.cadence
-        )
+        ControllerInputRouter.setPhysicalMask(currentMask, touchMask, touchTurbo)
     }
 
     internal fun handlesKey(keyCode: Int) = triggerFor(keyCode) != null || mapKeyCodeToMask(keyCode) != 0

@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "rowe_2_1_9_1",
   "cSymbol": "CONFIG_ROWE_2_1_9_1",
   "gameId": "GAME_ROWE_2_1_9_1",
@@ -18,6 +18,28 @@
     "gEnemyPartyCount (0x02025126) remains 0 during wild battles and stays deliberately undeclared;",
     "enemy party reads publish mapped, PID+OTID-verified opponent battlers through read_rowe_enemy_party."
   ],
+  "signature": {
+    "sha256": ["fdf6a69e9556efd4b7ff96829c0fba85072e6d91c3ec96faed744765c4a772d3"]
+  },
+  "pointers": {
+    "saveBlock1": {
+      "at": {"gba": "0x03004AFC", "note": "gSaveBlock1Ptr in IWRAM (embedded symbol 0x03004afc)"},
+      "base": {"gba": "0x0202642C", "note": "Compiled gSaveblock1 base in EWRAM (SetSaveBlocksPointers @ 0x080b2c40)"},
+      "window": 128,
+      "size": "0x35F0"
+    },
+    "pokemonStorage": {
+      "at": {"gba": "0x03004B04", "note": "gPokemonStoragePtr in IWRAM (SetSaveBlocksPointers @ 0x080b2c62)"},
+      "base": {"gba": "0x02029A9C", "note": "Compiled gPokemonStorage base in EWRAM (SetSaveBlocksPointers @ 0x080b2c64)"},
+      "window": 128,
+      "size": "0x80D0"
+    }
+  },
+  "quirks": {
+    "live_battler_family": "LIVE_BATTLER_FAMILY_ROWE",
+    "live_battler_wild_single": true,
+    "live_battler_trainer_single": true
+  },
   "fields": {
     "player_party_offset": {
       "ewram": "0x25128",
@@ -127,29 +149,9 @@
     },
     "main_in_battle_byte_offset": "0x439",
     "main_in_battle_bit": 1,
-    "save_block1_ptr_gba_address": {
-      "gba": "0x03004AFC",
-      "note": "gSaveBlock1Ptr in IWRAM (embedded symbol 0x03004afc)"
-    },
-    "save_block1_base_gba_address": {
-      "gba": "0x0202642C",
-      "note": "Compiled gSaveblock1 base in EWRAM (SetSaveBlocksPointers @ 0x080b2c40)"
-    },
-    "save_block1_aslr_range": 128,
-    "save_block1_size": "0x35F0",
     "save_block1_pos_offset": 0,
     "save_block1_location_offset": 4,
     "save_block1_escape_warp_offset": "0x24",
-    "pokemon_storage_ptr_gba_address": {
-      "gba": "0x03004B04",
-      "note": "gPokemonStoragePtr in IWRAM (SetSaveBlocksPointers @ 0x080b2c62)"
-    },
-    "pokemon_storage_base_gba_address": {
-      "gba": "0x02029A9C",
-      "note": "Compiled gPokemonStorage base in EWRAM (SetSaveBlocksPointers @ 0x080b2c64)"
-    },
-    "pokemon_storage_aslr_range": 128,
-    "pokemon_storage_size": "0x80D0",
     "pc_box_current_offset": 0,
     "pc_box_mons_offset": 4,
     "pc_box_count": 21,

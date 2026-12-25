@@ -62,6 +62,8 @@ static const uint8_t SUBSTRUCT_BLOCK_INDEX[24][4] = {
 // `--check` fails when the header is stale. The per-game provenance and policy audits live with
 // the values, both in the JSON and as comments in the generated header.
 #include "gamedata_configs_gen.h"
+// Record bitfield layouts (gamedata/layouts/*.json), indexed by PokemonStorageLayout.
+#include "pokemon_layouts_gen.h"
 
 const char* pokemon_get_nature_name(uint8_t nature_index) {
     if (nature_index < 25) {
@@ -77,55 +79,21 @@ GbaGameId pokemon_detect_game(const char* rom_title_16) {
     strncpy(title_buf, rom_title_16, 16);
     title_buf[16] = '\0';
 
-    // Check custom hack headers first
-    if (strstr(title_buf, "HEARTSOUL") != NULL || strstr(title_buf, "HNS") != NULL || strstr(title_buf, "HEART") != NULL) {
-        return GAME_HEART_AND_SOUL;
+    // Generated from every profile's `signature.headerTitle`; hack keywords precede retail prefixes.
+    for (size_t i = 0; i < sizeof(ROM_TITLE_RULES) / sizeof(ROM_TITLE_RULES[0]); i++) {
+        const RomTitleRule* rule = &ROM_TITLE_RULES[i];
+        const char* match = strstr(title_buf, rule->text);
+        if (match != NULL && (!rule->prefix || match == title_buf)) return rule->game_id;
     }
-    if (strstr(title_buf, "GHOST") != NULL || strstr(title_buf, "GREY") != NULL) {
-        return GAME_GHOST_GREY;
-    }
-    if (strstr(title_buf, "RADICAL") != NULL) {
-        return GAME_RADICAL_RED;
-    }
-    if (strstr(title_buf, "UNBOUND") != NULL) {
-        return GAME_UNBOUND;
-    }
-
-    // Check title in ROM header (offset 0xA0)
-    if (strncmp(title_buf, "POKEMON EMER", 12) == 0) return GAME_EMERALD;
-    if (strncmp(title_buf, "POKEMON FIRE", 12) == 0) return GAME_FIRERED;
-    if (strncmp(title_buf, "POKEMON LEAF", 12) == 0) return GAME_LEAFGREEN;
-    if (strncmp(title_buf, "POKEMON RUBY", 12) == 0) return GAME_RUBY;
-    if (strncmp(title_buf, "POKEMON SAPP", 12) == 0) return GAME_SAPPHIRE;
-
     return GAME_UNKNOWN;
 }
 
 const GameMemoryConfig* pokemon_get_game_config(GbaGameId game_id) {
-    switch (game_id) {
-        case GAME_HEART_AND_SOUL: return &CONFIG_HEART_AND_SOUL;
-        case GAME_EMERALD: return &CONFIG_EMERALD;
-        case GAME_FIRERED: return &CONFIG_FIRERED;
-        case GAME_LEAFGREEN: return &CONFIG_LEAFGREEN;
-        case GAME_RUBY: return &CONFIG_RUBY;
-        case GAME_SAPPHIRE: return &CONFIG_SAPPHIRE;
-        case GAME_GHOST_GREY: return &CONFIG_GHOST_GREY;
-        case GAME_RADICAL_RED: return &CONFIG_RADICAL_RED;
-        case GAME_UNBOUND: return &CONFIG_UNBOUND;
-        case GAME_ROWE_2_1_9_1: return &CONFIG_ROWE_2_1_9_1;
-        case GAME_EMERALD_LEGACY: return &CONFIG_EMERALD_LEGACY;
-        case GAME_EMERALD_KAIZO: return &CONFIG_EMERALD_KAIZO;
-        case GAME_EMERALD_IMPERIUM: return &CONFIG_EMERALD_IMPERIUM;
-        case GAME_EMERALD_SEAGLASS: return &CONFIG_EMERALD_SEAGLASS;
-        case GAME_POKEMON_LAZARUS: return &CONFIG_POKEMON_LAZARUS;
-        case GAME_GS_CHRONICLES: return &CONFIG_GS_CHRONICLES;
-        case GAME_POKEMON_ODYSSEY: return &CONFIG_POKEMON_ODYSSEY;
-        // Fail closed: unknown or out-of-range IDs have no memory layout. Returning another
-        // game's configuration here would silently reinterpret arbitrary ROM memory and is exactly
-        // the fail-open behaviour this boundary exists to prevent.
-        case GAME_UNKNOWN:
-        default: return NULL;
-    }
+    // Fail closed: unknown or out-of-range IDs have no memory layout. Returning another
+    // game's configuration here would silently reinterpret arbitrary ROM memory and is exactly
+    // the fail-open behaviour this boundary exists to prevent. GAME_CONFIGS[GAME_UNKNOWN] is NULL.
+    if ((size_t)game_id >= sizeof(GAME_CONFIGS) / sizeof(GAME_CONFIGS[0])) return NULL;
+    return GAME_CONFIGS[game_id];
 }
 
 /**
@@ -151,24 +119,39 @@ bool pokemon_parse_single(const uint8_t* raw_bytes, bool is_party_mon, ParsedPok
     return pokemon_parse_single_layout(raw_bytes, is_party_mon, PKMN_STORAGE_VANILLA_GEN3, out);
 }
 
+/** The generated field layout, or NULL for a storage layout with its own decoder (R.O.W.E.). */
+static const PokemonRecordLayout* record_layout(PokemonStorageLayout storage_layout) {
+    if ((size_t)storage_layout >= sizeof(POKEMON_RECORD_LAYOUTS) / sizeof(POKEMON_RECORD_LAYOUTS[0])) return NULL;
+    return POKEMON_RECORD_LAYOUTS[storage_layout];
+}
+
+/** `blocks` is indexed by PokemonRecordBlock. An undeclared field reads as 0. */
+static uint32_t record_field(const uint8_t* const blocks[5], PokemonFieldSpec spec) {
+    if (spec.bits == 0) return 0;
+    const uint8_t* bytes = blocks[spec.block] + spec.offset;
+    uint32_t word = 0;
+    for (unsigned i = 0; i * 8u < (unsigned)spec.shift + spec.bits; i++) {
+        word |= (uint32_t)bytes[i] << (8u * i);
+    }
+    word >>= spec.shift;
+    return spec.bits >= 32 ? word : word & ((1u << spec.bits) - 1u);
+}
+
 /**
- * Shiny verdict for the expansion layout.
+ * Shiny verdict from the record alone.
  *
- * H&S 2.0.5 computes `(shinyValue < shinyOdds) ^ shinyModifier`, and `shinyOdds` is read from
- * the player's `SaveBlock3.challengeSettings.tx_Features_ShinyChance`, selecting from
- * {8, 16, 32, 64, 128}. The SaveBlock3 challenge-settings reader (`pokemon_read_challenge_settings_gba`)
- * does observe `tx_Features_ShinyChance`, but this per-Pokemon verdict is derived from the party slot
- * alone and is not handed the challenge-settings snapshot, so it stays independent of that read and
- * is only reported when every possible odds value agrees:
- *   - shinyValue < 8    -> shiny for all odds;
- *   - shinyValue >= 128 -> not shiny for all odds;
- *   - otherwise the odds decide, and DualDex reports UNKNOWN rather than inventing a value.
+ * A game computes `(shinyValue < shinyOdds) ^ shinyModifier`. When the odds are save-dependent the
+ * layout declares the bounds that hold for every possible value, and anything between them is
+ * UNKNOWN rather than an invented verdict. H&S 2.0.5 reads `shinyOdds` from the player's
+ * `SaveBlock3.challengeSettings.tx_Features_ShinyChance`, selecting from {8, 16, 32, 64, 128};
+ * this per-Pokemon verdict is deliberately independent of that snapshot.
  */
-static PokemonShinyState expansion_shiny_state(uint16_t shiny_value, uint8_t shiny_modifier) {
+static PokemonShinyState shiny_state_for(const PokemonRecordLayout* layout, uint16_t shiny_value,
+                                         uint8_t shiny_modifier) {
     bool base;
-    if (shiny_value < 8) {
+    if (shiny_value < layout->shiny_below) {
         base = true;
-    } else if (shiny_value >= 128) {
+    } else if (layout->not_shiny_from != 0 && shiny_value >= layout->not_shiny_from) {
         base = false;
     } else {
         return PKMN_SHINY_UNKNOWN;
@@ -189,10 +172,9 @@ bool pokemon_parse_single_layout(
     memset(out, 0, sizeof(ParsedPokemon));
     out->storage_layout = storage_layout;
     // R.O.W.E. v2.1.9.1 uses a packed 76-byte unencrypted layout and must NEVER
-    // enter the legacy 100-byte encrypted Gen III parser.
-    if (storage_layout == PKMN_STORAGE_ROWE_76) return false;
-    const bool is_cfru = storage_layout == PKMN_STORAGE_CFRU ||
-                         storage_layout == PKMN_STORAGE_CFRU_UNVERIFIED;
+    // enter the legacy 100-byte encrypted Gen III parser: it has no record layout here.
+    const PokemonRecordLayout* layout = record_layout(storage_layout);
+    if (!layout) return false;
 
     const RawGbaPokemon* raw = (const RawGbaPokemon*)raw_bytes;
 
@@ -207,18 +189,18 @@ bool pokemon_parse_single_layout(
     out->sid = (uint16_t)((raw->otid >> 16) & 0xFFFF);
 
     // Decode nickname & OT name
-    pokemon_decode_string(raw->nickname, sizeof(raw->nickname), out->nickname, sizeof(out->nickname));
-    pokemon_decode_string(raw->ot_name, sizeof(raw->ot_name), out->ot_name, sizeof(out->ot_name));
+    pokemon_decode_string_with(layout->text, raw->nickname, sizeof(raw->nickname), out->nickname, sizeof(out->nickname));
+    pokemon_decode_string_with(layout->text, raw->ot_name, sizeof(raw->ot_name), out->ot_name, sizeof(out->ot_name));
 
     // 1. Decrypt 48 bytes of substructures
     uint32_t key = raw->pid ^ raw->otid;
     uint32_t decrypted_words[12];
     const uint8_t* raw_subs = raw->raw_substructures;
 
-    // Only the configured CFRU layout permits zero-checksum plaintext in fixed GAEM order.
+    // Only a layout that declares it (CFRU) permits zero-checksum plaintext in fixed GAEM order.
     // A zero checksum alone is not evidence of the storage layout.
     uint32_t order;
-    if (is_cfru && raw->checksum == 0) {
+    if (layout->plaintext_when_checksum_zero && raw->checksum == 0) {
         for (int i = 0; i < 12; i++) {
             decrypted_words[i] = read32_le(raw_subs + (i * 4));
         }
@@ -255,111 +237,71 @@ bool pokemon_parse_single_layout(
     const uint8_t* e_ptr = dec_bytes + (SUBSTRUCT_BLOCK_INDEX[order][2] * 12);
     const uint8_t* m_ptr = dec_bytes + (SUBSTRUCT_BLOCK_INDEX[order][3] * 12);
 
+    const uint8_t* const blocks[5] = {
+        [PKMN_BLOCK_RECORD] = raw_bytes,
+        [PKMN_BLOCK_GROWTH] = g_ptr,
+        [PKMN_BLOCK_ATTACKS] = a_ptr,
+        [PKMN_BLOCK_EVS] = e_ptr,
+        [PKMN_BLOCK_MISC] = m_ptr,
+    };
+
+    // Field positions and widths, and the reasons they differ between engines, live in
+    // gamedata/layouts/*.json.
     // 4. Growth (G)
-    // In pokeemerald-expansion: species is 11 bits (0..2047), bits 11..15 are teraType (0..30)
-    uint16_t raw_species = read16_le(g_ptr + 0);
-    out->species = is_cfru ? raw_species : raw_species & 0x07FF;
-
-    uint16_t raw_item = read16_le(g_ptr + 2);
-    out->held_item = is_cfru ? raw_item : raw_item & 0x03FF;
-
-    uint32_t raw_exp = read32_le(g_ptr + 4);
-    out->experience = raw_exp & 0x001FFFFF;
-
-    uint8_t pp_bonuses = g_ptr[8];
-    out->pp_bonuses[0] = (pp_bonuses >> 0) & 0x03;
-    out->pp_bonuses[1] = (pp_bonuses >> 2) & 0x03;
-    out->pp_bonuses[2] = (pp_bonuses >> 4) & 0x03;
-    out->pp_bonuses[3] = (pp_bonuses >> 6) & 0x03;
-    out->friendship = g_ptr[9];
+    out->species = (uint16_t)record_field(blocks, layout->species);
+    out->held_item = (uint16_t)record_field(blocks, layout->held_item);
+    out->experience = record_field(blocks, layout->experience);
+    const uint8_t pp_bonuses = (uint8_t)record_field(blocks, layout->pp_bonuses);
+    out->friendship = (uint8_t)record_field(blocks, layout->friendship);
 
     // 5. Attacks (A)
-    // In pokeemerald-expansion: each move is 11 bits (0..2047), evolutionTracker in upper bits
     for (int i = 0; i < 4; i++) {
-        uint16_t raw_move = read16_le(a_ptr + (i * 2));
-        out->moves[i] = is_cfru ? raw_move : raw_move & 0x07FF;
-        out->pp[i] = a_ptr[8 + i] & 0x7F;
+        out->pp_bonuses[i] = (uint8_t)((pp_bonuses >> (2 * i)) & 0x03);
+        out->moves[i] = (uint16_t)record_field(blocks, layout->moves[i]);
+        out->pp[i] = (uint8_t)record_field(blocks, layout->pp[i]);
     }
 
-    // 6. EVs (E)
-    out->hp_ev = e_ptr[0];
-    out->attack_ev = e_ptr[1];
-    out->defense_ev = e_ptr[2];
-    out->speed_ev = e_ptr[3];
-    out->sp_attack_ev = e_ptr[4];
-    out->sp_defense_ev = e_ptr[5];
-
-    // 7. Misc (M): IVs, Egg, Ability
-    //
-    // The layouts agree on the IV packing and on the egg bit; they disagree on what bit 31 of
-    // the IV word means and on where the ability slot lives, so the two are resolved separately
-    // rather than by reusing one game's meaning for the other.
-    uint32_t iv_word = read32_le(m_ptr + 4);
-    out->hp_iv = (uint8_t)((iv_word >> 0) & 0x1F);
-    out->attack_iv = (uint8_t)((iv_word >> 5) & 0x1F);
-    out->defense_iv = (uint8_t)((iv_word >> 10) & 0x1F);
-    out->speed_iv = (uint8_t)((iv_word >> 15) & 0x1F);
-    out->sp_attack_iv = (uint8_t)((iv_word >> 20) & 0x1F);
-    out->sp_defense_iv = (uint8_t)((iv_word >> 25) & 0x1F);
-    out->is_egg = (bool)((iv_word >> 30) & 0x01);
+    // 6. EVs (E) and IVs (M)
+    uint8_t* const evs[6] = {&out->hp_ev, &out->attack_ev, &out->defense_ev,
+                             &out->speed_ev, &out->sp_attack_ev, &out->sp_defense_ev};
+    uint8_t* const ivs[6] = {&out->hp_iv, &out->attack_iv, &out->defense_iv,
+                             &out->speed_iv, &out->sp_attack_iv, &out->sp_defense_iv};
+    for (int i = 0; i < 6; i++) {
+        *evs[i] = (uint8_t)record_field(blocks, layout->evs[i]);
+        *ivs[i] = (uint8_t)record_field(blocks, layout->ivs[i]);
+    }
+    out->is_egg = record_field(blocks, layout->is_egg) != 0;
     out->held_item_known = true;
     out->ivs_evs_known = true;
 
+    // 7. Ability slot. Consumers resolve empty slots against base stats; this reader reports the
+    // stored selection only.
+    const uint8_t ability_bits = (uint8_t)record_field(blocks, layout->ability_num);
+    if (layout->ability_rule != PKMN_ABILITY_UNKNOWN) {
+        out->ability_num = layout->ability_rule == PKMN_ABILITY_FIELD
+            ? ability_bits
+            : (uint8_t)(ability_bits ? 2u : (out->pid & 1u));
+        out->ability_slot = out->ability_num;
+        out->ability_slot_known = true;
+    }
+    out->gigantamax_factor = record_field(blocks, layout->gigantamax_factor) != 0;
+
+    // 8. Derived properties
     uint16_t pid_hi = (uint16_t)((out->pid >> 16) & 0xFFFF);
     uint16_t pid_lo = (uint16_t)(out->pid & 0xFFFF);
     out->shiny_value = (uint16_t)((out->tid ^ out->sid ^ pid_hi ^ pid_lo) & 0xFFFF);
+    out->shiny_modifier = (uint8_t)record_field(blocks, layout->shiny_modifier);
+    out->shiny_state = shiny_state_for(layout, out->shiny_value, out->shiny_modifier);
+    out->is_shiny = (out->shiny_state == PKMN_SHINY_YES);
 
-    if (storage_layout == PKMN_STORAGE_EXPANSION) {
-        // pokeemerald-expansion: bit 31 of the IV word is `gigantamaxFactor`.
-        // `abilityNum` is 2 bits at 29..30 of the word at PokemonSubstruct3 offset 8.
-        out->gigantamax_factor = (bool)((iv_word >> 31) & 0x01);
-        uint32_t ribbon_word = read32_le(m_ptr + 8);
-        out->ability_num = (uint8_t)((ribbon_word >> 29) & 0x03);
-        out->ability_slot = out->ability_num;
-        out->ability_slot_known = true;
-
-        // `hiddenNatureModifier` is 5 bits at bits 3..7 of the byte at BoxPokemon 0x12 and XORs
-        // the personality nature into the stat-effective "mint" nature used by
-        // CalculateMonStats(). GetNature() (and the summary screen's displayed nature) stays
-        // pid % 25.
-        uint8_t nature_byte = raw_bytes[0x12];
-        uint8_t hidden_nature_modifier = (uint8_t)((nature_byte >> 3) & 0x1F);
-        // `shinyModifier` is bit 14 of the 16-bit word at BoxPokemon 0x1E.
-        uint16_t shiny_word = read16_le(raw_bytes + 0x1E);
-        out->shiny_modifier = (uint8_t)((shiny_word >> 14) & 0x01);
-        out->shiny_state = expansion_shiny_state(out->shiny_value, out->shiny_modifier);
-        out->is_shiny = (out->shiny_state == PKMN_SHINY_YES);
-        out->hidden_nature_modifier = hidden_nature_modifier;
-        out->hidden_nature = (uint8_t)((out->pid % 25) ^ hidden_nature_modifier);
-        out->nature_modified = (hidden_nature_modifier != 0);
-    } else if (storage_layout == PKMN_STORAGE_CFRU) {
-        // Exact-ROM rules: UNBOUND_PARTY_SEMANTICS_EVIDENCE.md. Consumers resolve empty
-        // ability slots against base stats; this reader reports the stored selection only.
-        out->ability_slot = (iv_word >> 31) ? 2 : (out->pid & 1);
-        out->ability_num = out->ability_slot;
-        out->ability_slot_known = true;
-        out->is_shiny = out->shiny_value < 16;
-        out->shiny_state = out->is_shiny ? PKMN_SHINY_YES : PKMN_SHINY_NO;
-    } else if (!is_cfru) {
-        // Vanilla Gen 3: bit 31 of the IV word is the ability slot. Unchanged.
-        out->ability_slot = (uint8_t)((iv_word >> 31) & 0x01);
-        out->ability_slot_known = true;
-        out->ability_num = out->ability_slot;
-    }
-
-    // 8. Derived Properties
-    // Displayed nature is pid % 25: H&S's GetNature() is
-    // `personality % NUM_NATURES` and the summary screen stores it in `sum->nature`.
+    // Displayed nature is pid % 25: H&S's GetNature() is `personality % NUM_NATURES` and the
+    // summary screen stores it in `sum->nature`. `hiddenNatureModifier` (0 where undeclared) XORs it
+    // into the stat-effective "mint" nature used by CalculateMonStats().
     out->nature = (uint8_t)(out->pid % 25);
     out->nature_name = pokemon_get_nature_name(out->nature);
-    if (storage_layout != PKMN_STORAGE_EXPANSION) {
-        out->hidden_nature = out->nature;
-    }
-
-    if (storage_layout != PKMN_STORAGE_EXPANSION && !is_cfru) {
-        out->is_shiny = (((out->tid ^ out->sid) ^ (pid_hi ^ pid_lo)) < 8);
-        out->shiny_state = out->is_shiny ? PKMN_SHINY_YES : PKMN_SHINY_NO;
-    }
+    out->hidden_nature_modifier = (uint8_t)record_field(blocks, layout->hidden_nature_modifier);
+    out->hidden_nature = (uint8_t)(out->nature ^ out->hidden_nature_modifier);
+    out->nature_modified = (out->hidden_nature_modifier != 0);
 
     // 9. Battle stats (if party Pokémon, offsets 0x50 - 0x63)
     if (is_party_mon) {
@@ -385,9 +327,9 @@ bool pokemon_parse_single_layout(
         out->level = 0;
     }
 
-    // CFRU reads the full halfword so an out-of-domain ID fails here instead of aliasing
+    // CFRU declares the full halfword so an out-of-domain ID fails here instead of aliasing
     // through a mask; identity mapping belongs to the data pack.
-    return (out->species > 0 && out->species < 2000);
+    return (out->species > 0 && out->species < layout->species_count);
 }
 
 enum {
@@ -687,110 +629,6 @@ PcBoxAvailability pokemon_read_pc_box_gba(
     return PC_BOX_AVAILABLE;
 }
 
-typedef struct {
-    uint16_t offset;
-    uint8_t capacity;
-} BagPocketLayout;
-
-typedef struct {
-    uint32_t sb1_ptr_addr;
-    uint32_t sb2_ptr_addr;
-    uint32_t sb1_size;
-    uint32_t sb2_size;
-    uint16_t key_offset;
-    uint16_t money_offset;
-    uint16_t flags_offset;
-    uint16_t first_badge_flag;
-    BagPocketLayout pockets[BAG_POCKET_COUNT];
-} VanillaSaveLayout;
-
-// Offsets and sizes from pret/pokefirered and pret/pokeemerald include/global.h,
-// flags from include/constants/flags.h, and pointer addresses from the symbols branches.
-static const VanillaSaveLayout* vanilla_save_layout_for_game(int game_id) {
-    static const VanillaSaveLayout firered = {
-        .sb1_ptr_addr = 0x03005008u, .sb2_ptr_addr = 0x0300500Cu,
-        .sb1_size = 0x3D68u, .sb2_size = 0xF24u,
-        .key_offset = 0xF20u, .money_offset = 0x290u,
-        .flags_offset = 0xEE0u, .first_badge_flag = 0x820u,
-        .pockets = {
-            [BAG_POCKET_ITEMS] = {0x310u, 42},
-            [BAG_POCKET_KEY_ITEMS] = {0x3B8u, 30},
-            [BAG_POCKET_POKE_BALLS] = {0x430u, 13},
-            [BAG_POCKET_TMS_HMS] = {0x464u, 58},
-            [BAG_POCKET_BERRIES] = {0x54Cu, 43},
-        },
-    };
-    static const VanillaSaveLayout emerald = {
-        .sb1_ptr_addr = 0x03005D8Cu, .sb2_ptr_addr = 0x03005D90u,
-        .sb1_size = 0x3D88u, .sb2_size = 0xF2Cu,
-        .key_offset = 0xACu, .money_offset = 0x490u,
-        .flags_offset = 0x1270u, .first_badge_flag = 0x867u,
-        .pockets = {
-            [BAG_POCKET_ITEMS] = {0x560u, 30},
-            [BAG_POCKET_KEY_ITEMS] = {0x5D8u, 30},
-            [BAG_POCKET_POKE_BALLS] = {0x650u, 16},
-            [BAG_POCKET_TMS_HMS] = {0x690u, 64},
-            [BAG_POCKET_BERRIES] = {0x790u, 46},
-        },
-    };
-    switch (game_id) {
-        case GAME_FIRERED: return &firered;
-        case GAME_EMERALD: return &emerald;
-        default: return NULL;
-    }
-}
-
-typedef struct {
-    uint32_t sb1_seen1_off;
-    uint32_t sb1_seen2_off;
-    uint32_t sb1_nat_flag_byte_off;
-    uint8_t  sb1_nat_flag_mask;
-    uint32_t sb1_nat_var_off;
-    uint16_t nat_var_val;
-    uint32_t sb2_owned_off;
-    uint32_t sb2_seen_off;
-    uint32_t sb2_nat_magic_off;
-    uint8_t  nat_magic_val;
-    uint32_t dex_bytes;
-    int      max_dex_entries;
-} PokedexLayout;
-
-static bool pokedex_layout_for_game(GbaGameId game_id, PokedexLayout* out_layout) {
-    if (!out_layout) return false;
-    switch (game_id) {
-        case GAME_FIRERED:
-            out_layout->sb1_seen1_off         = 0x05F8u;
-            out_layout->sb1_seen2_off         = 0x3A18u;
-            out_layout->sb1_nat_flag_byte_off = 0x0FE8u; // SB1.flags(0xEE0) + (FLAG_SYS_NATIONAL_DEX(0x840) >> 3)
-            out_layout->sb1_nat_flag_mask     = 0x01u;   // bit (0x840 & 7)
-            out_layout->sb1_nat_var_off       = 0x109Cu; // SB1.vars(0x1000) + (VAR_NATIONAL_DEX(0x404E) - 0x4000) * 2
-            out_layout->nat_var_val           = 0x6258u; // pokefirered src/event_data.c EnableNationalPokedex/IsNationalPokedexEnabled
-            out_layout->sb2_owned_off         = 0x0028u;
-            out_layout->sb2_seen_off          = 0x005Cu;
-            out_layout->sb2_nat_magic_off     = 0x001Bu;
-            out_layout->nat_magic_val         = 0xB9u;
-            out_layout->dex_bytes             = 52u;
-            out_layout->max_dex_entries       = 386;
-            return true;
-        case GAME_EMERALD:
-            out_layout->sb1_seen1_off         = 0x0988u;
-            out_layout->sb1_seen2_off         = 0x3B24u;
-            out_layout->sb1_nat_flag_byte_off = 0x1382u; // SB1.flags(0x1270) + (FLAG_SYS_NATIONAL_DEX(0x896) >> 3)
-            out_layout->sb1_nat_flag_mask     = 0x40u;   // bit (0x896 & 7) == 6
-            out_layout->sb1_nat_var_off       = 0x1428u; // SB1.vars(0x139C) + (VAR_NATIONAL_DEX(0x4046) - 0x4000) * 2
-            out_layout->nat_var_val           = 0x0302u;
-            out_layout->sb2_owned_off         = 0x0028u;
-            out_layout->sb2_seen_off          = 0x005Cu;
-            out_layout->sb2_nat_magic_off     = 0x001Au;
-            out_layout->nat_magic_val         = 0xDAu;
-            out_layout->dex_bytes             = 52u;
-            out_layout->max_dex_entries       = 386;
-            return true;
-        default:
-            return false;
-    }
-}
-
 static bool save_block_ptr_valid_in_ewram(uint32_t base, uint32_t required_span) {
     if ((base & 3u) != 0u) return false;
     if (required_span == 0u || required_span > DUALDEX_GBA_EWRAM_SIZE) return false;
@@ -820,21 +658,21 @@ static const uint8_t* resolve_vanilla_save_block(
 static bool resolve_vanilla_save_blocks(
     const uint8_t* ewram, size_t ewram_size,
     const uint8_t* iwram, size_t iwram_size,
-    const VanillaSaveLayout* layout, const uint8_t** sb1, const uint8_t** sb2
+    const GameMemoryConfig* config, const uint8_t** sb1, const uint8_t** sb2
 ) {
-    if (!layout) return false;
+    if (!config || !config->save_data) return false;
     *sb1 = resolve_vanilla_save_block(ewram, ewram_size, iwram, iwram_size,
-                                      layout->sb1_ptr_addr, layout->sb1_size);
+                                      config->save_block1_ptr_gba_address, config->save_block1_size);
     *sb2 = resolve_vanilla_save_block(ewram, ewram_size, iwram, iwram_size,
-                                      layout->sb2_ptr_addr, layout->sb2_size);
+                                      config->save_block2_ptr_gba_address, config->save_block2_size);
     return *sb1 && *sb2 &&
-           (*sb1 + layout->sb1_size <= *sb2 || *sb2 + layout->sb2_size <= *sb1);
+           (*sb1 + config->save_block1_size <= *sb2 || *sb2 + config->save_block2_size <= *sb1);
 }
 
 static bool validate_vanilla_save_header(
     const uint8_t* sb1,
     const uint8_t* sb2,
-    const VanillaSaveLayout* layout,
+    const SaveDataLayout* layout,
     TrainerCardData* out_card
 ) {
     TrainerCardData card = {0};
@@ -866,12 +704,13 @@ bool pokemon_read_trainer_card(
 ) {
     if (!out) return false;
     memset(out, 0, sizeof(*out));
-    const VanillaSaveLayout* layout = vanilla_save_layout_for_game(game_id);
+    const GameMemoryConfig* config = pokemon_get_game_config((GbaGameId)game_id);
     const uint8_t *sb1, *sb2;
     if (!resolve_vanilla_save_blocks(ewram, ewram_size, iwram, iwram_size,
-                                     layout, &sb1, &sb2)) {
+                                     config, &sb1, &sb2)) {
         return false;
     }
+    const SaveDataLayout* layout = config->save_data;
 
     TrainerCardData card = {0};
     if (!validate_vanilla_save_header(sb1, sb2, layout, &card)) {
@@ -898,16 +737,19 @@ bool pokemon_read_bag(
 ) {
     if (!out) return false;
     memset(out, 0, sizeof(*out));
-    const VanillaSaveLayout* layout = vanilla_save_layout_for_game(game_id);
+    const GameMemoryConfig* config = pokemon_get_game_config((GbaGameId)game_id);
     const uint8_t *sb1, *sb2;
     if (!resolve_vanilla_save_blocks(ewram, ewram_size, iwram, iwram_size,
-                                     layout, &sb1, &sb2)) {
+                                     config, &sb1, &sb2)) {
         return false;
     }
+    const SaveDataLayout* layout = config->save_data;
     // Reject zero-filled / uninitialized SaveBlock RAM consistently with Trainer Card validation.
     if (!validate_vanilla_save_header(sb1, sb2, layout, NULL)) {
         return false;
     }
+
+    if (layout->pockets[BAG_POCKET_ITEMS].capacity == 0) return false; // bag undeclared
 
     BagData bag = {0};
     const uint16_t key = (uint16_t)read32_le(sb2 + layout->key_offset);
@@ -947,11 +789,8 @@ int pokemon_read_pokedex_gba(
     memset(out, 0, sizeof(*out));
     if (!read || !config_is_usable(cfg)) return 0;
 
-    const VanillaSaveLayout* save_layout = vanilla_save_layout_for_game(cfg->game_id);
-    PokedexLayout layout;
-    if (!save_layout || !pokedex_layout_for_game(cfg->game_id, &layout)) {
-        return 0;
-    }
+    if (!cfg->save_data || !cfg->save_block1_ptr_gba_address || !cfg->save_block2_ptr_gba_address) return 0;
+    const PokedexLayout layout = cfg->save_data->pokedex;
     if (layout.dex_bytes == 0u || layout.dex_bytes > DUALDEX_POKEDEX_MAX_BYTES ||
         layout.max_dex_entries <= 0 ||
         (uint32_t)layout.max_dex_entries > layout.dex_bytes * 8u) {
@@ -977,9 +816,9 @@ int pokemon_read_pokedex_gba(
     }
 
     uint8_t ptr_raw[4];
-    if (!read(user, save_layout->sb1_ptr_addr, ptr_raw, sizeof(ptr_raw))) return 0;
+    if (!read(user, cfg->save_block1_ptr_gba_address, ptr_raw, sizeof(ptr_raw))) return 0;
     const uint32_t sb1_base = read32_le(ptr_raw);
-    if (!read(user, save_layout->sb2_ptr_addr, ptr_raw, sizeof(ptr_raw))) return 0;
+    if (!read(user, cfg->save_block2_ptr_gba_address, ptr_raw, sizeof(ptr_raw))) return 0;
     const uint32_t sb2_base = read32_le(ptr_raw);
 
     if (!save_block_ptr_valid_in_ewram(sb1_base, sb1_needed) ||
@@ -1226,31 +1065,26 @@ static bool layout_declares_lifecycle_gate(const GameMemoryConfig* config) {
 }
 
 /**
- * CFRU ROMs other than Unbound whose live Singles battle was captured on two boots
- * (docs/CFRU_LIVE_BATTLE_EVIDENCE.md). Like Unbound, their enemy count byte stays zero for the
- * whole battle, so occupancy comes from mapped opponent battlers. Returns the one captured
- * gBattleTypeFlags value for the ROM, or 0. Every other mode keeps an empty enemy snapshot
- * (ACTIVE_ENEMY_UNKNOWN while a battle is active) until it is captured.
+ * CFRU builds whose live battle was captured on two boots (docs/CFRU_LIVE_BATTLE_EVIDENCE.md,
+ * docs/UNBOUND_BATTLE_TRAINER_EVIDENCE.md). Their enemy count byte stays zero for the whole battle,
+ * so occupancy comes from mapped opponent battlers, and every gBattleTypeFlags value the profile
+ * does not declare keeps an empty enemy snapshot (ACTIVE_ENEMY_UNKNOWN while a battle is active).
  */
-static bool cfru_is_sibling_battle_layout(const GameMemoryConfig* config) {
-    if (!config) return false;
-    return config->game_id == GAME_RADICAL_RED ||
-           config->game_id == GAME_GS_CHRONICLES ||
-           config->game_id == GAME_POKEMON_ODYSSEY;
+static bool uses_captured_battle_modes(const GameMemoryConfig* config) {
+    return config != NULL && config->battle_state_model == BATTLE_STATE_CFRU_CAPTURED;
 }
 
-static bool cfru_captured_single_flags_match(const GameMemoryConfig* config, uint32_t battle_type_flags) {
-    if (!config) return false;
-    switch (config->game_id) {
-        case GAME_RADICAL_RED:
-            return battle_type_flags == 0x4u || battle_type_flags == 0xCu; // wild single & trainer single
-        case GAME_GS_CHRONICLES:
-            return battle_type_flags == 0x4u; // wild single
-        case GAME_POKEMON_ODYSSEY:
-            return battle_type_flags == 0x4u; // wild single
-        default:
-            return false;
+/** Exact match against one declared mode; an undeclared (zero) mode never matches. */
+static bool battle_mode_is(uint32_t declared_flags, uint32_t battle_type_flags) {
+    return declared_flags != 0 && battle_type_flags == declared_flags;
+}
+
+static bool captured_battle_mode(const GameMemoryConfig* config, uint32_t flags, uint8_t battlers_count) {
+    if (battlers_count == 2) {
+        return battle_mode_is(config->battle_type_flags_wild_single, flags) ||
+               battle_mode_is(config->battle_type_flags_trainer_single, flags);
     }
+    return battlers_count == 4 && battle_mode_is(config->battle_type_flags_two_opponents, flags);
 }
 
 /**
@@ -1323,7 +1157,7 @@ static bool read_battle_globals(
         return true;
     }
 
-    if (out->battle_outcome != 0 && config->game_id != GAME_UNBOUND) {
+    if (out->battle_outcome != 0 && !config->battle_outcome_is_diagnostic) {
         // An outcome is recorded as soon as the battle engine decides it, while teardown is still
         // in progress. Reporting ENDING keeps the previous opponent off screen during teardown.
         out->lifecycle = BATTLE_LIFECYCLE_ENDING;
@@ -1386,26 +1220,18 @@ static bool read_battle_globals(
         }
     }
 
-    const bool cfru_sibling = cfru_is_sibling_battle_layout(config);
-    if (config->game_id == GAME_UNBOUND || cfru_sibling) {
-        // Radical Red / GS Chronicles / Odyssey (docs/CFRU_LIVE_BATTLE_EVIDENCE.md): only
-        // 2-boot-captured Singles modes are trusted; every other mode stays UNKNOWN. They share
-        // Unbound's stale post-battle gBattleMons, so the same PID/OTID binding applies.
-        // docs/UNBOUND_BATTLE_TRAINER_EVIDENCE.md: only wild single (0x4) and
-        // two-opponent trainer double (0x20000D) were captured. Single-opponent trainer,
-        // wild double, ordinary trainer double and in-game partner fail closed until captured.
-        // Other CFRU modes/bits are source-only too. Outcome is diagnostic; gMain.inBattle
-        // stays authoritative through the win/run screen and teardown (both evidence docs).
-        const bool two_opponents = !cfru_sibling &&
-            out->battle_type_flags == 0x20000Du && out->battlers_count == 4;
-        const bool single_ok = cfru_sibling
-            ? cfru_captured_single_flags_match(config, out->battle_type_flags)
-            : (out->battle_type_flags == 0x4u);
-        if ((!two_opponents && !(single_ok && out->battlers_count == 2)) ||
+    if (uses_captured_battle_modes(config)) {
+        // Only the exact gBattleTypeFlags values captured on two boots and declared by the profile
+        // are trusted. Every other mode or bit is source-only and stays UNKNOWN; it never falls back
+        // to the H&S flag definitions. These builds leave gBattleMons stale after a battle, hence the
+        // PID/OTID binding below. Where the profile marks the outcome byte diagnostic, gMain.inBattle
+        // stays authoritative through the win/run screen and teardown.
+        if (!captured_battle_mode(config, out->battle_type_flags, out->battlers_count) ||
             !out->absent_flags_readable ||
             (out->absent_battler_flags >> out->battlers_count) != 0) {
-            return true; // UNKNOWN, never fall back to the H&S flag definitions.
+            return true;
         }
+        const bool two_opponents = out->battlers_count == 4;
         uint8_t positions_seen = 0;
         uint8_t slots_seen[2] = {0, 0};
         for (uint8_t b = 0; b < out->battlers_count; b++) {
@@ -1449,7 +1275,8 @@ static bool read_battle_globals(
         }
         out->lifecycle = BATTLE_LIFECYCLE_ACTIVE;
         out->kind = two_opponents ? BATTLE_KIND_MULTI_OR_PARTNER
-                  : (out->battle_type_flags == 0xCu) ? BATTLE_KIND_TRAINER_SINGLE : BATTLE_KIND_WILD_SINGLE;
+                  : battle_mode_is(config->battle_type_flags_trainer_single, out->battle_type_flags)
+                      ? BATTLE_KIND_TRAINER_SINGLE : BATTLE_KIND_WILD_SINGLE;
         return true;
     }
 
@@ -1846,8 +1673,8 @@ static void sync_live_player_battle_mon(
 ) {
     if (!config || !state || !out_snapshot || !ewram) return;
 
-    if (config->game_id == GAME_UNBOUND && state->lifecycle == BATTLE_LIFECYCLE_ACTIVE) {
-        // A double has no single active player, but both HP readings follow their mapped slots.
+    if (config->battle_type_flags_two_opponents != 0 && state->lifecycle == BATTLE_LIFECYCLE_ACTIVE) {
+        // Builds with captured doubles: a double has no single active player, but both HP readings follow their mapped slots.
         for (uint8_t b = 0; b < state->battlers_count; b++) {
             BattlerTacticalState tactical;
             read_battler_tactical_state(ewram, ewram_size, config, state, b, &tactical);
@@ -2690,20 +2517,9 @@ uint8_t pokemon_read_enemy_party_gba(
         return read_rowe_enemy_party(ewram, ewram_size, config, &battle_state, out_snapshot);
     }
 
-    const bool cfru_sibling = cfru_is_sibling_battle_layout(config);
-    if (cfru_sibling &&
-        (!have_battle_state || battle_state.battlers_count != 2 ||
-         !cfru_captured_single_flags_match(config, battle_state.battle_type_flags))) {
-        // Uncaptured mode: name no enemy, but keep the opponent tally so the resolver reports
-        // UNKNOWN / AMBIGUOUS instead of claiming that nobody is there.
-        if (have_battle_state && battle_state.lifecycle == BATTLE_LIFECYCLE_ACTIVE) {
-            out_snapshot->opponent_battlers =
-                count_active_opponent_battlers(ewram, ewram_size, config, &battle_state);
-        }
-        return 0;
-    }
-    if (config->game_id == GAME_UNBOUND || cfru_sibling) {
+    if (uses_captured_battle_modes(config)) {
         if (!ewram) return 0;
+        // An uncaptured mode is never ACTIVE, so this names no enemy for it.
         return read_unbound_enemy_party(ewram, ewram_size, config,
                                        have_battle_state ? &battle_state : NULL, out_snapshot);
     }
@@ -3018,8 +2834,7 @@ bool pokemon_read_player_location_gba(
 
     // In Emerald / Ruby / Sapphire: SaveBlock1.playerParty is at offset 0x238
     // In FireRed / LeafGreen: SaveBlock1.playerParty is at offset 0x38
-    bool is_firered = (config->game_id == GAME_FIRERED);
-    size_t sb1_party_offset = is_firered ? 0x38 : 0x238;
+    size_t sb1_party_offset = config->save_block1_player_party_offset ? config->save_block1_player_party_offset : 0x238;
 
     if (party_off >= sb1_party_offset && party_off - sb1_party_offset + sizeof(PlayerLocationRaw) <= ewram_size) {
         sb1 = ewram + (party_off - sb1_party_offset);
@@ -4228,7 +4043,7 @@ bool pokemon_read_battle_stat_stages(
     // This EWRAM-only API cannot reach the authoritative IWRAM gate of Unbound or the captured
     // CFRU ROMs. The H&S runtime ABI reader also deliberately remains unavailable for CFRU
     // (including type3).
-    if (config && (config->game_id == GAME_UNBOUND || cfru_is_sibling_battle_layout(config))) return false;
+    if (uses_captured_battle_modes(config)) return false;
     if (!ewram || !config_is_usable(config) || config->battle_mons_offset == 0 ||
         config->battle_mons_offset + ((size_t)(battler_index + 1) * config->battle_mons_size) > ewram_size) {
         return false;
@@ -4275,8 +4090,8 @@ bool pokemon_read_battle_stat_stages_gba(
 ) {
     // R.O.W.E., Unbound, and the captured CFRU ROMs keep stale gBattleMons after a battle, so their stages
     // are only published behind the gMain.inBattle lifecycle gate.
-    if (!config || (config->game_id != GAME_UNBOUND && config->storage_layout != PKMN_STORAGE_ROWE_76 &&
-                    !cfru_is_sibling_battle_layout(config))) {
+    if (!config || (config->storage_layout != PKMN_STORAGE_ROWE_76 &&
+                    !uses_captured_battle_modes(config))) {
         return pokemon_read_battle_stat_stages(ewram, ewram_size, config, battler_index, out_stages);
     }
 
@@ -4400,7 +4215,7 @@ uint8_t pokemon_read_battle_ui_state(
     size_t ewram_size,
     const GameMemoryConfig* config
 ) {
-    if (config && (config->game_id == GAME_UNBOUND || cfru_is_sibling_battle_layout(config))) {
+    if (uses_captured_battle_modes(config)) {
         return 0; // IWRAM gate unavailable
     }
     if (!ewram || !config_is_usable(config) || config->battle_mons_offset == 0 ||
@@ -4602,88 +4417,45 @@ bool pokemon_read_live_battler_state_gba(
         return false;
     }
 
-    // Explicit allowlist of 2-boot-verified non-H&S families. H&S 2.0.5 uses its
-    // dedicated BattlerRuntimeState pipeline; Ghost Grey and unknown
-    // layouts stay fail-closed without reading memory.
-    bool is_cfru = false;
-    bool is_odyssey = false;
-    bool is_rowe = false;
-    bool is_vanilla_gen3 = false;
-    bool requires_cfru_ext = false;
-    bool requires_expansion_field = false;
+    // Opt-in per build: the profile's `live_battler_family` names the 2-boot-verified ABI to decode.
+    // H&S 2.0.5 uses its dedicated BattlerRuntimeState pipeline; it, Ghost Grey and unknown layouts
+    // declare no family and stay fail-closed without reading memory.
+    const LiveBattlerFamily family = config->live_battler_family;
+    const bool is_vanilla_gen3 = family == LIVE_BATTLER_FAMILY_VANILLA_GEN3;
+    const bool is_rowe = family == LIVE_BATTLER_FAMILY_ROWE;
+    const bool is_odyssey = family == LIVE_BATTLER_FAMILY_CFRU_NO_EXT;
+    const bool requires_cfru_ext = family == LIVE_BATTLER_FAMILY_CFRU;
+    const bool is_cfru = requires_cfru_ext || is_odyssey;
+    const bool requires_expansion_field = family == LIVE_BATTLER_FAMILY_EXPANSION || is_rowe;
     LiveBattlerTypeEncoding type_encoding = LIVE_BATTLER_TYPES_UNKNOWN;
     uint16_t max_species = 2000u;
 
-    switch (config->game_id) {
-        case GAME_UNBOUND:
-        case GAME_RADICAL_RED:
-        case GAME_GS_CHRONICLES:
-            if (config->battle_mons_offset == 0 ||
-                config->battle_mons_size != 0x58u ||
-                config->battle_mons_stat_stages_offset != 0x18u) {
-                return false;
-            }
-            is_cfru = true;
-            requires_cfru_ext = true;
+    switch (family) {
+        case LIVE_BATTLER_FAMILY_CFRU:
+        case LIVE_BATTLER_FAMILY_CFRU_NO_EXT:
             type_encoding = LIVE_BATTLER_TYPES_CFRU;
             break;
-
-        case GAME_POKEMON_ODYSSEY:
-            if (config->battle_mons_offset == 0 ||
-                config->battle_mons_size != 0x58u ||
-                config->battle_mons_stat_stages_offset != 0x18u) {
-                return false;
-            }
-            is_cfru = true;
-            is_odyssey = true;
-            type_encoding = LIVE_BATTLER_TYPES_CFRU;
-            break;
-
-        case GAME_EMERALD_IMPERIUM:
-        case GAME_EMERALD_SEAGLASS:
-        case GAME_POKEMON_LAZARUS:
-            if (config->battle_mons_offset == 0 ||
-                config->battle_mons_size != 0x60u ||
-                config->battle_mons_stat_stages_offset != 0x18u) {
-                return false;
-            }
-            requires_expansion_field = true;
+        case LIVE_BATTLER_FAMILY_EXPANSION:
             type_encoding = LIVE_BATTLER_TYPES_EXPANSION_1BASED;
             break;
-
-        case GAME_ROWE_2_1_9_1:
-            if (config->storage_layout != PKMN_STORAGE_ROWE_76 ||
-                config->battle_mons_offset == 0 ||
-                config->battle_mons_size != 0x60u ||
-                config->battle_mons_stat_stages_offset != 0x18u) {
-                return false;
-            }
-            is_rowe = true;
-            requires_expansion_field = true;
+        case LIVE_BATTLER_FAMILY_ROWE:
+            if (config->storage_layout != PKMN_STORAGE_ROWE_76) return false;
             type_encoding = LIVE_BATTLER_TYPES_ROWE_0BASED;
             max_species = 1960u;
             break;
-
-        case GAME_EMERALD:
-        case GAME_FIRERED:
-        case GAME_LEAFGREEN:
-        case GAME_RUBY:
-        case GAME_SAPPHIRE:
-        case GAME_EMERALD_LEGACY:
-        case GAME_EMERALD_KAIZO:
-            if (config->battle_mons_offset == 0 ||
-                config->battle_mons_size != 0x58u ||
-                config->battle_mons_stat_stages_offset != 0x18u ||
-                config->side_statuses_stride != 2u) {
-                return false;
-            }
-            is_vanilla_gen3 = true;
+        case LIVE_BATTLER_FAMILY_VANILLA_GEN3:
+            if (config->side_statuses_stride != 2u) return false;
             type_encoding = LIVE_BATTLER_TYPES_VANILLA_GEN3;
             max_species = GEN3_LAST_SPECIES + 1u;
             break;
-
+        case LIVE_BATTLER_FAMILY_NONE:
         default:
             return false;
+    }
+    if (config->battle_mons_offset == 0 ||
+        config->battle_mons_size != (requires_expansion_field ? 0x60u : 0x58u) ||
+        config->battle_mons_stat_stages_offset != 0x18u) {
+        return false;
     }
 
     // Require every family-specific field/side/volatile global to be explicitly declared.
@@ -4740,38 +4512,10 @@ bool pokemon_read_live_battler_state_gba(
         return false;
     }
 
-    // Positive per-game Singles battle-kind allowlist matching 2-boot evidence:
-    //   - Unbound / GS Chronicles / Odyssey / Pokemon Lazarus / Hoenn Vanilla+Kaizo+Legacy: WILD_SINGLE only
-    //   - FireRed / LeafGreen: TRAINER_SINGLE only
-    //   - Radical Red / Emerald Imperium / Emerald Seaglass / R.O.W.E. 2.1.9.1: WILD_SINGLE or TRAINER_SINGLE
-    bool kind_allowed = false;
-    switch (config->game_id) {
-        case GAME_UNBOUND:
-        case GAME_GS_CHRONICLES:
-        case GAME_POKEMON_ODYSSEY:
-        case GAME_POKEMON_LAZARUS:
-        case GAME_EMERALD:
-        case GAME_RUBY:
-        case GAME_SAPPHIRE:
-        case GAME_EMERALD_LEGACY:
-        case GAME_EMERALD_KAIZO:
-            kind_allowed = (battle.kind == BATTLE_KIND_WILD_SINGLE);
-            break;
-        case GAME_FIRERED:
-        case GAME_LEAFGREEN:
-            kind_allowed = (battle.kind == BATTLE_KIND_TRAINER_SINGLE);
-            break;
-        case GAME_RADICAL_RED:
-        case GAME_EMERALD_IMPERIUM:
-        case GAME_EMERALD_SEAGLASS:
-        case GAME_ROWE_2_1_9_1:
-            kind_allowed = (battle.kind == BATTLE_KIND_WILD_SINGLE ||
-                            battle.kind == BATTLE_KIND_TRAINER_SINGLE);
-            break;
-        default:
-            kind_allowed = false;
-            break;
-    }
+    // Positive per-build Singles allowlist: only the battle kinds with 2-boot evidence.
+    const bool kind_allowed =
+        (config->live_battler_wild_single && battle.kind == BATTLE_KIND_WILD_SINGLE) ||
+        (config->live_battler_trainer_single && battle.kind == BATTLE_KIND_TRAINER_SINGLE);
     if (!kind_allowed) {
         return false;
     }
@@ -4953,15 +4697,15 @@ bool pokemon_read_live_battler_state_gba(
             extra_battle_flags |= 0x10u;
         } else {
             const size_t new_bs_off = (size_t)(new_bs_ptr - DUALDEX_GBA_EWRAM_BASE);
-            // Capstone-verified per-ROM gNewBS struct offsets (Unbound & GS Chronicles match; Radical Red differs):
-            //   Unbound 2.1.1.1:       ability override +0x7C+b (0x089C2B4C), gem +0x105 & 0x80 (0x089D23C0), dynamax +0x1EA+b (0x089D9EDC)
-            //   GS Chronicles 2.7.6:   ability override +0x7C+b (0x09C7E4FC), gem +0x105 & 0x80 (0x09C8D09C), dynamax +0x1EA+b (0x09C948B4)
-            //   Radical Red 4.10:      ability override +0x71+b (0x090755B0), gem +0xE7  & 0x02 (0x090855A8), dynamax +0x1A6+b (0x0908D7BC)
-            const size_t dmax_off = (config->game_id == GAME_RADICAL_RED) ? 0x1A6u : 0x1EAu;
-            const size_t gem_off  = (config->game_id == GAME_RADICAL_RED) ? 0xE7u  : 0x105u;
-            const uint8_t gem_mask = (config->game_id == GAME_RADICAL_RED) ? 0x02u : 0x80u;
-            const size_t ab_off   = (config->game_id == GAME_RADICAL_RED) ? 0x71u  : 0x7Cu;
-            const size_t required_span = dmax_off + 4u;
+            // Per-ROM gNewBS members (Capstone evidence in each profile's `quirks` notes).
+            const size_t dmax_off = config->new_bs_dynamax_timer_offset;
+            const size_t gem_off = config->new_bs_gem_used_offset;
+            const size_t ab_off = config->new_bs_ability_override_offset;
+            const uint8_t gem_mask = (uint8_t)config->new_bs_gem_used_mask;
+            if (!dmax_off || !gem_off || !ab_off || !gem_mask) return false; // undeclared layout
+            size_t required_span = dmax_off + 4u;
+            if (ab_off + 4u > required_span) required_span = ab_off + 4u;
+            if (gem_off + 1u > required_span) required_span = gem_off + 1u;
             if (new_bs_off + required_span > ewram_size) {
                 extra_battle_flags |= 0x10u;
             } else {

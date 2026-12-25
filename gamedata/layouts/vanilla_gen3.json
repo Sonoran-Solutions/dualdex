@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "id": "vanilla_gen3",
+  "storageLayout": "PKMN_STORAGE_VANILLA_GEN3",
+  "evidence": [
+    "pret/pokeemerald and pret/pokefirered include/pokemon.h: struct BoxPokemon and PokemonSubstruct0..3.",
+    "Species, moves, item, experience and PP use the narrower pokeemerald-expansion widths. Retail IDs fit in them, and the same layout has always been applied to retail and in-place builds."
+  ],
+  "textEncoding": "gen3_latin",
+  "plaintextWhenChecksumZero": false,
+  "speciesCount": 2000,
+  "abilityRule": "field",
+  "shiny": {"below": 8, "notFrom": 8},
+  "fields": {
+    "species": {"block": "growth", "offset": 0, "bits": 11},
+    "heldItem": {"block": "growth", "offset": 2, "bits": 10},
+    "experience": {"block": "growth", "offset": 4, "bits": 21},
+    "ppBonuses": {"block": "growth", "offset": 8, "bits": 8},
+    "friendship": {"block": "growth", "offset": 9, "bits": 8},
+    "move1": {"block": "attacks", "offset": 0, "bits": 11},
+    "move2": {"block": "attacks", "offset": 2, "bits": 11},
+    "move3": {"block": "attacks", "offset": 4, "bits": 11},
+    "move4": {"block": "attacks", "offset": 6, "bits": 11},
+    "pp1": {"block": "attacks", "offset": 8, "bits": 7},
+    "pp2": {"block": "attacks", "offset": 9, "bits": 7},
+    "pp3": {"block": "attacks", "offset": 10, "bits": 7},
+    "pp4": {"block": "attacks", "offset": 11, "bits": 7},
+    "hpEv": {"block": "evs", "offset": 0, "bits": 8},
+    "attackEv": {"block": "evs", "offset": 1, "bits": 8},
+    "defenseEv": {"block": "evs", "offset": 2, "bits": 8},
+    "speedEv": {"block": "evs", "offset": 3, "bits": 8},
+    "spAttackEv": {"block": "evs", "offset": 4, "bits": 8},
+    "spDefenseEv": {"block": "evs", "offset": 5, "bits": 8},
+    "hpIv": {"block": "misc", "offset": 4, "bits": 5},
+    "attackIv": {"block": "misc", "offset": 4, "shift": 5, "bits": 5},
+    "defenseIv": {"block": "misc", "offset": 4, "shift": 10, "bits": 5},
+    "speedIv": {"block": "misc", "offset": 4, "shift": 15, "bits": 5},
+    "spAttackIv": {"block": "misc", "offset": 4, "shift": 20, "bits": 5},
+    "spDefenseIv": {"block": "misc", "offset": 4, "shift": 25, "bits": 5},
+    "isEgg": {"block": "misc", "offset": 4, "shift": 30, "bits": 1},
+    "abilityNum": {"block": "misc", "offset": 4, "shift": 31, "bits": 1}
+  }
+}

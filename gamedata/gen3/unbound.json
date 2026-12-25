@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "unbound",
   "base": "firered_rev0",
   "cSymbol": "CONFIG_UNBOUND",
@@ -21,11 +21,38 @@
     "+0x19..0x1F. The enemy count byte stays zero; only mapped opponent battlers establish occupancy.",
     "Read-only Battle UI callbacks and action/move cursors are 2-boot verified; interactive controls stay false."
   ],
+  "signature": {
+    "sha256": ["7aa25bbf568f7cfcf6ee1cf2e9e6ff637350b3d0705c2375cabb6baa7d9739f7"],
+    "headerTitle": {"contains": ["UNBOUND"]}
+  },
+  "pointers": {
+    "saveBlock1": {
+      "at": {"gba": "0x03005008"},
+      "base": {"gba": "0x0202552C"},
+      "window": 4,
+      "size": {"value": "0x3D68", "note": "CFRU/FireRed extent for bounds only; not runtime-verified."}
+    },
+    "pokemonStorage": {
+      "at": {"gba": "0x03005010"},
+      "base": {"gba": "0x02029314"},
+      "window": 4,
+      "size": {"value": "0x8128", "note": "currentBox header (4B) + segment 0 (19 boxes x 30 slots x 58B = 33060B)."}
+    },
+    "cfruNewBattleStruct": {"at": {"gba": "0x0203E038"}}
+  },
+  "quirks": {
+    "battle_state_model": "BATTLE_STATE_CFRU_CAPTURED",
+    "battle_type_flags_wild_single": "0x4",
+    "battle_type_flags_two_opponents": "0x20000D",
+    "battle_outcome_is_diagnostic": true,
+    "live_battler_family": "LIVE_BATTLER_FAMILY_CFRU",
+    "live_battler_wild_single": true,
+    "new_bs_ability_override_offset": {"value": "0x7C", "note": "Capstone: 0x089C2B4C reads *gNewBS + 0x7C + battler."},
+    "new_bs_gem_used_offset": {"value": "0x105", "note": "Capstone: 0x089D23C0."},
+    "new_bs_gem_used_mask": "0x80",
+    "new_bs_dynamax_timer_offset": {"value": "0x1EA", "note": "Capstone: 0x089D9EDC."}
+  },
   "fields": {
-    "pokemon_storage_ptr_gba_address": {"gba": "0x03005010"},
-    "pokemon_storage_base_gba_address": {"gba": "0x02029314"},
-    "pokemon_storage_aslr_range": 4,
-    "pokemon_storage_size": {"value": "0x8128", "note": "currentBox header (4B) + segment 0 (19 boxes x 30 slots x 58B = 33060B)."},
     "pc_box_current_offset": 0,
     "pc_box_mons_offset": 4,
     "pc_box_count": 25,
@@ -55,7 +82,6 @@
     "statuses3_offset": {"gba": "0x02023DFC"},
     "terrain_type_offset": {"gba": "0x0203E028"},
     "battle_circus_flags_offset": {"gba": "0x0203E044"},
-    "new_bs_ptr_offset": {"gba": "0x0203E038"},
     "main_struct_gba_address": {"gba": "0x030030F0"},
     "main_in_battle_byte_offset": "0x439",
     "main_in_battle_bit": 1,
@@ -68,10 +94,6 @@
     "handle_input_choose_action_func_ptr": {"gba": "0x0802E439"},
     "handle_input_choose_move_func_ptr": {"gba": "0x0802EA11"},
     "controller_wait_for_string_func_ptr": {"gba": "0x08030611"},
-    "save_block1_ptr_gba_address": {"gba": "0x03005008"},
-    "save_block1_base_gba_address": {"gba": "0x0202552C"},
-    "save_block1_aslr_range": 4,
-    "save_block1_size": {"value": "0x3D68", "note": "CFRU/FireRed extent for bounds only; not runtime-verified."},
     "save_block1_pos_offset": "0x00",
     "save_block1_location_offset": "0x04",
     "save_block1_escape_warp_offset": "0x24",

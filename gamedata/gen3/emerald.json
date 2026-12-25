@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "emerald",
   "cSymbol": "CONFIG_EMERALD",
   "gameId": "GAME_EMERALD",
@@ -11,7 +11,8 @@
     "pokeemerald src/pokemon.c:76-77 declares gPlayerPartyCount then gEnemyPartyCount as the first two EWRAM objects.",
     "PR #70 layout audit: docs/VANILLA_CALCULATOR_EVIDENCE.md section 7; tools/calc-goldens/audit_vanilla_layout.py.",
     "Live-battle & battle-UI 2-boot probe + ROM Thumb cross-check (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-emerald.json): gMain 0x030022C0 (+0x439 bit 1), gBattleMons 0x02024084, gBattleTypeFlags 0x02022FEC, gBattlersCount 0x0202406C, gBattlerPartyIndexes 0x0202406E, gBattlerPositions 0x02024076, gAbsentBattlerFlags 0x02024210, gBattleOutcome 0x0202433A, gSideStatuses 0x0202428E, gStatuses3 0x020242AC, gBattleWeather 0x020243CC, gBattleMainFunc 0x03005D04, gBattlerControllerFuncs 0x03005D60, gActionSelectionCursor 0x020244AC, gMoveSelectionCursor 0x020244B0.",
-    "SaveBlock1 2-boot probe + SetSaveBlocksPointers (0x08076C14/0x08076D0C): gSaveBlock1Ptr 0x03005D8C -> [0x02025A00, 0x02025A80) (ASLR 128, size 0x3D88, pos 0x00, location 0x04, escapeWarp 0x24)."
+    "SaveBlock1 2-boot probe + SetSaveBlocksPointers (0x08076C14/0x08076D0C): gSaveBlock1Ptr 0x03005D8C -> [0x02025A00, 0x02025A80) (ASLR 128, size 0x3D88, pos 0x00, location 0x04, escapeWarp 0x24).",
+    "Save data: pret include/global.h (SaveBlock1/SaveBlock2, ItemSlot arrays), include/constants/flags.h (badge and National Dex flags), src/event_data.c (National Dex var/magic) and the symbols branches (gSaveBlock2Ptr)."
   ],
   "notes": [
     "Policy audit: PARTY_DISCOVERY_AUTHORITATIVE_STATIC. While SaveBlock1 is allocated on the heap,",
@@ -23,11 +24,49 @@
     "probed across 2 jittered boots with ROM Thumb literal verification: gMain.inBattle, battle globals,",
     "and battle-UI menu/cursor symbols are pinned; HandleInputChooseTarget remains undeclared (0)."
   ],
+  "signature": {
+    "sha256": ["a9dec84dfe7f62ab2220bafaef7479da0929d066ece16a6885f6226db19085af"],
+    "headerTitle": {"prefix": ["POKEMON EMER"]}
+  },
+  "pointers": {
+    "saveBlock1": {"at": {"gba": "0x03005D8C"}, "base": {"gba": "0x02025A00"}, "window": 128, "size": "0x3D88"},
+    "saveBlock2": {"at": {"gba": "0x03005D90"}, "size": "0xF2C"},
+    "pokemonStorage": {
+      "at": {"gba": "0x03005D94"},
+      "base": {"gba": "0x02029808"},
+      "window": 128,
+      "size": "0x83D0"
+    }
+  },
+  "saveData": {
+    "trainerCard": {"encryptionKey": "0xAC", "money": "0x490", "flags": "0x1270", "firstBadgeFlag": "0x867"},
+    "bag": {
+      "items": {"offset": "0x560", "capacity": 30},
+      "keyItems": {"offset": "0x5D8", "capacity": 30},
+      "pokeBalls": {"offset": "0x650", "capacity": 16},
+      "tmsHms": {"offset": "0x690", "capacity": 64},
+      "berries": {"offset": "0x790", "capacity": 46}
+    },
+    "pokedex": {
+      "entries": 386,
+      "bytes": 52,
+      "owned": "0x28",
+      "seen": "0x5C",
+      "seenMirror1": "0x988",
+      "seenMirror2": "0x3B24",
+      "nationalMagic": "0x1A",
+      "nationalMagicValue": "0xDA",
+      "nationalFlag": "0x896",
+      "vars": "0x139C",
+      "nationalVar": "0x4046",
+      "nationalVarValue": "0x302"
+    }
+  },
+  "quirks": {
+    "live_battler_family": "LIVE_BATTLER_FAMILY_VANILLA_GEN3",
+    "live_battler_wild_single": true
+  },
   "fields": {
-    "pokemon_storage_ptr_gba_address": {"gba": "0x03005D94"},
-    "pokemon_storage_base_gba_address": {"gba": "0x02029808"},
-    "pokemon_storage_aslr_range": 128,
-    "pokemon_storage_size": "0x83D0",
     "pc_box_current_offset": 0,
     "pc_box_mons_offset": 4,
     "pc_box_count": 14,
@@ -65,10 +104,6 @@
     "handle_input_choose_action_func_ptr": {"gba": "0x08057589"},
     "handle_input_choose_move_func_ptr": {"gba": "0x08057BFD"},
     "controller_wait_for_string_func_ptr": {"gba": "0x080597B5"},
-    "save_block1_ptr_gba_address": {"gba": "0x03005D8C"},
-    "save_block1_base_gba_address": {"gba": "0x02025A00"},
-    "save_block1_aslr_range": 128,
-    "save_block1_size": "0x3D88",
     "save_block1_pos_offset": "0x00",
     "save_block1_location_offset": "0x04",
     "save_block1_escape_warp_offset": "0x24",

@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "firered_rev0",
   "cSymbol": "CONFIG_FIRERED",
   "gameId": "GAME_FIRERED",
@@ -13,7 +13,8 @@
     "audit_vanilla_layout.py check_revision_equivalence: Rev 0 and Rev 1 place every EWRAM/IWRAM symbol at identical addresses.",
     "Live-battle 2-boot probe on FireRed Rev 1 + ROM Thumb literal verification (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-firered-rev1.json): gMain 0x030030F0 (+0x439 bit 1), gBattleMons 0x02023BE4, gBattleTypeFlags 0x02022B4C, gBattlersCount 0x02023BCC, gBattlerPartyIndexes 0x02023BCE, gBattlerPositions 0x02023BD6, gAbsentBattlerFlags 0x02023D70, gSideStatuses 0x02023DDE, gStatuses3 0x02023DFC, gBattleOutcome 0x02023E8A, gBattleWeather 0x02023F1C.",
     "SaveBlock1 2-boot probe + SetSaveBlocksPointers (0x0804C0A0/0x0804C184) + pret/pokefirered rev0/rev1 symbol equivalence: gSaveBlock1Ptr 0x03005008 -> [0x0202552C, 0x020255AC) (ASLR 128, size 0x3D68, pos 0x00, location 0x04, escapeWarp 0x24).",
-    "FireRed Rev 0 vs Rev 1 Battle UI callback proof (pret/pokefirered pokefirered.sym vs pokefirered_rev1.sym + Route 1 2-boot wild-battle live probe on FireRed Rev 1): normal battles use battle_controller_player.c (Oak's Lab tutorial uses OakOldMan at 0x080E7651/0x080E799D), and all 5 player/main Battle UI callbacks shift by an exact +0x14 between Rev 0 (0x08014041, 0x080155C9, 0x0802E439, 0x0802EA11, 0x08030611) and Rev 1 (0x08014055, 0x080155DD, 0x0802E44D, 0x0802EA25, 0x08030625)."
+    "FireRed Rev 0 vs Rev 1 Battle UI callback proof (pret/pokefirered pokefirered.sym vs pokefirered_rev1.sym + Route 1 2-boot wild-battle live probe on FireRed Rev 1): normal battles use battle_controller_player.c (Oak's Lab tutorial uses OakOldMan at 0x080E7651/0x080E799D), and all 5 player/main Battle UI callbacks shift by an exact +0x14 between Rev 0 (0x08014041, 0x080155C9, 0x0802E439, 0x0802EA11, 0x08030611) and Rev 1 (0x08014055, 0x080155DD, 0x0802E44D, 0x0802EA25, 0x08030625).",
+    "Save data: pret include/global.h (SaveBlock1/SaveBlock2, ItemSlot arrays), include/constants/flags.h (badge and National Dex flags), src/event_data.c (National Dex var/magic) and the symbols branches (gSaveBlock2Ptr)."
   ],
   "notes": [
     "Root of the FireRed-engine family (LeafGreen, Ghost Grey, Radical Red, Unbound inherit from it).",
@@ -25,11 +26,51 @@
     "with battle_ui_rev1_rom_shift = 0x14 gated on GBA header revision byte 0x080000BC (0 or 1);",
     "Battle UI fields are non-inheritable so children (Ghost Grey, CFRU hacks) stay strictly isolated."
   ],
+  "signature": {
+    "sha256": ["3d0c79f1627022e18765766f6cb5ea067f6b5bf7dca115552189ad65a5c3a8ac",
+               "729041b940afe031302d630fdbe57c0c145f3f7b6d9b8eca5e98678d0ca4d059"],
+    "headerTitle": {"prefix": ["POKEMON FIRE"]}
+  },
+  "pointers": {
+    "saveBlock1": {"at": {"gba": "0x03005008"}, "base": {"gba": "0x0202552C"}, "window": 128, "size": "0x3D68"},
+    "saveBlock2": {"at": {"gba": "0x0300500C"}, "size": "0xF24"},
+    "pokemonStorage": {
+      "at": {"gba": "0x03005010"},
+      "base": {"gba": "0x02029314"},
+      "window": 128,
+      "size": "0x83D0"
+    }
+  },
+  "saveData": {
+    "trainerCard": {"encryptionKey": "0xF20", "money": "0x290", "flags": "0xEE0", "firstBadgeFlag": "0x820"},
+    "bag": {
+      "items": {"offset": "0x310", "capacity": 42},
+      "keyItems": {"offset": "0x3B8", "capacity": 30},
+      "pokeBalls": {"offset": "0x430", "capacity": 13},
+      "tmsHms": {"offset": "0x464", "capacity": 58},
+      "berries": {"offset": "0x54C", "capacity": 43}
+    },
+    "pokedex": {
+      "entries": 386,
+      "bytes": 52,
+      "owned": "0x28",
+      "seen": "0x5C",
+      "seenMirror1": "0x5F8",
+      "seenMirror2": "0x3A18",
+      "nationalMagic": "0x1B",
+      "nationalMagicValue": "0xB9",
+      "nationalFlag": "0x840",
+      "vars": "0x1000",
+      "nationalVar": "0x404E",
+      "nationalVarValue": "0x6258"
+    }
+  },
+  "quirks": {
+    "live_battler_family": "LIVE_BATTLER_FAMILY_VANILLA_GEN3",
+    "live_battler_trainer_single": true,
+    "save_block1_player_party_offset": "0x38"
+  },
   "fields": {
-    "pokemon_storage_ptr_gba_address": {"gba": "0x03005010"},
-    "pokemon_storage_base_gba_address": {"gba": "0x02029314"},
-    "pokemon_storage_aslr_range": 128,
-    "pokemon_storage_size": "0x83D0",
     "pc_box_current_offset": 0,
     "pc_box_mons_offset": 4,
     "pc_box_count": 14,
@@ -69,10 +110,6 @@
     "handle_input_choose_move_func_ptr": {"gba": "0x0802EA11"},
     "controller_wait_for_string_func_ptr": {"gba": "0x08030611"},
     "battle_ui_rev1_rom_shift": "0x14",
-    "save_block1_ptr_gba_address": {"gba": "0x03005008"},
-    "save_block1_base_gba_address": {"gba": "0x0202552C"},
-    "save_block1_aslr_range": 128,
-    "save_block1_size": "0x3D68",
     "save_block1_pos_offset": "0x00",
     "save_block1_location_offset": "0x04",
     "save_block1_escape_warp_offset": "0x24",

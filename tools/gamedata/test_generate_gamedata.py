@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 import generate_gamedata as g
+import record_layouts as rl
 
 
 class GamedataFixture(unittest.TestCase):
@@ -27,7 +28,16 @@ class GamedataFixture(unittest.TestCase):
         path.write_text(json.dumps(data, indent=2))
 
     def set_field(self, config_id, name, value):
-        self.edit(config_id, lambda data: data['fields'].__setitem__(name, value))
+        def change(data):
+            if name in g.POINTER_MEMBERS:
+                _, chain, slot = g.POINTER_MEMBERS[name].split('.')
+                pointers = data.setdefault('pointers', {})
+                if pointers.get(chain) is None:     # absent or null: declare the chain
+                    pointers[chain] = {}
+                pointers[chain][slot] = value
+            else:
+                data.setdefault('quirks' if name in g.QUIRK_FIELDS else 'fields', {})[name] = value
+        self.edit(config_id, change)
 
     def generate(self):
         return g.generate(self.dir)
@@ -63,12 +73,13 @@ class CommittedOutputTest(GamedataFixture):
 
     def test_preallocated_wave2_slot_generates_cleanly_in_enum_order_when_added(self):
         cfg = {
-            'schemaVersion': 1,
+            'schemaVersion': 2,
             'id': 'emerald_legacy',
             'cSymbol': 'CONFIG_EMERALD_LEGACY',
             'gameId': 'GAME_EMERALD_LEGACY',
             'gameName': 'Pokemon Emerald Legacy',
             'evidence': ['Synthetic foundation test for pre-allocated slot 11'],
+            'signature': {'sha256': []},
             'fields': {
                 'player_party_offset': {'ewram': '0x244EC'},
                 'player_party_count_offset': {'ewram': '0x244E9'},
@@ -130,7 +141,7 @@ class InheritanceTest(GamedataFixture):
 
     def test_null_cannot_hide_identity_members(self):
         self.set_field('ghost_grey', 'game_name', None)
-        self.assert_rejected(r'set through the top-level gameId/gameName keys')
+        self.assert_rejected(r'set through the top-level gameId/gameName/saveData keys')
 
     def test_base_changes_propagate_through_multi_level_chain(self):
         self.edit('unbound', lambda data: data.__setitem__('base', 'leafgreen'))
@@ -186,12 +197,12 @@ class StrictSchemaTest(GamedataFixture):
 
     def test_identity_is_top_level_only(self):
         self.set_field('emerald', 'game_id', 'GAME_EMERALD')
-        self.assert_rejected(r'set through the top-level gameId/gameName keys')
+        self.assert_rejected(r'set through the top-level gameId/gameName/saveData keys')
 
     def test_schema_version_and_id(self):
-        self.edit('emerald', lambda data: data.__setitem__('schemaVersion', 2))
-        self.assert_rejected(r'schemaVersion must be 1')
-        self.edit('emerald', lambda data: data.update(schemaVersion=1, id='emerald_us'))
+        self.edit('emerald', lambda data: data.__setitem__('schemaVersion', 1))
+        self.assert_rejected(r'schemaVersion must be 2')
+        self.edit('emerald', lambda data: data.update(schemaVersion=2, id='emerald_us'))
         self.assert_rejected(r"id must equal the file stem 'emerald'")
 
     def test_duplicate_json_key(self):
@@ -574,7 +585,7 @@ class PcStorageTest(GamedataFixture):
         self.assert_rejected('controller_wait_for_string_func_ptr and its revision shift must fit inside ROM')
 
     def test_pc_layout_cannot_be_inherited_implicitly(self):
-        self.edit('ghost_grey', lambda cfg: cfg['fields'].pop('pokemon_storage_ptr_gba_address'))
+        self.edit('ghost_grey', lambda cfg: cfg['pointers'].pop('pokemonStorage'))
         self.assert_rejected('PC storage must be explicitly declared')
 
     def test_pc_pointer_must_fit_four_bytes_in_iwram(self):
@@ -592,12 +603,136 @@ class PcStorageTest(GamedataFixture):
             ('pc_box_species_info_gba_address', {'gba': '0x09FFD2B0'}, 'revision shift must fit inside ROM'),
         ):
             with self.subTest(field=field):
-                original = json.loads((self.dir / 'firered_rev0.json').read_text())['fields'][field]
+                original = g.load_config_dir(self.dir)['firered_rev0']['fields'][field]
                 self.set_field('firered_rev0', field, value)
                 try:
                     self.assert_rejected(error)
                 finally:
                     self.set_field('firered_rev0', field, original)
+
+
+class ProfileSectionsTest(GamedataFixture):
+    """signature, pointers, quirks and saveData."""
+
+    def section(self, config_id, name, change):
+        self.edit(config_id, lambda data: change(data[name]))
+
+    def test_each_member_has_one_spelling(self):
+        self.edit('unbound', lambda data: data['fields'].__setitem__('save_block1_size', 4))
+        self.assert_rejected(r'fields\.save_block1_size: is declared through pointers\.saveBlock1\.size')
+        self.edit('unbound', lambda data: data['fields'].pop('save_block1_size'))
+        self.edit('unbound', lambda data: data['fields'].__setitem__('live_battler_family', 'x'))
+        self.assert_rejected(r'fields\.live_battler_family: is declared through the quirks section')
+
+    def test_unknown_chain_slot_quirk_and_signature_keys(self):
+        for section, change, error in (
+            ('pointers', lambda s: s.__setitem__('saveBlock9', {}), r'pointers: unknown key\(s\): saveBlock9'),
+            ('pointers', lambda s: s['saveBlock1'].__setitem__('adress', 1), r'pointers\.saveBlock1: unknown key'),
+            ('quirks', lambda s: s.__setitem__('is_cool', True), r'quirks: unknown key\(s\): is_cool'),
+            ('signature', lambda s: s.__setitem__('md5', []), r'signature: unknown key\(s\): md5'),
+        ):
+            with self.subTest(error=error):
+                original = (self.dir / 'unbound.json').read_text()
+                self.section('unbound', section, change)
+                self.assert_rejected(error)
+                (self.dir / 'unbound.json').write_text(original)
+
+    def test_null_storage_closes_the_box_layout_too(self):
+        self.edit('leafgreen', lambda data: data['pointers'].__setitem__('pokemonStorage', None))
+        self.assert_rejected(r'fields\.pc_box_\w+: is declared, but pointers\.pokemonStorage is null')
+        self.edit('leafgreen', lambda data: data.__setitem__('fields', {
+            name: value for name, value in data['fields'].items() if not name.startswith('pc_box_')}))
+        self.assertIsNone(self.resolved('leafgreen').get('pc_box_count'))
+
+    def test_errors_name_the_place_the_member_is_declared(self):
+        self.set_field('unbound', 'save_block1_ptr_gba_address', {'gba': '0x02000000'})
+        self.assert_rejected(r'unbound\.json: pointers\.saveBlock1\.at -> save_block1_ptr_gba_address: ')
+
+    def test_quirks_are_never_inherited(self):
+        self.assertIn('live_battler_family', self.resolved('firered_rev0').values)
+        self.assertEqual({}, {k: v for k, v in self.resolved('ghost_grey').values.items() if k in g.QUIRK_FIELDS})
+
+    def test_incomplete_quirks_are_rejected(self):
+        self.edit('unbound', lambda data: data['quirks'].pop('new_bs_gem_used_mask'))
+        self.assert_rejected('LIVE_BATTLER_FAMILY_CFRU needs')
+        shutil.copy(g.CONFIG_DIR / 'unbound.json', self.dir / 'unbound.json')
+        self.edit('unbound', lambda data: data['quirks'].pop('battle_state_model'))
+        self.assert_rejected('must be declared together')
+        shutil.copy(g.CONFIG_DIR / 'unbound.json', self.dir / 'unbound.json')
+        self.edit('emerald', lambda data: data['quirks'].pop('live_battler_wild_single'))
+        self.assert_rejected('live_battler_family needs')
+
+    def test_signatures_are_strict_and_distinct(self):
+        digest = json.loads((self.dir / 'emerald.json').read_text())['signature']['sha256'][0]
+        for signature, error in (
+            ({'sha256': [digest.upper()]}, 'lowercase SHA-256'),
+            ({'sha256': [digest]}, 'already identifies emerald.json'),
+            ({'sha256': [], 'headerTitle': {'contains': ['HE']}}, 'must be 3..16 characters'),
+            ({'sha256': [], 'headerTitle': {'contains': ['UNBOUND 2']}}, 'is ambiguous with'),
+            ({'sha256': [], 'headerTitle': {'contains': ['ABC'], 'prefix': ['ABC']}}, 'exactly one of'),
+        ):
+            with self.subTest(error=error):
+                self.edit('ruby', lambda data: data.__setitem__('signature', signature))
+                self.assert_rejected(error)
+
+    def test_save_data_is_opt_in_and_bounded(self):
+        self.assertIsNone(self.resolved('leafgreen').save_data)      # not inherited from FireRed
+        dex = self.resolved('firered_rev0').save_data
+        self.assertEqual((0xFE8, 1), (dex['pokedex.sb1_nat_flag_byte_off'], dex['pokedex.sb1_nat_flag_mask']))
+        self.assertEqual(0x109C, dex['pokedex.sb1_nat_var_off'])
+        self.section('firered_rev0', 'saveData', lambda s: s['trainerCard'].__setitem__('encryptionKey', '0xF21'))
+        self.assert_rejected(r'saveData\.trainerCard\.encryptionKey: 0xF21 \+ 4 does not fit SaveBlock2')
+        shutil.copy(g.CONFIG_DIR / 'firered_rev0.json', self.dir / 'firered_rev0.json')
+        self.section('firered_rev0', 'saveData', lambda s: s['bag'].pop('berries'))
+        self.assert_rejected(r'saveData\.bag: missing required key\(s\): berries')
+        shutil.copy(g.CONFIG_DIR / 'firered_rev0.json', self.dir / 'firered_rev0.json')
+        self.section('firered_rev0', 'pointers', lambda s: s.pop('saveBlock2'))
+        self.assert_rejected('needs pointers.saveBlock1 and pointers.saveBlock2')
+
+
+class RecordLayoutTest(unittest.TestCase):
+    """gamedata/layouts and gamedata/encodings."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.layouts, self.encodings = Path(tmp.name) / 'layouts', Path(tmp.name) / 'encodings'
+        shutil.copytree(rl.LAYOUT_DIR, self.layouts)
+        shutil.copytree(rl.ENCODING_DIR, self.encodings)
+
+    def assert_rejected(self, name, change, pattern):
+        path = next(d / f'{name}.json' for d in (self.layouts, self.encodings) if (d / f'{name}.json').exists())
+        original = path.read_text()
+        data = json.loads(original)
+        change(data)
+        path.write_text(json.dumps(data))
+        with self.subTest(pattern=pattern), self.assertRaisesRegex(g.GamedataError, pattern):
+            rl.load_layouts(self.layouts, rl.load_encodings(self.encodings))
+        path.write_text(original)
+
+    def test_layout_rejections(self):
+        field = lambda name, **change: lambda data: data['fields'][name].update(change)
+        self.assert_rejected('vanilla_gen3', field('experience', offset=10), 'runs past the end of the 12-byte growth')
+        self.assert_rejected('vanilla_gen3', field('hpIv', shift=30), r'shift \+ bits must not exceed 32')
+        self.assert_rejected('vanilla_gen3', field('pp1', bits=9), r'bits: 9 is outside 1\.\.8')
+        self.assert_rejected('vanilla_gen3', field('species', block='body'), 'block must be one of')
+        self.assert_rejected('vanilla_gen3', lambda d: d['fields'].pop('move4'), r'missing.*fields\.move4')
+        self.assert_rejected('vanilla_gen3', lambda d: d['fields'].update(shape={}), r'unknown key\(s\): shape')
+        self.assert_rejected('vanilla_gen3', lambda d: d.update(base='cfru'), 'circular base chain')
+        self.assert_rejected('cfru', lambda d: d.update(abilityRule='unknown'), 'abilityNum must be declared exactly when')
+        self.assert_rejected('cfru', lambda d: d.update(textEncoding='utf8'), "unknown textEncoding 'utf8'")
+        self.assert_rejected('cfru', lambda d: d.update(storageLayout='PKMN_STORAGE_EXPANSION'), 'already defined by')
+
+    def test_encoding_rejections(self):
+        self.assert_rejected('gen3_latin', lambda d: d['glyphs'].update({'0xA1': 'x'}), 'byte 0xA1 is defined twice')
+        self.assert_rejected('gen3_latin', lambda d: d['glyphs'].update({'0x01': 'abcde'}), 'UTF-8 bytes')
+
+    def test_every_storage_layout_is_covered(self):
+        members = g.CFacts().enums['PokemonStorageLayout']
+        layouts = rl.load_layouts()
+        rl.check_storage_enum(layouts, members)
+        with self.assertRaisesRegex(g.GamedataError, 'without gamedata/layouts/.*: PKMN_STORAGE_NEW'):
+            rl.check_storage_enum(layouts, members + ['PKMN_STORAGE_NEW'])
 
 
 class HeaderGateTest(unittest.TestCase):

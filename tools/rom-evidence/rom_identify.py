@@ -137,8 +137,9 @@ def next_steps(family, base, base_exists):
         steps.append(f'Base config {base} is not present in gamedata/gen3/; add it first.')
     steps += ['Run 2-3 varied-boot captures with tools/rom-evidence/rom_observe.py to separate '
               'stable from drifting RAM addresses.',
-              'python3 tools/gamedata/generate_gamedata.py --write, then add a ROM-free fixture and '
-              'run ./ci.sh fixture-test.',
+              'python3 tools/gamedata/generate_gamedata.py --write, check a RAM snapshot with '
+              'tools/gamedata/profile_doctor.py, then add a ROM-free fixture and run ./ci.sh fixture-test '
+              '(ADDING_A_ROM.md).',
               'Keep the profile ESTIMATED (Tier B) until exact-ROM runtime evidence exists.']
     return steps
 

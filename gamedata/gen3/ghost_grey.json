@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "ghost_grey",
   "base": "firered_rev0",
   "cSymbol": "CONFIG_GHOST_GREY",
@@ -15,19 +15,15 @@
     "so battle readers fail closed. The enemy count keeps the legacy 0x24028 value: the PR #70",
     "correction to 0x2402A was applied only to layouts with symbol evidence."
   ],
+  "signature": {
+    "sha256": [],
+    "headerTitle": {"contains": ["GHOST", "GREY"]}
+  },
+  "pointers": {
+    "saveBlock1": null,
+    "pokemonStorage": null
+  },
   "fields": {
-    "pokemon_storage_ptr_gba_address": null,
-    "pokemon_storage_base_gba_address": null,
-    "pokemon_storage_aslr_range": null,
-    "pokemon_storage_size": null,
-    "pc_box_current_offset": null,
-    "pc_box_mons_offset": null,
-    "pc_box_count": null,
-    "pc_box_slots": null,
-    "pc_box_mon_stride": null,
-    "pc_box_species_info_gba_address": null,
-    "pc_box_species_dex_gba_address": null,
-    "pc_box_rev1_rom_shift": null,
     "enemy_party_count_offset": {"ewram": "0x24028"},
     "battle_mons_offset": null,
     "battle_mons_size": null,
@@ -42,10 +38,6 @@
     "main_struct_gba_address": null,
     "main_in_battle_byte_offset": null,
     "main_in_battle_bit": null,
-    "save_block1_ptr_gba_address": null,
-    "save_block1_base_gba_address": null,
-    "save_block1_aslr_range": null,
-    "save_block1_size": null,
     "save_block1_pos_offset": null,
     "save_block1_location_offset": null,
     "save_block1_escape_warp_offset": null,

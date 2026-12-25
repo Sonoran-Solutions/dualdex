@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "cfru_unverified",
+  "base": "cfru",
+  "storageLayout": "PKMN_STORAGE_CFRU_UNVERIFIED",
+  "evidence": [
+    "Other CFRU builds share the Unbound record, but their ability and shiny rules are not established, so both stay unknown."
+  ],
+  "abilityRule": "unknown",
+  "shiny": null,
+  "fields": {
+    "abilityNum": null
+  }
+}

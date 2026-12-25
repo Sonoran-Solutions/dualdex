@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "ruby",
   "cSymbol": "CONFIG_RUBY",
   "gameId": "GAME_RUBY",
@@ -14,11 +14,19 @@
     "PARTY_DISCOVERY_AUTHORITATIVE_STATIC; live battle, battle-UI callbacks/cursors, and static EWRAM",
     "PC storage (0x020300A0, no gPokemonStoragePtr/ASLR) are verified for the pinned Ruby V1.1 hash."
   ],
+  "signature": {
+    "sha256": ["0d80909998a901c7edef5942068585bc855a85aec7e083aa6aeff84a5b2f8ec0"],
+    "headerTitle": {"prefix": ["POKEMON RUBY"]}
+  },
+  "pointers": {
+    "saveBlock1": {"base": {"ewram": "0x25734"}, "size": 44},
+    "pokemonStorage": {"at": null, "base": {"gba": "0x020300A0"}, "window": null, "size": "0x83D0"}
+  },
+  "quirks": {
+    "live_battler_family": "LIVE_BATTLER_FAMILY_VANILLA_GEN3",
+    "live_battler_wild_single": true
+  },
   "fields": {
-    "pokemon_storage_ptr_gba_address": null,
-    "pokemon_storage_base_gba_address": {"gba": "0x020300A0"},
-    "pokemon_storage_aslr_range": null,
-    "pokemon_storage_size": "0x83D0",
     "pc_box_current_offset": 0,
     "pc_box_mons_offset": 4,
     "pc_box_count": 14,
@@ -56,8 +64,6 @@
     "handle_input_choose_action_func_ptr": {"gba": "0x0802C099"},
     "handle_input_choose_move_func_ptr": {"gba": "0x0802C68D"},
     "controller_wait_for_string_func_ptr": {"gba": "0x0802D90D"},
-    "save_block1_base_gba_address": {"ewram": "0x25734"},
-    "save_block1_size": 44,
     "save_block1_pos_offset": 0,
     "save_block1_location_offset": 4,
     "save_block1_escape_warp_offset": 36,

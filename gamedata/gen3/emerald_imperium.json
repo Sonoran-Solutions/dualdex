@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "emerald_imperium",
   "cSymbol": "CONFIG_EMERALD_IMPERIUM",
   "gameId": "GAME_EMERALD_IMPERIUM",
@@ -22,6 +22,23 @@
     "gCurrentTurnActionNumber (0x0200035C, 4 bytes before gBattleMons) is NOT gAbsentBattlerFlags (0x0200050D); see docs/EXPANSION_TRIO_LIVE_EVIDENCE.md section 3.",
     "Read-only Battle UI callbacks/cursors and 14x30x80B Expansion PC Box storage are verified (interactive battle controls, H&S BattlePokemon runtime-state ABI, field/side statuses, gBattleStruct, SaveBlock1 flags/badges, and SaveBlock3 stay undeclared)."
   ],
+  "signature": {
+    "sha256": ["79bfd6266f7980452c864a20ffe47783b8bb91ec9957174ed416b77d3facb3a0"]
+  },
+  "pointers": {
+    "saveBlock1": {"at": {"gba": "0x03006218"}, "base": {"gba": "0x0200DB34"}, "window": 128, "size": "0x3844"},
+    "pokemonStorage": {
+      "at": {"gba": "0x03006220"},
+      "base": {"gba": "0x020113F8"},
+      "window": 128,
+      "size": "0x8560"
+    }
+  },
+  "quirks": {
+    "live_battler_family": "LIVE_BATTLER_FAMILY_EXPANSION",
+    "live_battler_wild_single": true,
+    "live_battler_trainer_single": true
+  },
   "fields": {
     "player_party_offset": {"ewram": "0x375F8"},
     "player_party_count_offset": {"ewram": "0x375F5"},
@@ -57,17 +74,9 @@
     "controller_wait_for_string_func_ptr": {"gba": "0x0805F68D"},
     "action_selection_cursor_gba_address": {"gba": "0x02000840"},
     "move_selection_cursor_gba_address": {"gba": "0x02000844"},
-    "save_block1_ptr_gba_address": {"gba": "0x03006218"},
-    "save_block1_base_gba_address": {"gba": "0x0200DB34"},
-    "save_block1_aslr_range": 128,
-    "save_block1_size": "0x3844",
     "save_block1_pos_offset": "0x00",
     "save_block1_location_offset": "0x04",
     "save_block1_escape_warp_offset": "0x24",
-    "pokemon_storage_ptr_gba_address": {"gba": "0x03006220"},
-    "pokemon_storage_base_gba_address": {"gba": "0x020113F8"},
-    "pokemon_storage_aslr_range": 128,
-    "pokemon_storage_size": "0x8560",
     "pc_box_current_offset": 0,
     "pc_box_mons_offset": 4,
     "pc_box_count": 14,

@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "pokemon_lazarus",
   "cSymbol": "CONFIG_POKEMON_LAZARUS",
   "gameId": "GAME_POKEMON_LAZARUS",
@@ -22,6 +22,22 @@
     "gCurrentTurnActionNumber (0x0200035C, 4 bytes before gBattleMons) is NOT gAbsentBattlerFlags (0x0200050D); see docs/EXPANSION_TRIO_LIVE_EVIDENCE.md section 3.",
     "Read-only Battle UI callbacks/cursors and 14x30x80B Expansion PC Box storage are verified (interactive battle controls, H&S BattlePokemon runtime-state ABI, field/side statuses, gBattleStruct, SaveBlock1 flags/badges, and SaveBlock3 stay undeclared)."
   ],
+  "signature": {
+    "sha256": ["d756b2783dede0bb2c534d1f07713bef733cf53500388e3912f14220a7e16e97"]
+  },
+  "pointers": {
+    "saveBlock1": {"at": {"gba": "0x03003664"}, "base": {"gba": "0x0200E50C"}, "window": 128, "size": "0x3B3C"},
+    "pokemonStorage": {
+      "at": {"gba": "0x0300366C"},
+      "base": {"gba": "0x020120C8"},
+      "window": 128,
+      "size": "0x8560"
+    }
+  },
+  "quirks": {
+    "live_battler_family": "LIVE_BATTLER_FAMILY_EXPANSION",
+    "live_battler_wild_single": true
+  },
   "fields": {
     "player_party_offset": {"ewram": "0x1B960"},
     "player_party_count_offset": {"ewram": "0x1B95D"},
@@ -57,17 +73,9 @@
     "controller_wait_for_string_func_ptr": {"gba": "0x08066DB5"},
     "action_selection_cursor_gba_address": {"gba": "0x0200083C"},
     "move_selection_cursor_gba_address": {"gba": "0x02000840"},
-    "save_block1_ptr_gba_address": {"gba": "0x03003664"},
-    "save_block1_base_gba_address": {"gba": "0x0200E50C"},
-    "save_block1_aslr_range": 128,
-    "save_block1_size": "0x3B3C",
     "save_block1_pos_offset": "0x00",
     "save_block1_location_offset": "0x04",
     "save_block1_escape_warp_offset": "0x24",
-    "pokemon_storage_ptr_gba_address": {"gba": "0x0300366C"},
-    "pokemon_storage_base_gba_address": {"gba": "0x020120C8"},
-    "pokemon_storage_aslr_range": 128,
-    "pokemon_storage_size": "0x8560",
     "pc_box_current_offset": 0,
     "pc_box_mons_offset": 4,
     "pc_box_count": 14,

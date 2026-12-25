@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""Generate native/src/gamedata_configs_gen.h from the declarative gamedata/gen3/ configs.
+"""Generate the native ROM-profile tables from the declarative gamedata/ definitions.
 
 `gamedata/gen3/*.json` is the single source of truth for every `GameMemoryConfig` the native
 reader compiles. This tool resolves `base` inheritance, validates every value strictly and emits
-one `static const GameMemoryConfig CONFIG_<NAME>` initializer per config.
+one `static const GameMemoryConfig CONFIG_<NAME>` initializer per config, plus the ROM title rules
+and the GbaGameId lookup table (native/src/gamedata_configs_gen.h). It also emits the Pokemon
+record layouts and text tables from gamedata/layouts/ and gamedata/encodings/ (record_layouts.py).
 
-    python3 tools/gamedata/generate_gamedata.py --check   # exit 1 if the header is stale
-    python3 tools/gamedata/generate_gamedata.py --write   # regenerate the header
+    python3 tools/gamedata/generate_gamedata.py --check   # exit 1 if a generated header is stale
+    python3 tools/gamedata/generate_gamedata.py --write   # regenerate the headers
     python3 tools/gamedata/generate_gamedata.py --resolve unbound   # print one resolved config
 
 Exit status: 0 success, 1 stale/missing header (--check), 2 invalid configs or usage.
 
-Config file shape (schemaVersion 1)::
+Config file shape (schemaVersion 2)::
 
     {
-      "schemaVersion": 1,
+      "schemaVersion": 2,
       "id": "unbound",                     # must equal the file stem
       "base": "firered_rev0",              # optional; inherit `fields` from another config
       "cSymbol": "CONFIG_UNBOUND",
@@ -23,10 +25,25 @@ Config file shape (schemaVersion 1)::
       "evidence": ["..."],                 # required, non-empty: where the values come from
       "notes": ["..."],                    # optional free-form lines
       "waivers": {"<check-id>": "reason"}, # optional; see CONSISTENCY_CHECKS
+      "signature": {                       # which ROM this is
+        "sha256": ["<64 hex digits>"],     #   exact builds; must equal the app profile's list
+        "headerTitle": {"contains": ["UNBOUND"]}   # optional; or {"prefix": [...]}
+      },
+      "pointers": {                        # pointer chains, see POINTER_CHAINS
+        "saveBlock1": {"at": {"gba": "0x03005008"}, "base": {"gba": "0x0202552C"},
+                       "window": 4, "size": "0x3D68"}
+      },
+      "saveData": {...},                   # optional; trainer card, bag, Pokedex (parse_save_data)
+      "quirks": { "<QUIRK_FIELDS member>": <value>, ... },    # optional
       "fields": { "<GameMemoryConfig member>": <value>, ... }
     }
 
-`cSymbol`, `gameId`, `gameName`, `evidence`, `notes` and `waivers` are never inherited. A waiver
+`cSymbol`, `gameId`, `gameName`, `evidence`, `notes`, `waivers`, `signature`, `saveData` and
+`quirks` are never inherited. A pointer chain reads a 32-bit address `at` a fixed location and
+accepts it only inside [base, base + window) with `size` bytes left; `pointers` and `quirks` are
+other spellings of GameMemoryConfig members, so each member has exactly one place to be declared.
+A `null` chain or slot removes what the base declared (`"pokemonStorage": null` also drops the
+pc_box_* members). A waiver
 names one cross-field consistency check that this config is allowed to fail, with the reason; it
 is emitted into the header, and a waiver for a check that passes is itself an error. `fields` are merged
 over the base's resolved fields; `null` removes an inherited field (the C member is then left zero,
@@ -53,6 +70,9 @@ from pathlib import Path
 import re
 import sys
 
+import record_layouts
+from record_layouts import GamedataError, check_keys, fail, int_in, load_json, parse_int
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = REPO_ROOT / 'gamedata' / 'gen3'
 OUTPUT = REPO_ROOT / 'native' / 'src' / 'gamedata_configs_gen.h'
@@ -64,7 +84,7 @@ SYMBOL_HEADERS = (
     'hns_live_battle_layout_gen.h',
     'hns_field_status_gen.h',
 )
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 EWRAM_BASE, EWRAM_SIZE = 0x02000000, 0x00040000
 IWRAM_BASE, IWRAM_SIZE = 0x03000000, 0x00008000
@@ -86,8 +106,9 @@ NUM_BATTLE_STATS = 8            # statStages[] length
 MAX_BITS = 0x10000              # sanity bound for bit positions inside a compiled struct
 
 TOP_LEVEL_KEYS = {'schemaVersion', 'id', 'base', 'cSymbol', 'gameId', 'gameName',
-                  'evidence', 'notes', 'waivers', 'fields'}
-REQUIRED_TOP_LEVEL = ('schemaVersion', 'id', 'cSymbol', 'gameId', 'gameName', 'evidence', 'fields')
+                  'evidence', 'notes', 'waivers', 'signature', 'pointers', 'saveData', 'quirks', 'fields'}
+REQUIRED_TOP_LEVEL = ('schemaVersion', 'id', 'cSymbol', 'gameId', 'gameName', 'evidence', 'signature',
+                      'fields')
 # Members every resolved config must declare (directly or through `base`).
 # For non-ROWE76 configs, player/enemy party & count may be declared as either EWRAM offsets
 # (`*_offset`) or absolute GBA addresses (`*_gba_address`), checked in resolve().
@@ -156,6 +177,7 @@ GBA_ADDRESS_FIELDS = {
     'main_struct_gba_address': ('iwram',),
     'save_block1_ptr_gba_address': ('iwram',),
     'save_block1_base_gba_address': ('ewram',),
+    'save_block2_ptr_gba_address': ('iwram',),
     'save_block3_ptr_gba_address': ('iwram',),
     'save_block3_base_gba_address': ('ewram',),
     'pokemon_storage_ptr_gba_address': ('iwram',),
@@ -196,6 +218,7 @@ GBA_ADDRESS_WIDTHS = {
     'main_struct_gba_address': 1,                      # composite reads are checked per member
     'save_block1_ptr_gba_address': 4,                  # a pointer
     'save_block1_base_gba_address': 4,
+    'save_block2_ptr_gba_address': 4,                  # a pointer
     'save_block3_ptr_gba_address': 4,                  # a pointer
     'save_block3_base_gba_address': 16 + 32,            # HNS_SAVEBLOCK3_CHALLENGE_SETTINGS_OFFSET (16) + HNS_CHALLENGE_SETTINGS_SIZEOF (32)
     'pokemon_storage_ptr_gba_address': 4,
@@ -225,7 +248,8 @@ STRUCT_OFFSET_FIELDS = {
     'battle_main_cb1_offset', 'battle_gimmick_active_offset', 'battle_struct_party_state_offset',
     'main_in_battle_byte_offset', 'save_block1_pos_offset', 'save_block1_location_offset',
     'save_block1_escape_warp_offset',
-    'pc_box_current_offset', 'pc_box_mons_offset',
+    'pc_box_current_offset', 'pc_box_mons_offset', 'new_bs_ability_override_offset',
+    'new_bs_gem_used_offset', 'new_bs_dynamax_timer_offset', 'save_block1_player_party_offset',
 }
 BYTES_FIELDS = {
     'battle_mons_size', 'battle_mons_ability_size', 'battle_mons_type_width',
@@ -233,7 +257,7 @@ BYTES_FIELDS = {
     'battle_mons_speed_size', 'battle_mons_spattack_size', 'battle_mons_spdefense_size',
     'battle_mons_personality_size', 'side_statuses_stride', 'battler_state_size',
     'supreme_overlord_counter_stride', 'battle_gimmick_side_stride', 'party_state_entry_size',
-    'party_state_side_stride', 'save_block1_aslr_range', 'save_block1_size',
+    'party_state_side_stride', 'save_block1_aslr_range', 'save_block1_size', 'save_block2_size',
     'pokemon_storage_aslr_range', 'pokemon_storage_size', 'pc_box_mon_stride',
     'pc_box_rev1_rom_shift', 'battle_ui_rev1_rom_shift',
 }
@@ -282,15 +306,44 @@ LIVE_BATTLE_FIELD_EXTRA_OFFSETS = frozenset({
     'battle_circus_flags_offset',
     'new_bs_ptr_offset',
 })
-NON_INHERITABLE_FIELDS = BATTLE_UI_FIELDS | LIVE_BATTLE_FIELD_EXTRA_OFFSETS
+# Build-specific behaviour, declared under `quirks`. Never inherited: each one states what was
+# captured on that exact build, and leaving it out is always the conservative choice.
+QUIRK_FIELDS = frozenset({
+    'battle_state_model', 'battle_type_flags_wild_single', 'battle_type_flags_trainer_single',
+    'battle_type_flags_two_opponents', 'battle_outcome_is_diagnostic', 'live_battler_family',
+    'live_battler_wild_single', 'live_battler_trainer_single', 'new_bs_ability_override_offset',
+    'new_bs_gem_used_offset', 'new_bs_gem_used_mask', 'new_bs_dynamax_timer_offset',
+    'save_block1_player_party_offset',
+})
+NEW_BS_QUIRKS = ('new_bs_ability_override_offset', 'new_bs_gem_used_offset', 'new_bs_gem_used_mask',
+                 'new_bs_dynamax_timer_offset')
+# `pointers` section: chain -> slot -> GameMemoryConfig member.
+POINTER_CHAINS = {
+    'saveBlock1': {'at': 'save_block1_ptr_gba_address', 'base': 'save_block1_base_gba_address',
+                   'window': 'save_block1_aslr_range', 'size': 'save_block1_size'},
+    'saveBlock2': {'at': 'save_block2_ptr_gba_address', 'size': 'save_block2_size'},
+    'saveBlock3': {'at': 'save_block3_ptr_gba_address', 'base': 'save_block3_base_gba_address'},
+    'pokemonStorage': {'at': 'pokemon_storage_ptr_gba_address', 'base': 'pokemon_storage_base_gba_address',
+                       'window': 'pokemon_storage_aslr_range', 'size': 'pokemon_storage_size'},
+    'battleStruct': {'at': 'battle_struct_ptr_offset'},
+    'cfruNewBattleStruct': {'at': 'new_bs_ptr_offset'},
+}
+POINTER_MEMBERS = {member: f'pointers.{chain}.{slot}'
+                   for chain, slots in POINTER_CHAINS.items() for slot, member in slots.items()}
+NON_INHERITABLE_FIELDS = (BATTLE_UI_FIELDS | LIVE_BATTLE_FIELD_EXTRA_OFFSETS | QUIRK_FIELDS
+                          | set(POINTER_CHAINS['saveBlock2'].values()))
 MASK_FIELDS = {'field_status_ion_deluge_mask', 'side_status_reflect_mask',
-               'side_status_light_screen_mask'}
+               'side_status_light_screen_mask', 'battle_type_flags_wild_single',
+               'battle_type_flags_trainer_single', 'battle_type_flags_two_opponents',
+               'new_bs_gem_used_mask'}
 VALUE_FIELDS = {'battle_gimmick_dynamax_value', 'battle_action_use_move_value',
                 'battle_action_exec_script_value'}
 ENUM_FIELDS = {'storage_layout': 'PokemonStorageLayout',
-               'player_party_policy': 'PartyDiscoveryPolicy'}
-BOOL_FIELDS = {'has_evs', 'has_ivs'}
-TOP_LEVEL_FIELDS = {'game_id', 'game_name'}     # set through `gameId` / `gameName`
+               'player_party_policy': 'PartyDiscoveryPolicy',
+               'battle_state_model': 'BattleStateModel', 'live_battler_family': 'LiveBattlerFamily'}
+BOOL_FIELDS = {'has_evs', 'has_ivs', 'battle_outcome_is_diagnostic', 'live_battler_wild_single',
+               'live_battler_trainer_single'}
+TOP_LEVEL_FIELDS = {'game_id', 'game_name', 'save_data'}    # `gameId` / `gameName` / `saveData`
 # All Wave 2 GbaGameId enum slots (11..17) now have committed gamedata/gen3/<hack>.json
 # configs, so no enum slot may be missing silently.
 PREALLOCATED_OPTIONAL_GAME_IDS = frozenset()
@@ -319,14 +372,6 @@ def classify(name):
     return None
 
 
-class GamedataError(ValueError):
-    pass
-
-
-def fail(where, message):
-    raise GamedataError(f'{where}: {message}')
-
-
 # ---------------------------------------------------------------------------------------------
 # C header facts (read-only)
 # ---------------------------------------------------------------------------------------------
@@ -347,7 +392,7 @@ def parse_struct_fields(header_text):
         decl = ' '.join(decl.split())
         if not decl:
             continue
-        member = re.fullmatch(r'(const char\s*\*|[A-Za-z_][A-Za-z0-9_]*)\s*([A-Za-z_][A-Za-z0-9_]*)', decl)
+        member = re.fullmatch(r'(const \w+\s*\*|[A-Za-z_][A-Za-z0-9_]*)\s*([A-Za-z_][A-Za-z0-9_]*)', decl)
         if not member:
             raise GamedataError(f'unsupported GameMemoryConfig member declaration: {decl!r}')
         fields.append((member.group(2), member.group(1).replace(' ', '')))
@@ -417,6 +462,8 @@ class CFacts:
             'GbaGameId': parse_enum(reader, 'GbaGameId'),
             'PartyDiscoveryPolicy': parse_enum(reader, 'PartyDiscoveryPolicy'),
             'PokemonStorageLayout': parse_enum(structs, 'PokemonStorageLayout'),
+            'BattleStateModel': parse_enum(reader, 'BattleStateModel'),
+            'LiveBattlerFamily': parse_enum(reader, 'LiveBattlerFamily'),
         }
         self.symbols = parse_symbols(root / 'native' / 'src')
         unknown = [name for name, _ in self.fields if classify(name) is None]
@@ -466,13 +513,7 @@ def load_config_dir(config_dir):
         raise GamedataError(f'no configs found in {config_dir}')
     for path in paths:
         where = path.name
-        try:
-            raw = json.loads(path.read_text(encoding='utf-8'),
-                             object_pairs_hook=_reject_duplicate_keys(where))
-        except json.JSONDecodeError as error:
-            fail(where, f'invalid JSON: {error}')
-        if not isinstance(raw, dict):
-            fail(where, 'top level must be an object')
+        raw = load_json(path)
         unknown = sorted(set(raw) - TOP_LEVEL_KEYS)
         if unknown:
             fail(where, 'unknown top-level key(s): ' + ', '.join(unknown))
@@ -502,19 +543,70 @@ def load_config_dir(config_dir):
             check_text(f'{where}: waivers.{check}', reason, comment=True)
         if not isinstance(raw['fields'], dict):
             fail(where, 'fields must be an object')
+        check_signature(f'{where}: signature', raw['signature'])
+        raw['fields'] = lower_sections(where, raw)
         configs[path.stem] = raw
     return configs
 
 
-def _reject_duplicate_keys(where):
-    def hook(pairs):
-        seen = {}
-        for key, value in pairs:
-            if key in seen:
-                fail(where, f'duplicate key {key!r}')
-            seen[key] = value
-        return seen
-    return hook
+def check_signature(where, signature):
+    check_keys(where, signature, ('sha256', 'headerTitle'), ('sha256',))
+    hashes = signature['sha256']
+    if (not isinstance(hashes, list) or len(set(map(str, hashes))) != len(hashes) or
+            any(not isinstance(h, str) or not re.fullmatch(r'[0-9a-f]{64}', h) for h in hashes)):
+        fail(f'{where}.sha256', 'must be a list of distinct lowercase SHA-256 hex digests')
+    title = signature.get('headerTitle')
+    if title is None:
+        return
+    check_keys(f'{where}.headerTitle', title, ('contains', 'prefix'))
+    if len(title) != 1:
+        fail(f'{where}.headerTitle', 'needs exactly one of contains, prefix')
+    texts = next(iter(title.values()))
+    if not isinstance(texts, list) or not texts:
+        fail(f'{where}.headerTitle', 'must be a non-empty list of strings')
+    for text in texts:
+        # A keyword of one or two letters would claim unrelated ROMs.
+        if not 3 <= len(check_text(f'{where}.headerTitle', text, comment=False)) <= 16:
+            fail(f'{where}.headerTitle', f'{text!r} must be 3..16 characters')
+
+
+def lower_sections(where, raw):
+    """`fields` plus the members declared through `pointers` and `quirks`."""
+    fields = raw['fields']
+    for name in fields:
+        if name in POINTER_MEMBERS:
+            fail(f'{where}: fields.{name}', f'is declared through {POINTER_MEMBERS[name]}')
+        if name in QUIRK_FIELDS:
+            fail(f'{where}: fields.{name}', 'is declared through the quirks section')
+    lowered = dict(fields)
+    pointers = raw.get('pointers', {})
+    check_keys(f'{where}: pointers', pointers, POINTER_CHAINS)
+    for chain, slots in pointers.items():
+        members = POINTER_CHAINS[chain]
+        if slots is None:
+            closed = set(members.values())
+            if chain == 'pokemonStorage':       # the box layout means nothing without the storage
+                closed |= {*PC_STORAGE_FIELDS, *PC_SPECIES_FIELDS, *PC_BOX_SEGMENT_FIELDS, 'pc_box_rev1_rom_shift'}
+            for name in closed & set(fields):
+                if fields[name] is not None:
+                    fail(f'{where}: fields.{name}', f'is declared, but pointers.{chain} is null')
+            lowered.update(dict.fromkeys(closed))
+            continue
+        check_keys(f'{where}: pointers.{chain}', slots, members)
+        lowered.update({members[slot]: value for slot, value in slots.items()})
+    quirks = raw.get('quirks', {})
+    check_keys(f'{where}: quirks', quirks, QUIRK_FIELDS)
+    if None in quirks.values():
+        fail(f'{where}: quirks', 'quirks are never inherited; omit a quirk instead of setting it to null')
+    lowered.update(quirks)
+    return lowered
+
+
+def member_label(name):
+    """Where a member is spelled in the config file, for error messages."""
+    if name in POINTER_MEMBERS:
+        return f'{POINTER_MEMBERS[name]} -> {name}'
+    return f'quirks.{name}' if name in QUIRK_FIELDS else f'fields.{name}'
 
 
 def base_chain(configs, config_id):
@@ -549,18 +641,6 @@ def merged_fields(configs, config_id):
 # ---------------------------------------------------------------------------------------------
 # Value parsing
 # ---------------------------------------------------------------------------------------------
-
-def parse_int(where, value):
-    if type(value) is int:
-        number = value
-    elif isinstance(value, str) and re.fullmatch(r'0x[0-9A-Fa-f]+', value):
-        number = int(value, 16)
-    else:
-        fail(where, f'expected a JSON integer or "0x" hex string, got {value!r}')
-    if number < 0:
-        fail(where, 'must not be negative')
-    return number
-
 
 def in_region(address, region):
     start, size = REGIONS[region]
@@ -679,7 +759,17 @@ class Resolved:
         self.notes = list(raw.get('notes') or [])
         self.waivers = dict(raw.get('waivers') or {})
         self.chain = chain
+        self.raw = raw           # the config file itself, without inherited values
         self.values = values     # {member: Value}, only declared members
+        self.sha256 = list(raw['signature']['sha256'])
+        title = raw['signature'].get('headerTitle') or {}
+        self.title_match = next(iter(title), None)      # 'contains', 'prefix' or None
+        self.titles = list(title.get(self.title_match, []))
+        self.save_data = None    # {SaveDataLayout member: C text}, see parse_save_data
+
+    def matches_title(self, title):
+        return any(title.startswith(text) if self.title_match == 'prefix' else text in title
+                   for text in self.titles)
 
     def get(self, name):
         value = self.values.get(name)
@@ -701,17 +791,17 @@ def resolve(facts, configs, config_id):
     # misspelled member can never hide behind `"typo": null`.
     for link in base_chain(configs, config_id):
         for name in configs[link]['fields']:
-            field_where = f'{link}.json: fields.{name}'
+            field_where = f'{link}.json: {member_label(name)}'
             kind = classify(name) if name in facts.types else None
             if kind is None:
                 fail(field_where, 'unknown GameMemoryConfig member')
             if kind == 'top':
-                fail(field_where, f'{name} is set through the top-level gameId/gameName keys')
+                fail(field_where, f'{name} is set through the top-level gameId/gameName/saveData keys')
     values = {}
     merged = merged_fields(configs, config_id)
     is_rowe_76 = ('storage_layout' in merged and merged['storage_layout'][0] == 'PKMN_STORAGE_ROWE_76')
     for name, (entry, origin) in merged.items():
-        values[name] = parse_field(facts, f'{origin}.json: fields.{name}', name, entry,
+        values[name] = parse_field(facts, f'{origin}.json: {member_label(name)}', name, entry,
                                    rowe_76=is_rowe_76)
     required_fields = ROWE_76_REQUIRED_FIELDS if is_rowe_76 else REQUIRED_FIELDS
     for name in required_fields:
@@ -737,6 +827,9 @@ def resolve(facts, configs, config_id):
     check_consistency(where, resolved)
     check_pc_storage(where, resolved, raw['fields'])
     check_battle_ui(where, resolved)
+    check_quirks(where, resolved)
+    if raw.get('saveData') is not None:
+        resolved.save_data = parse_save_data(f'{where}: saveData', raw['saveData'], resolved)
     return resolved
 
 
@@ -1047,6 +1140,117 @@ def check_battle_ui(where, config):
             fail(where, f'{name} and its revision shift must fit inside ROM')
 
 
+def check_quirks(where, config):
+    get = config.get
+    text = {name: value.text for name, value in config.values.items() if name in QUIRK_FIELDS}
+    captured = [name for name in text if name.startswith('battle_type_flags_')]
+    if (text.get('battle_state_model') == 'BATTLE_STATE_CFRU_CAPTURED') != bool(captured):
+        fail(where, 'BATTLE_STATE_CFRU_CAPTURED and battle_type_flags_* must be declared together')
+    family = text.get('live_battler_family', 'LIVE_BATTLER_FAMILY_NONE')
+    kinds = get('live_battler_wild_single') or get('live_battler_trainer_single')
+    if (family != 'LIVE_BATTLER_FAMILY_NONE') != bool(kinds):
+        fail(where, 'live_battler_family needs live_battler_wild_single and/or live_battler_trainer_single, '
+                    'and the reverse')
+    missing = [name for name in NEW_BS_QUIRKS if get(name) is None]
+    if family == 'LIVE_BATTLER_FAMILY_CFRU':
+        if missing or get('new_bs_ptr_offset') is None:
+            fail(where, 'LIVE_BATTLER_FAMILY_CFRU needs pointers.cfruNewBattleStruct and quirks '
+                        + ', '.join(NEW_BS_QUIRKS))
+        if get('new_bs_gem_used_mask') > 0xFF:
+            fail(where, 'new_bs_gem_used_mask must fit one byte')
+    elif len(missing) != len(NEW_BS_QUIRKS):
+        fail(where, 'new_bs_* quirks are only read by LIVE_BATTLER_FAMILY_CFRU')
+
+
+BAG_POCKETS = {'items': 'BAG_POCKET_ITEMS', 'keyItems': 'BAG_POCKET_KEY_ITEMS',
+               'pokeBalls': 'BAG_POCKET_POKE_BALLS', 'tmsHms': 'BAG_POCKET_TMS_HMS',
+               'berries': 'BAG_POCKET_BERRIES'}
+BAG_MAX_SLOTS_PER_POCKET = 64       # pokemon_structs.h
+SAVE_BLOCK2_HEADER_BYTES = 0x12     # name, gender, trainer IDs and play time
+POKEDEX_MAX_BYTES = 160             # DUALDEX_POKEDEX_MAX_BYTES
+TRAINER_KEYS = ('encryptionKey', 'money', 'flags', 'firstBadgeFlag')
+POKEDEX_KEYS = ('entries', 'bytes', 'owned', 'seen', 'seenMirror1', 'seenMirror2', 'nationalMagic',
+                'nationalMagicValue', 'nationalFlag', 'vars', 'nationalVar', 'nationalVarValue')
+
+
+def parse_save_data(where, raw, config):
+    """`saveData` section -> {SaveDataLayout member: number}.
+
+    `trainerCard` is required; `bag` and `pokedex` are optional and stay closed when absent.
+    `encryptionKey`, `owned`, `seen` and `nationalMagic` are SaveBlock2-relative, every other offset
+    is SaveBlock1-relative. Flags and vars are given as the game's own IDs (0x840, 0x404E).
+    """
+    sizes = {1: config.get('save_block1_size'), 2: config.get('save_block2_size')}
+    if None in (config.get('save_block1_ptr_gba_address'), config.get('save_block2_ptr_gba_address'),
+                *sizes.values()):
+        fail(where, 'needs pointers.saveBlock1 and pointers.saveBlock2, each with at and size')
+    if sizes[2] < SAVE_BLOCK2_HEADER_BYTES:
+        fail(where, 'pointers.saveBlock2.size is smaller than its trainer header')
+    check_keys(where, raw, ('trainerCard', 'bag', 'pokedex'), ('trainerCard',))
+
+    def span(field, block, offset, width):
+        if offset + width > sizes[block] or offset > 0xFFFF:
+            fail(f'{where}.{field}', f'0x{offset:X} + {width} does not fit SaveBlock{block} (0x{sizes[block]:X} bytes)')
+        return offset
+
+    def offset(section, key, block, width):
+        return span(f'{section}.{key}', block, parse_int(f'{where}.{section}.{key}', raw[section][key]), width)
+
+    trainer = raw['trainerCard']
+    check_keys(f'{where}.trainerCard', trainer, TRAINER_KEYS, TRAINER_KEYS)
+    flags = offset('trainerCard', 'flags', 1, 1)
+    badge = int_in(f'{where}.trainerCard.firstBadgeFlag', trainer['firstBadgeFlag'], 0, 0xFFFF)
+    span('trainerCard.firstBadgeFlag', 1, flags + (badge + 7) // 8, 1)
+    out = {'key_offset': offset('trainerCard', 'encryptionKey', 2, 4),
+           'money_offset': offset('trainerCard', 'money', 1, 4),
+           'flags_offset': flags, 'first_badge_flag': badge}
+    if 'bag' in raw:
+        check_keys(f'{where}.bag', raw['bag'], BAG_POCKETS, BAG_POCKETS)
+        for pocket, member in BAG_POCKETS.items():
+            entry, label = raw['bag'][pocket], f'bag.{pocket}'
+            check_keys(f'{where}.{label}', entry, ('offset', 'capacity'), ('offset', 'capacity'))
+            capacity = int_in(f'{where}.{label}.capacity', entry['capacity'], 1, BAG_MAX_SLOTS_PER_POCKET)
+            start = span(label, 1, parse_int(f'{where}.{label}.offset', entry['offset']), capacity * 4)
+            out[f'pockets[{member}].offset'], out[f'pockets[{member}].capacity'] = start, capacity
+    if 'pokedex' in raw:
+        dex = raw['pokedex']
+        check_keys(f'{where}.pokedex', dex, POKEDEX_KEYS, POKEDEX_KEYS)
+        size = int_in(f'{where}.pokedex.bytes', dex['bytes'], 1, POKEDEX_MAX_BYTES)
+        entries = int_in(f'{where}.pokedex.entries', dex['entries'], 1, size * 8)
+        flag = int_in(f'{where}.pokedex.nationalFlag', dex['nationalFlag'], 0, 0xFFFF)
+        var = int_in(f'{where}.pokedex.nationalVar', dex['nationalVar'], 0x4000, 0x40FF)
+        variables = parse_int(f'{where}.pokedex.vars', dex['vars'])
+        out.update({
+            'pokedex.sb1_seen1_off': offset('pokedex', 'seenMirror1', 1, size),
+            'pokedex.sb1_seen2_off': offset('pokedex', 'seenMirror2', 1, size),
+            'pokedex.sb1_nat_flag_byte_off': span('pokedex.nationalFlag', 1, flags + flag // 8, 1),
+            'pokedex.sb1_nat_flag_mask': 1 << flag % 8,
+            'pokedex.sb1_nat_var_off': span('pokedex.nationalVar', 1, variables + (var - 0x4000) * 2, 2),
+            'pokedex.nat_var_val': int_in(f'{where}.pokedex.nationalVarValue', dex['nationalVarValue'], 1, 0xFFFF),
+            'pokedex.sb2_owned_off': offset('pokedex', 'owned', 2, size),
+            'pokedex.sb2_seen_off': offset('pokedex', 'seen', 2, size),
+            'pokedex.sb2_nat_magic_off': offset('pokedex', 'nationalMagic', 2, 1),
+            'pokedex.nat_magic_val': int_in(f'{where}.pokedex.nationalMagicValue', dex['nationalMagicValue'], 1, 0xFF),
+            'pokedex.dex_bytes': size, 'pokedex.max_dex_entries': entries,
+        })
+    return out
+
+
+def check_signatures_distinct(resolved):
+    hashes, titles = {}, []
+    for config in resolved:
+        for digest in config.sha256:
+            if digest in hashes:
+                fail(f'{config.id}.json', f'signature.sha256 {digest} already identifies {hashes[digest]}.json')
+            hashes[digest] = config.id
+        for text in config.titles:
+            for other, other_text in titles:
+                if other != config.id and (text in other_text or other_text in text):
+                    fail(f'{config.id}.json', f'signature.headerTitle {text!r} is ambiguous with '
+                                              f'{other_text!r} in {other}.json')
+            titles.append((config.id, text))
+
+
 def resolve_all(facts, configs):
     resolved = [resolve(facts, configs, config_id) for config_id in sorted(configs)]
     for attribute, label in (('c_symbol', 'cSymbol'), ('game_id', 'gameId')):
@@ -1061,6 +1265,7 @@ def resolve_all(facts, configs):
                and member not in PREALLOCATED_OPTIONAL_GAME_IDS]
     if missing:
         raise GamedataError('GbaGameId member(s) without a gamedata config: ' + ', '.join(missing))
+    check_signatures_distinct(resolved)
     order = facts.enums['GbaGameId']
     return sorted(resolved, key=lambda config: order.index(config.game_id))
 
@@ -1073,6 +1278,14 @@ def c_string(text):
     return '"' + text.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
+def save_data_symbol(config):
+    return config.c_symbol.replace('CONFIG_', 'SAVE_DATA_', 1)
+
+
+def save_data_text(name, number):
+    return str(number) if name.endswith(('capacity', 'dex_bytes', 'max_dex_entries')) else f'0x{number:X}'
+
+
 def render(facts, resolved):
     used_headers = sorted({facts.symbols[value.text][1] for config in resolved
                            for value in config.values.values() if value.text in facts.symbols})
@@ -1080,15 +1293,15 @@ def render(facts, resolved):
         '/*',
         ' * GENERATED FILE - do not edit by hand.',
         ' *',
-        ' * Source of truth: the gamedata/gen3/ JSON configs (schemaVersion 1)',
+        f' * Source of truth: the gamedata/gen3/ JSON configs (schemaVersion {SCHEMA_VERSION})',
         ' * Generator:       tools/gamedata/generate_gamedata.py',
         ' * Regenerate:      python3 tools/gamedata/generate_gamedata.py --write',
         ' * Drift check:     python3 tools/gamedata/generate_gamedata.py --check',
         ' *',
-        ' * Defines one `static const GameMemoryConfig` per supported game. Included exactly once,',
-        ' * by native/src/pokemon_reader.c, whose pokemon_get_game_config() maps GbaGameId to these',
-        ' * objects and returns NULL for GAME_UNKNOWN. Undeclared members stay zero, which every',
-        ' * reader treats as "this layout does not declare the field" (fail closed).',
+        ' * Defines one `static const GameMemoryConfig` per supported game, GAME_CONFIGS[] (indexed by',
+        ' * GbaGameId, NULL for GAME_UNKNOWN) and ROM_TITLE_RULES[]. Included exactly once, by',
+        ' * native/src/pokemon_reader.c. Undeclared members stay zero, which every reader treats as',
+        ' * "this layout does not declare the field" (fail closed).',
         ' */',
         '#ifndef DUALDEX_GAMEDATA_CONFIGS_GEN_H',
         '#define DUALDEX_GAMEDATA_CONFIGS_GEN_H',
@@ -1108,10 +1321,18 @@ def render(facts, resolved):
         if config.notes:
             out += [' *', ' * Notes:']
             out += [f' *   {line}'.rstrip() for line in config.notes]
-        out += [' */', f'static const GameMemoryConfig {config.c_symbol} = {{',
+        out.append(' */')
+        if config.save_data:
+            out += [f'static const SaveDataLayout {save_data_symbol(config)} = {{']
+            out += [f'    .{name} = {save_data_text(name, number)},'
+                    for name, number in config.save_data.items()]
+            out += ['};', '']
+        out += [f'static const GameMemoryConfig {config.c_symbol} = {{',
                 f'    .game_id = {config.game_id},',
                 f'    .game_name = {c_string(config.game_name)},']
         for name, _ in facts.fields:
+            if name == 'save_data' and config.save_data:
+                out.append(f'    .save_data = &{save_data_symbol(config)},')
             value = config.values.get(name)
             if value is None:
                 continue
@@ -1119,7 +1340,16 @@ def render(facts, resolved):
                 out.append(f'    // {value.note}')
             out.append(f'    .{name} = {value.text},')
         out.append('};')
-    out += ['', '#endif /* DUALDEX_GAMEDATA_CONFIGS_GEN_H */', '']
+    out += ['', '/* Indexed by GbaGameId; GAME_UNKNOWN stays NULL. */',
+            'static const GameMemoryConfig* const GAME_CONFIGS[] = {']
+    out += [f'    [{config.game_id}] = &{config.c_symbol},' for config in resolved]
+    out += ['};', '', '/* First match wins: hack keywords, then retail title prefixes. */',
+            'typedef struct {', '    GbaGameId game_id;', '    bool prefix;       // match only at the start of the title',
+            '    const char* text;', '} RomTitleRule;', '', 'static const RomTitleRule ROM_TITLE_RULES[] = {']
+    for match, prefix in (('contains', 'false'), ('prefix', 'true')):
+        out += [f'    {{{config.game_id}, {prefix}, {c_string(text)}}},' for config in resolved
+                if config.title_match == match for text in config.titles]
+    out += ['};', '', '#endif /* DUALDEX_GAMEDATA_CONFIGS_GEN_H */', '']
     return '\n'.join(out)
 
 
@@ -1128,11 +1358,29 @@ def generate(config_dir=CONFIG_DIR, root=REPO_ROOT):
     return render(facts, resolve_all(facts, load_config_dir(config_dir)))
 
 
+def generate_record_tables(root=REPO_ROOT):
+    """[(output path, text)] for the layout and encoding headers."""
+    members = CFacts(root).enums['PokemonStorageLayout']
+    encodings = record_layouts.load_encodings()
+    layouts = record_layouts.load_layouts(encodings=encodings)
+    record_layouts.check_storage_enum(layouts, members)
+    return [(record_layouts.LAYOUTS_OUTPUT, record_layouts.render_layouts(layouts, members)),
+            (record_layouts.TEXT_OUTPUT, record_layouts.render_text(encodings))]
+
+
+def read_or_none(path):
+    # Byte-for-byte: no newline translation, so a CRLF-only edit is stale too.
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument('--check', action='store_true', help='fail if the generated header is stale')
-    mode.add_argument('--write', action='store_true', help='regenerate the header')
+    mode.add_argument('--check', action='store_true', help='fail if a generated header is stale')
+    mode.add_argument('--write', action='store_true', help='regenerate the headers')
     mode.add_argument('--resolve', metavar='ID', help='print one resolved config as JSON')
     parser.add_argument('--config-dir', type=Path, default=CONFIG_DIR)
     parser.add_argument('--output', type=Path, default=OUTPUT)
@@ -1146,25 +1394,24 @@ def main(argv=None):
             resolve_all(facts, configs)   # validate the whole set, not one file in isolation
             print(json.dumps(resolve(facts, configs, args.resolve).as_json(), indent=2))
             return 0
-        text = generate(args.config_dir)
+        outputs = [(args.output, generate(args.config_dir)), *generate_record_tables()]
     except (GamedataError, OSError) as error:
         print(f'error: {error}', file=sys.stderr)
         return 2
+    stale = [(path, text.encode('utf-8')) for path, text in outputs if read_or_none(path) != text.encode('utf-8')]
     if args.write:
-        args.output.write_bytes(text.encode('utf-8'))
-        print(f'wrote {args.output}')
+        for path, data in stale:
+            path.write_bytes(data)
+            print(f'wrote {path}')
+        if not stale:
+            print('generated headers are already up to date')
         return 0
-    # Byte-for-byte: no newline translation, so a CRLF-only edit is stale too.
-    try:
-        current = args.output.read_bytes()
-    except OSError:
-        current = None
-    if current != text.encode('utf-8'):
-        print(f'error: {args.output} is stale or hand-edited; run '
+    for path, _ in stale:
+        print(f'error: {path} is stale or hand-edited; run '
               'python3 tools/gamedata/generate_gamedata.py --write', file=sys.stderr)
-        return 1
-    print(f'{args.output} is up to date')
-    return 0
+    if not stale:
+        print(f'{len(outputs)} generated headers are up to date')
+    return 1 if stale else 0
 
 
 if __name__ == '__main__':

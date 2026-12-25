@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "emerald_kaizo",
   "base": "emerald",
   "cSymbol": "CONFIG_EMERALD_KAIZO",
@@ -13,11 +13,22 @@
     "Inherits Emerald battle globals and SaveBlock1; declares PC storage and battle-UI callbacks/cursors explicitly.",
     "HandleInputChooseTarget remains 0 and moveSelectionVerified stays false."
   ],
+  "signature": {
+    "sha256": ["ceb218cf629343dff7fc284f8c2de246fbc7f3e817a24f8b096b8d7102cbac4b"]
+  },
+  "pointers": {
+    "pokemonStorage": {
+      "at": {"gba": "0x03005D94"},
+      "base": {"gba": "0x02029808"},
+      "window": 128,
+      "size": "0x83D0"
+    }
+  },
+  "quirks": {
+    "live_battler_family": "LIVE_BATTLER_FAMILY_VANILLA_GEN3",
+    "live_battler_wild_single": true
+  },
   "fields": {
-    "pokemon_storage_ptr_gba_address": {"gba": "0x03005D94"},
-    "pokemon_storage_base_gba_address": {"gba": "0x02029808"},
-    "pokemon_storage_aslr_range": 128,
-    "pokemon_storage_size": "0x83D0",
     "pc_box_current_offset": 0,
     "pc_box_mons_offset": 4,
     "pc_box_count": 14,

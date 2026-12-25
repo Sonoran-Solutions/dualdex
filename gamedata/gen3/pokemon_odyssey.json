@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "pokemon_odyssey",
   "base": "firered_rev0",
   "cSymbol": "CONFIG_POKEMON_ODYSSEY",
@@ -19,11 +19,30 @@
     "Read-only Battle UI callbacks and action/move cursors are 2-boot verified; interactive controls stay false.",
     "storage_layout stays PKMN_STORAGE_CFRU_UNVERIFIED so ability slot and shiny state remain fail-closed (UNKNOWN) without Unbound-specific assumptions."
   ],
+  "signature": {
+    "sha256": ["edbfda62690e299ed42c63e22f5849a86372514c69577cde8431ebdef362ecba"]
+  },
+  "pointers": {
+    "saveBlock1": {
+      "at": {"gba": "0x03005008"},
+      "base": {"gba": "0x0202552C"},
+      "window": 4,
+      "size": {"value": "0x3D68", "note": "CFRU/FireRed extent for bounds only; not runtime-verified."}
+    },
+    "pokemonStorage": {
+      "at": {"gba": "0x03005010"},
+      "base": {"gba": "0x02029314"},
+      "window": 4,
+      "size": "0x83D0"
+    }
+  },
+  "quirks": {
+    "battle_state_model": "BATTLE_STATE_CFRU_CAPTURED",
+    "battle_type_flags_wild_single": "0x4",
+    "live_battler_family": "LIVE_BATTLER_FAMILY_CFRU_NO_EXT",
+    "live_battler_wild_single": true
+  },
   "fields": {
-    "pokemon_storage_ptr_gba_address": {"gba": "0x03005010"},
-    "pokemon_storage_base_gba_address": {"gba": "0x02029314"},
-    "pokemon_storage_aslr_range": 4,
-    "pokemon_storage_size": "0x83D0",
     "pc_box_current_offset": 0,
     "pc_box_mons_offset": 4,
     "pc_box_count": 14,
@@ -60,10 +79,6 @@
     "handle_input_choose_action_func_ptr": {"gba": "0x0802E439"},
     "handle_input_choose_move_func_ptr": {"gba": "0x0802EA11"},
     "controller_wait_for_string_func_ptr": {"gba": "0x08030611"},
-    "save_block1_ptr_gba_address": {"gba": "0x03005008"},
-    "save_block1_base_gba_address": {"gba": "0x0202552C"},
-    "save_block1_aslr_range": 4,
-    "save_block1_size": {"value": "0x3D68", "note": "CFRU/FireRed extent for bounds only; not runtime-verified."},
     "save_block1_pos_offset": "0x00",
     "save_block1_location_offset": "0x04",
     "save_block1_escape_warp_offset": "0x24",

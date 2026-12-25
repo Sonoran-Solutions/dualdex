@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "cfru",
+  "base": "vanilla_gen3",
+  "storageLayout": "PKMN_STORAGE_CFRU",
+  "evidence": [
+    "Pokemon Unbound 2.1.1.1: docs/UNBOUND_PARTY_LAYOUT_EVIDENCE.md (zero-checksum plaintext in fixed GAEM order, full 16-bit IDs).",
+    "Ability and shiny rules: docs/UNBOUND_PARTY_SEMANTICS_EVIDENCE.md."
+  ],
+  "plaintextWhenChecksumZero": true,
+  "abilityRule": "hiddenFlagOrPidParity",
+  "shiny": {"below": 16, "notFrom": 16},
+  "fields": {
+    "species": {"block": "growth", "offset": 0, "bits": 16},
+    "heldItem": {"block": "growth", "offset": 2, "bits": 16},
+    "move1": {"block": "attacks", "offset": 0, "bits": 16},
+    "move2": {"block": "attacks", "offset": 2, "bits": 16},
+    "move3": {"block": "attacks", "offset": 4, "bits": 16},
+    "move4": {"block": "attacks", "offset": 6, "bits": 16},
+    "abilityNum": {"block": "misc", "offset": 4, "shift": 31, "bits": 1, "note": "Hidden-ability flag; otherwise PID parity selects the slot."}
+  }
+}

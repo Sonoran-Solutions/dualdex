@@ -178,10 +178,12 @@ class CompanionScreenView(
             context,
             { DiagnosticsSession.sample(viewModel, retroAchievements) },
             ::navigateTo,
-            viewModel::openAchievements
+            viewModel::openAchievements,
+            viewModel::openNuzlocke
         )
     }
     private val moreView by moreViewHolder
+    private val nuzlockeView by lazy { NuzlockeScreenView(context, viewModel) { navigateTo(CompanionTab.MORE) } }
     private val richPresenceView = TextView(context).apply {
         textSize = DualDexTheme.Type.meta
         setTextColor(DualDexTheme.Color.textSecondary)
@@ -204,6 +206,7 @@ class CompanionScreenView(
     }
     private var unlockTone: ToneGenerator? = null
     private var achievementsOpen = false
+    private var nuzlockeOpen = false
 
     private var currentTab: CompanionTab = CompanionTab.HOME
     private var viewScope: CoroutineScope? = null
@@ -397,12 +400,16 @@ class CompanionScreenView(
 
     fun switchTab(tab: CompanionTab) {
         val showAchievements = tab == CompanionTab.MORE && viewModel.achievementsOpen.value
-        if (currentTab == tab && contentContainer.childCount > 0 && achievementsOpen == showAchievements) {
+        val showNuzlocke = tab == CompanionTab.MORE && viewModel.nuzlockeOpen.value
+        if (currentTab == tab && contentContainer.childCount > 0 &&
+            achievementsOpen == showAchievements && nuzlockeOpen == showNuzlocke
+        ) {
             updateNavigationSelection(tab)
             return
         }
         currentTab = tab
         achievementsOpen = showAchievements
+        nuzlockeOpen = showNuzlocke
         contentContainer.removeAllViews()
         val activeView: View = when (tab) {
             CompanionTab.HOME -> homeView.apply {
@@ -430,6 +437,8 @@ class CompanionScreenView(
             CompanionTab.SETTINGS -> settingsView
             CompanionTab.MORE -> if (showAchievements) {
                 achievementsViewHolder.value.apply { render(retroAchievements.state.value) }
+            } else if (showNuzlocke) {
+                nuzlockeView.apply { refreshUI() }
             } else moreView
         }
         contentContainer.addView(activeView)
@@ -749,7 +758,8 @@ class CompanionScreenView(
     private fun secondaryBack() = CompanionNavigation.secondaryBack(
         tab = currentTab,
         achievementsOpen = viewModel.achievementsOpen.value,
-        diagnosticsExpanded = moreViewHolder.isInitialized() && moreView.isDiagnosticsExpanded
+        diagnosticsExpanded = moreViewHolder.isInitialized() && moreView.isDiagnosticsExpanded,
+        nuzlockeOpen = viewModel.nuzlockeOpen.value
     )
 
     fun canNavigateBackFromSecondaryScreen() = secondaryBack() != SecondaryBack.NONE
@@ -758,7 +768,7 @@ class CompanionScreenView(
         when (secondaryBack()) {
             SecondaryBack.NONE -> return false
             SecondaryBack.COLLAPSE_DIAGNOSTICS -> moreView.collapseDiagnostics()
-            SecondaryBack.RETURN_TO_MORE -> navigateTo(CompanionTab.MORE) // selectTab also clears achievementsOpen.
+            SecondaryBack.RETURN_TO_MORE -> navigateTo(CompanionTab.MORE)
         }
         return true
     }
@@ -855,6 +865,7 @@ class CompanionScreenView(
         scope.launch { viewModel.activeRomIdentity.collectLatest { notifyProfileChanged() } }
         scope.launch { viewModel.runtimeRomTrust.collectLatest { notifyProfileChanged() } }
         scope.launch { viewModel.achievementsOpen.collectLatest { switchTab(viewModel.selectedTab.value) } }
+        scope.launch { viewModel.nuzlockeOpen.collectLatest { switchTab(viewModel.selectedTab.value) } }
         scope.launch {
             viewModel.trainerCardSnapshot.collectLatest {
                 when (viewModel.selectedTab.value) {

@@ -153,6 +153,10 @@ class NuzlockeStore internal constructor(
             } else {
                 put("levelCap", JSONObject.NULL)
             }
+            put("levelCapMode", state.levelCapMode.name)
+            put("preset", state.preset.name)
+            state.manualBadges?.let { put("manualBadges", it) }
+            state.capTableId?.let { put("capTableId", it) }
             put("encounters", JSONArray().apply {
                 for (enc in state.encounters.values) {
                     put(JSONObject().apply {
@@ -240,13 +244,23 @@ class NuzlockeStore internal constructor(
             }
         }
 
-        return NuzlockeRunState(
+        // Added after schema 1 shipped: absent or unrecognised values take the model's defaults, so
+        // files from older (and newer) builds keep loading.
+        val base = NuzlockeRunState(
             romSha256 = canonicalExpected,
             enabled = enabled,
             dupesClause = dupesClause,
             levelCap = levelCap,
             encounters = encounters,
             fallen = fallen
+        )
+        val capMode = root.optString("levelCapMode", "")
+        val preset = root.optString("preset", "")
+        return base.copy(
+            levelCapMode = LevelCapMode.values().firstOrNull { it.name == capMode } ?: base.levelCapMode,
+            preset = NuzlockePreset.values().firstOrNull { it.name == preset } ?: base.preset,
+            manualBadges = root.optInt("manualBadges", -1).takeIf { it in 0..GymCapTable.BADGES },
+            capTableId = root.optString("capTableId", "").takeIf { it.isNotBlank() }
         )
     }
 
@@ -256,6 +270,8 @@ class NuzlockeStore internal constructor(
         private val ROOT_KEYS = setOf(
             "schemaVersion", "romSha256", "enabled", "dupesClause", "levelCap", "encounters", "fallen"
         )
+        private val RUN_RULE_KEYS = setOf("levelCapMode", "preset")
+        private val OPTIONAL_RUN_RULE_KEYS = setOf("manualBadges", "capTableId")
         private val ENCOUNTER_KEYS = setOf(
             "areaKey", "areaName", "speciesId", "speciesName", "level", "outcome", "recordedAtMs"
         )
@@ -266,8 +282,8 @@ class NuzlockeStore internal constructor(
         /**
          * Whether [json] is a complete run for [expectedRomSha256], exactly as [encode] writes it.
          * [decode] is lenient so a damaged local file still opens; a run that enters a backup or
-         * replaces another one must pass this instead. Every version of [encode] has written every
-         * field, so a missing, unknown or mistyped one means damage, not an older format.
+         * replaces another one must pass this instead. Older schema 1 files lack the run-rule
+         * fields. Files with run rules must have both selectors and type-checked optional values.
          */
         internal fun validateStrictJson(json: String, expectedRomSha256: String): Boolean {
             val expected = canonicalSha256(expectedRomSha256) ?: return false
@@ -275,7 +291,7 @@ class NuzlockeStore internal constructor(
             if (!JsonDepthGuard.isStrict(json)) return false
             return try {
                 val root = JSONObject(json)
-                root.keys().asSequence().toSet() == ROOT_KEYS &&
+                hasValidRootKeysAndRules(root) &&
                     root.get("schemaVersion") == SCHEMA_VERSION &&
                     root.get("romSha256") == expected &&
                     root.get("enabled") is Boolean &&
@@ -288,6 +304,16 @@ class NuzlockeStore internal constructor(
             } catch (_: JSONException) {
                 false
             }
+        }
+
+        private fun hasValidRootKeysAndRules(root: JSONObject): Boolean {
+            val keys = root.keys().asSequence().toSet()
+            if (keys == ROOT_KEYS) return true
+            if (keys - OPTIONAL_RUN_RULE_KEYS != ROOT_KEYS + RUN_RULE_KEYS) return false
+            return LevelCapMode.values().any { it.name == root.opt("levelCapMode") } &&
+                NuzlockePreset.values().any { it.name == root.opt("preset") } &&
+                (!root.has("manualBadges") || (root.opt("manualBadges") as? Int ?: -1) in 0..GymCapTable.BADGES) &&
+                (!root.has("capTableId") || (root.opt("capTableId") as? String)?.isNotBlank() == true)
         }
 
         /** Checks the fields both record types share. [idKey] must be unique: [decode] keys its map by it. */

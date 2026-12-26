@@ -71,6 +71,12 @@ class CompanionNavigationTest {
             SecondaryBack.RETURN_TO_MORE,
             CompanionNavigation.secondaryBack(CompanionTab.MORE, achievementsOpen = true, diagnosticsExpanded = true)
         )
+        assertEquals(
+            SecondaryBack.RETURN_TO_MORE,
+            CompanionNavigation.secondaryBack(
+                CompanionTab.MORE, achievementsOpen = false, diagnosticsExpanded = true, nuzlockeOpen = true
+            )
+        )
         // An expanded panel left behind on More never captures Back on another primary tab.
         for (primary in CompanionNavigation.primaryTabs - CompanionTab.MORE) {
             assertEquals(

@@ -391,6 +391,8 @@ class NuzlockeStoreTest {
         val store = NuzlockeStore(tempFolder.newFolder("strict"))
         val full = NuzlockeRunState(
             shaA, enabled = true, levelCap = 55,
+            levelCapMode = LevelCapMode.PROFILE_GYM_PROGRESSION, preset = NuzlockePreset.HARDCORE,
+            manualBadges = 6, capTableId = "firered",
             encounters = mapOf("0:17" to AreaEncounter("0:17", "Route 102", 265, "Wurmple", 4, EncounterOutcome.CAUGHT, 1_700_000_000_000)),
             fallen = mapOf("1:2" to FallenMon("1:2", 265, "Wurmple", "", 5, "Route 102", 0))
         )
@@ -398,6 +400,13 @@ class NuzlockeStoreTest {
         fun check(json: String) = NuzlockeStore.validateStrictJson(json, shaA)
         assertTrue(check(valid))
         assertTrue(check(store.encode(NuzlockeRunState(shaA))))
+        val legacy = org.json.JSONObject(valid).apply {
+            for (key in listOf("levelCapMode", "preset", "manualBadges", "capTableId")) remove(key)
+        }.toString()
+        assertTrue(check(legacy))
+        assertEquals(LevelCapMode.CUSTOM, store.decode(legacy, shaA)?.levelCapMode)
+        assertEquals(full.copy(fallen = full.fallen.mapValues { (_, mon) -> mon.copy(nickname = mon.speciesName) }),
+            store.decode(valid, shaA))
         assertFalse(NuzlockeStore.validateStrictJson(valid, shaB))
         fun with(path: List<Any>, value: Any?): String {
             val root = org.json.JSONObject(valid)
@@ -411,6 +420,8 @@ class NuzlockeStoreTest {
             listOf("schemaVersion") to listOf(null, 2, "1"), listOf("romSha256") to listOf(null, shaB, 1),
             listOf("enabled") to listOf(null, "true", 1, nil), listOf("dupesClause") to listOf(null, "false", nil),
             listOf("levelCap") to listOf(null, 0, -1, "55", 5.5, true), listOf("encounters") to listOf(null, "bad", nil, 1),
+            listOf("levelCapMode") to listOf(null, "OTHER", nil, 1), listOf("preset") to listOf(null, "OTHER", nil, 1),
+            listOf("manualBadges") to listOf(-1, 9, "6", 6.5, nil), listOf("capTableId") to listOf("", " ", 1, nil),
             listOf("fallen") to listOf(null, 42, "bad", nil), listOf("unknown") to listOf(1),
             listOf("encounters", 0, "areaKey") to listOf(null, "", 1), listOf("encounters", 0, "outcome") to listOf(null, "WON", 1),
             listOf("encounters", 0, "speciesId") to listOf(null, 0, "265"), listOf("encounters", 0, "level") to listOf(null, -1, "4"),

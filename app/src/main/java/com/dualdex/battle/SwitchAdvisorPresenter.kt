@@ -121,6 +121,17 @@ data class SwitchAdvisorInput(
     val isMatchupKnown: Boolean
         get() = gen12Battle?.let { it.enemyTypesAreSpeciesTypes && it.playerConflicts.isEmpty() } ?: true
 
+    /** Hide private foe data after checking which live Game Boy battler this record belongs to. */
+    fun withRevealedOpponent(intel: FoeIntel?): SwitchAdvisorInput {
+        val rawOpponent = opponent ?: return this
+        val revealedOpponent = SwitchAdvisor.spoilerSafeOpponent(rawOpponent, intel)
+        val matchedBattle = gen12Battle?.takeIf { it.enemy == rawOpponent }
+        return copy(
+            opponent = revealedOpponent,
+            gen12Battle = matchedBattle?.copy(enemy = revealedOpponent) ?: gen12Battle
+        )
+    }
+
     fun hasHealthyBench(): Boolean = playerParty.withIndex().any { (slot, mon) ->
         SwitchAdvisor.isEligibleBenchMember(slot, activePlayerSlot, mon)
     }

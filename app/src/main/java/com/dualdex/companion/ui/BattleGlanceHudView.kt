@@ -17,8 +17,10 @@ import com.dualdex.battle.BattleMovePresentationCacheKey
 import com.dualdex.battle.BattlePresentationBuilder
 import com.dualdex.battle.CachingBattleDamageCalculator
 import com.dualdex.battle.EffectivenessTone
+import com.dualdex.battle.FoeItemIntel
 import com.dualdex.battle.MovePresentation
 import com.dualdex.battle.MoveTileModels
+import com.dualdex.battle.spoilerSafe
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.nuzlocke.areaKeyOf
 import com.dualdex.pokemon.MoveDatabase
@@ -174,6 +176,7 @@ class BattleGlanceHudView(
             viewModel.challengeSettings,
             viewModel.playerBattlerState,
             viewModel.enemyBattlerState,
+            viewModel.foeIntel,
             viewModel.playerLocation,
             viewModel.resolvedLocation,
             viewModel.nuzlockeState,
@@ -243,6 +246,7 @@ class BattleGlanceHudView(
             resolution = enemyResolution,
             doublesTargetChosen = chosenDoublesEnemy != null
         )
+        val foeIntel = viewModel.foeIntel.value[activeEnemyIdx]
 
         // The pill shows no moves, so it never pays for the calculator.
         val wantsMoves = displayMode == BattleGlanceDisplayMode.COMPACT_STRIP_1ROW ||
@@ -251,6 +255,7 @@ class BattleGlanceHudView(
             ensureMovePresentations(
                 attacker = attacker,
                 defender = defender,
+                foeItem = foeIntel?.item,
                 context = BattleHnsCalculationContext(
                     playerParty = party.toList(),
                     activePlayerSlot = activePlayerIdx,
@@ -282,7 +287,7 @@ class BattleGlanceHudView(
             enemyStages = enemyStages,
             profile = profile,
             dataPack = dataPack,
-            movePresentations = if (wantsMoves) cachedMoves else emptyList(),
+            movePresentations = if (wantsMoves) cachedMoves.map { it?.spoilerSafe(foeIntel) } else emptyList(),
             routeName = viewModel.resolvedLocation.value?.name,
             areaKey = location?.let { areaKeyOf(it) },
             nuzlocke = viewModel.nuzlockeState.value,
@@ -300,6 +305,7 @@ class BattleGlanceHudView(
     private fun ensureMovePresentations(
         attacker: ParsedPokemon?,
         defender: ParsedPokemon?,
+        foeItem: FoeItemIntel?,
         context: BattleHnsCalculationContext,
         gen12Battle: Gen12LiveBattle?
     ) {
@@ -319,7 +325,8 @@ class BattleGlanceHudView(
             playerStages = playerStages,
             enemyStages = enemyStages,
             context = context,
-            gen12Battle = gen12Battle
+            gen12Battle = gen12Battle,
+            foeItem = foeItem
         )
         if (key == cachedMovesKey) return
         if (key == pendingMovesKey && calculationJob?.isActive == true) return
@@ -346,7 +353,8 @@ class BattleGlanceHudView(
                         defenderStages = enemyStages,
                         hnsCalculationContext = context,
                         dataPack = dataPack,
-                        gen12Battle = gen12Battle
+                        gen12Battle = gen12Battle,
+                        foeItem = foeItem
                     )
                 }
             }

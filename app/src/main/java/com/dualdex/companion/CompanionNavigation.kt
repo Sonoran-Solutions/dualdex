@@ -40,8 +40,14 @@ object CompanionNavigation {
      * What Back does inside the companion. Diagnostics expands in place on the More list, so it closes
      * before More gives Back up; any other screen first returns to More.
      */
-    fun secondaryBack(tab: CompanionTab, achievementsOpen: Boolean, diagnosticsExpanded: Boolean): SecondaryBack = when {
-        tab !in primaryTabs || (tab == CompanionTab.MORE && achievementsOpen) -> SecondaryBack.RETURN_TO_MORE
+    fun secondaryBack(
+        tab: CompanionTab,
+        achievementsOpen: Boolean,
+        diagnosticsExpanded: Boolean,
+        nuzlockeOpen: Boolean = false
+    ): SecondaryBack = when {
+        tab !in primaryTabs || (tab == CompanionTab.MORE && (achievementsOpen || nuzlockeOpen)) ->
+            SecondaryBack.RETURN_TO_MORE
         tab == CompanionTab.MORE && diagnosticsExpanded -> SecondaryBack.COLLAPSE_DIAGNOSTICS
         else -> SecondaryBack.NONE
     }

@@ -1012,7 +1012,9 @@ object BattlePresentationBuilder {
         defenderSide: SideEffects = SideEffects(),
         hnsCalculationContext: BattleHnsCalculationContext? = null,
         dataPack: GameDataPack = GameDataPackRegistry.getForProfile(profile.engine, profile.hasPhysSpecSplit, profile.gameDataPackId),
-        gen12Battle: Gen12LiveBattle? = null
+        gen12Battle: Gen12LiveBattle? = null,
+        // Only a revealed foe item is assumed for estimates that use the party record.
+        foeItem: FoeItemIntel? = null
     ): MovePresentation {
         val pack = dataPack
         val moveKnown = if (profile.gameDataPackId.equals("unbound_exact", true) || pack.generation <= 2) {
@@ -1099,7 +1101,7 @@ object BattlePresentationBuilder {
             koChance = hnsDamage.koChanceText
             damageScope = hnsDamage.damageScope
         } else if (gen12Battle != null && moveKnown && category != MoveCategory.STATUS) {
-            val outcome = gen12Outcome(gen12Battle, resolvedMoveInfo, attacker, defender, profile, runtimeTrust, pack)
+            val outcome = gen12Outcome(gen12Battle, resolvedMoveInfo, attacker, defender, profile, runtimeTrust, pack, foeItem)
             gen12Verdict = when (outcome) {
                 is CalcRequestOutcome.Ready -> outcome.verdict
                 is CalcRequestOutcome.Refused -> outcome.verdict
@@ -1118,7 +1120,7 @@ object BattlePresentationBuilder {
         } else if (canCalculate && attackerStages != null && defenderStages != null) {
             val request = buildDamageRequest(
                 attacker = attacker,
-                defender = defender,
+                defender = defender?.withRevealedItem(foeItem),
                 moveName = resolvedMoveInfo.name,
                 natureName = attacker.natureName,
                 profile = profile,
@@ -1189,14 +1191,16 @@ object BattlePresentationBuilder {
         defender: ParsedPokemon?,
         profile: RomHackProfile,
         runtimeTrust: RuntimeRomTrust?,
-        pack: GameDataPack
+        pack: GameDataPack,
+        foeItem: FoeItemIntel?
     ): CalcRequestOutcome? {
         if (attacker != battle.player || defender != battle.enemy) return null
+        val visibleBattle = battle.copy(enemy = battle.enemy.withRevealedItem(foeItem))
         return CalcRequestBoundary.build(
             profile = profile,
             trust = runtimeTrust,
             attacker = Gen12LiveOperands.player(battle, pack) ?: return null,
-            defender = Gen12LiveOperands.enemy(battle, pack) ?: return null,
+            defender = Gen12LiveOperands.enemy(visibleBattle, pack) ?: return null,
             move = CalcMoveInput(name = move.name),
             field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
             activeBattle = true,

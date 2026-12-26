@@ -15,7 +15,8 @@ class MoreScreenView(
     context: Context,
     private val diagnosticsSession: () -> DiagnosticsSession,
     private val onTabSelected: (CompanionTab) -> Unit,
-    onAchievementsSelected: () -> Unit
+    onAchievementsSelected: () -> Unit,
+    onNuzlockeSelected: () -> Unit
 ) : ScrollView(context) {
     private val content = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -51,6 +52,7 @@ class MoreScreenView(
         content.addView(row("Bag & Trainer", "Live Trainer Card badges, money, and 5-pocket Bag", CompanionTab.BAG))
         content.addView(row("Hint-First Guide", "Spoiler-safe area hints, next boss, and evolutions", CompanionTab.GUIDE))
         content.addView(row("Calculator", "Manual damage calculations", CompanionTab.CALC))
+        content.addView(row("Nuzlocke", "Run rules, level caps, encounters, and graveyard", onNuzlockeSelected))
         content.addView(row("Type Matchups", "Manual strengths and weaknesses", CompanionTab.TYPES))
         content.addView(row("Champions Companion", "Team builder, Speed tiers, Team Preview and calculator; no ROM needed", CompanionTab.CHAMPIONS))
 

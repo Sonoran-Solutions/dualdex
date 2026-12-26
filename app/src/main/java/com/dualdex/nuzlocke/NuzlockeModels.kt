@@ -44,14 +44,36 @@ data class FallenMon(
     val fallenAtMs: Long
 )
 
+/** Rule sets a run can be started from. [rules] the app cannot see are listed as reminders. */
+enum class NuzlockePreset(val label: String, val rules: List<String>) {
+    STANDARD("Standard", listOf("First encounter per area only", "Fainted Pokémon are gone for good")),
+    HARDCORE(
+        "Hardcore",
+        STANDARD.rules + listOf(
+            "Battle style: Set (honor rule)",
+            "No Bag items in battle (honor rule)",
+            "Level cap before each gym",
+            "Dupes Clause"
+        )
+    )
+}
+
 /** Complete persisted Nuzlocke run state scoped to a single ROM SHA-256. */
 data class NuzlockeRunState(
     val romSha256: String,
     val enabled: Boolean = false,
     val dupesClause: Boolean = true,
+    /** The custom cap, or the last cap resolved from gym progression. */
     val levelCap: Int? = null,
     val encounters: Map<String, AreaEncounter> = emptyMap(),
-    val fallen: Map<String, FallenMon> = emptyMap()
+    val fallen: Map<String, FallenMon> = emptyMap(),
+    /** Runs saved before modes existed carry only [levelCap], which was always a custom cap. */
+    val levelCapMode: LevelCapMode = if (levelCap != null) LevelCapMode.CUSTOM else LevelCapMode.OFF,
+    val preset: NuzlockePreset = NuzlockePreset.STANDARD,
+    /** Badge count entered by the player, for games whose badges cannot be read live. */
+    val manualBadges: Int? = null,
+    /** Chosen [GymCapTable.id] when a game has caps per difficulty; null means its default. */
+    val capTableId: String? = null
 )
 
 /** Combined 32-bit Gen III Original Trainer ID (`(sid << 16) | tid`). */

@@ -241,6 +241,27 @@ class Gen12SwitchAdvisorAndPartyUiTest {
     }
 
     @Test
+    fun hidingFoeIntelKeepsTheGameBoySwitchEstimate() {
+        val player = mon(Gen2DataPack, "Rattata", "Tackle")
+        val foe = mon(Gen2DataPack, "Typhlosion", "Flamethrower", heldItem = 0x8A).copy(defense = 204)
+        val bench = mon(Gen2DataPack, "Blastoise", "Surf")
+        val input = input(battle(player, foe), bench, gen2 = true)
+        val seen = mutableListOf<DamageCalculationRequest>()
+
+        val rec = evaluate(input.withRevealedOpponent(null), seen).single()
+        assertEquals(SwitchRecommendationSource.CALCULATOR, rec.source)
+        val offense = JSONObject(buildCalcRequestJson(seen.single()))
+        assertEquals(204, offense.getJSONObject("defender").getJSONObject("liveStats").getInt("def"))
+        assertFalse(offense.getJSONObject("defender").has("item"))
+
+        seen.clear()
+        val intel = FoeIntel(0, moves = listOf(FoeMoveIntel(foe.moves.first(), 1)), item = FoeItemIntel(0x8A, true))
+        evaluate(input.withRevealedOpponent(intel), seen)
+        val defense = JSONObject(buildCalcRequestJson(seen.single { it.attacker.species == "Typhlosion" }))
+        assertEquals("Charcoal", defense.getJSONObject("attacker").getString("item"))
+    }
+
+    @Test
     fun aFaintedActivePokemonDoesNotSilenceTheAdvisorButAFaintedOpponentDoes() {
         val living = mon(Gen1DataPack, "Tauros", "Body Slam")
         val fainted = mon(Gen1DataPack, "Rattata", "Tackle").copy(currentHp = 0)

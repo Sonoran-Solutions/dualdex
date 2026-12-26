@@ -117,6 +117,7 @@ class PartyScreenView(
     private val nuzlockeEncountersList: LinearLayout
     private val nuzlockeGraveyardHeader: TextView
     private val nuzlockeGraveyardList: LinearLayout
+    private val teamSynergy = TeamSynergyView(context)
     private val detailContainer: LinearLayout
     private var detailHolder: DetailHolder? = null
     private var lastDetailEmptyKey: String? = null
@@ -332,6 +333,10 @@ class PartyScreenView(
             bottomMargin = pad
         })
 
+        scrollContent.addView(teamSynergy, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = pad
+        })
+
         detailContainer = LinearLayout(context).apply {
             orientation = VERTICAL
         }
@@ -362,6 +367,7 @@ class PartyScreenView(
         viewScope = CoroutineScope(Dispatchers.Main + SupervisorJob()).also { scope ->
             scope.launch { viewModel.playerParty.collectLatest { refreshUI() } }
             scope.launch { viewModel.selectedMemberIndex.collectLatest { refreshUI() } }
+            scope.launch { viewModel.challengeSettings.collectLatest { refreshUI() } }
             scope.launch {
                 viewModel.runtimeRomTrust.collectLatest {
                     refreshUI()
@@ -400,6 +406,7 @@ class PartyScreenView(
         val activeLeadIdx = resolveActiveLeadIndex(party)
         updateSlots(render, party, selected, activeLeadIdx)
         updateNuzlockeStrip(render)
+        teamSynergy.bind(party, viewModel.activeProfile.value, render.visual.pack, viewModel.challengeSettings.value)
         updateDetail(render, party, selected, activeLeadIdx)
     }
 

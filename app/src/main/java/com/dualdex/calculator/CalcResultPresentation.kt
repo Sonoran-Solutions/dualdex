@@ -34,7 +34,7 @@ data class CalcResultPresentation(
          * a value is: several rolls can give the same damage. A list of zeroes is shown as one zero.
          */
         fun rollSummary(response: DamageCalculationResponse): String {
-            val rolls = response.repeatedStrike?.firstStrikeRolls ?: response.range
+            val rolls = response.repeatedStrike?.firstStrikeRolls ?: response.exactRolls.ifEmpty { response.range }
             val label = "${if (response.repeatedStrike != null) "First-strike rolls" else "Damage Rolls"} (${rolls.size})"
             if (rolls.isNotEmpty() && rolls.all { it == 0 })
                 return "$label: 0" + if (response.effectiveness == 0.0) " (immune)" else ""
@@ -76,6 +76,15 @@ data class CalcResultPresentation(
          * of the battle in front of the player, so the two say different things.
          */
         const val ASSUMED_INPUTS_NOTE: String = "assumed inputs, not read from the game"
+
+        /** The Calc screen's roll list, labelled with the number of rolls it really holds. */
+        fun rollsLine(response: DamageCalculationResponse): String {
+            return when {
+                response.repeatedStrike != null || response.exactRolls.isNotEmpty() -> rollSummary(response)
+                response.range.isNotEmpty() -> "Damage Rolls: only the total is known, ${response.range.first()} to ${response.range.last()}"
+                else -> "Damage Rolls: N/A"
+            }
+        }
 
         /**
          * The headline for a verdict, including the build's identity and scope when verified and the

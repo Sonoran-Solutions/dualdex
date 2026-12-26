@@ -41,7 +41,9 @@ data class BattleHnsCalculationContext(
     val enemyBattlerState: BattlerRuntimeObservation?,
     val activeBattle: Boolean,
     /** Snapshot token prevents delayed Battle jobs from contaminating a later session. */
-    val coverageSession: Long? = null
+    val coverageSession: Long? = null,
+    /** Observed moves of the active non-H&S battler ([PartyMovePp.observedMoves]), null when unread. */
+    val livePlayerMoves: List<Int>? = null
 )
 
 /** Stable, value-based participant key (the ParsedPokemon move/PP fields are primitive arrays). */
@@ -103,7 +105,8 @@ data class BattleMovePresentationCacheKey(
     val playerBattlerState: BattlerRuntimeObservation?,
     val enemyBattlerState: BattlerRuntimeObservation?,
     val gen12Battle: Gen12BattleKey? = null,
-    val foeItem: FoeItemIntel? = null
+    val foeItem: FoeItemIntel? = null,
+    val livePlayerMoves: List<Int>? = null
 ) {
     companion object {
         fun from(
@@ -131,7 +134,8 @@ data class BattleMovePresentationCacheKey(
             playerBattlerState = context.playerBattlerState,
             enemyBattlerState = context.enemyBattlerState,
             gen12Battle = Gen12BattleKey.from(gen12Battle),
-            foeItem = foeItem
+            foeItem = foeItem,
+            livePlayerMoves = context.livePlayerMoves
         )
     }
 }
@@ -148,6 +152,7 @@ data class BattleHnsDamagePresentation(
     val minDamage: Int = 0,
     val maxDamage: Int = 0,
     val range: List<Int> = emptyList(),
+    val damageRolls: List<Int> = emptyList(),
     val koChanceText: String = "",
     val support: CalcSupport? = null,
     val limitations: List<CalcLimitation> = emptyList(),
@@ -318,6 +323,7 @@ object BattleHnsDamagePresenter {
                             minDamage = response.minDamage,
                             maxDamage = response.maxDamage,
                             range = response.range,
+                            damageRolls = response.exactRolls,
                             koChanceText = response.koChanceText,
                             support = outcome.verdict.support,
                             limitations = outcome.verdict.limitations,

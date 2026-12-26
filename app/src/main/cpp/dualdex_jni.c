@@ -1291,15 +1291,15 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadChallengeSettings(JNIEnv* env, 
  * See read_doubles_operands and HnsDoublesRuntimeState.decode. */
 /* [178] ateBerry observed (Belch party-state authority), [179] PartyState.ateBerry for the
  * authoritative party slot. [180] autotomizeCount observed, [181] Volatiles.autotomizeCount (0..255).
- * Appended; legacy indexes [0..179] are unchanged.
  * [182..203] live move-power operands, each group behind its own observed bit:
  * [182] friendship observed, [183] friendship; [184] moves/pp observed, [185..188] moves,
  * [189..192] pp; [193] volatile counters observed, [194] stockpileCounter, [195] furyCutterCounter;
  * [196] timesGotHit observed, [197] value; [198] stompingTantrumTimer observed, [199] value;
  * [200] own-side retaliateTimer observed, [201] value; [202] echoedVoiceCounter observed, [203] value.
  * [204..207] accuracy operands: [204] battlerWithSureHit observed, [205] target battler index + 1 or 0;
- * [206] usedMicleBerry observed, [207] value. */
-#define BATTLER_RUNTIME_STATE_TUPLE_LEN 208
+ * [206] usedMicleBerry observed, [207] value.
+ * [208] battler position observed, [209] gBattlerPositions value (0..3), independent of [103]. */
+#define BATTLER_RUNTIME_STATE_TUPLE_LEN 210
 
 /**
  * Live battler ability + effective types + current held item for one authoritative
@@ -1560,6 +1560,8 @@ Java_com_dualdex_emulator_LibretroHost_nativeReadBattlerRuntimeState(JNIEnv* env
     values[205] = (jint)state.volatile_battler_with_sure_hit;
     values[206] = state.used_micle_berry_observed ? 1 : 0;
     values[207] = state.used_micle_berry ? 1 : 0;
+    values[208] = state.battler_position_observed ? 1 : 0;
+    values[209] = (jint)state.battler_position;
     jintArray result = (*env)->NewIntArray(env, BATTLER_RUNTIME_STATE_TUPLE_LEN);
     if (!result) return NULL;
     (*env)->SetIntArrayRegion(env, result, 0, BATTLER_RUNTIME_STATE_TUPLE_LEN, values);

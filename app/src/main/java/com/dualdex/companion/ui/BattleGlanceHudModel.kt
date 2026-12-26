@@ -6,6 +6,7 @@ import com.dualdex.battle.EffectivenessTone
 import com.dualdex.battle.MovePresentation
 import com.dualdex.battle.MoveTileModels
 import com.dualdex.battle.ParticipantSummaryBuilder
+import com.dualdex.battle.PartyMovePp
 import com.dualdex.battle.StatStages
 import com.dualdex.nuzlocke.NuzlockeRunState
 import com.dualdex.pokemon.GameDataPack
@@ -162,6 +163,8 @@ object BattleGlanceHudModel {
      *   in when null. A Game Boy party record does not have the stats used in battle.
      * @param movePresentations the active Pokémon's moves by source slot, as the Battle tab
      *   computes them; empty while pending, in which case chips show names only.
+     * @param livePlayerMoves the active Pokémon's observed moves ([PartyMovePp.observedMoves]), null
+     *   when unread, in which case its party moves are shown.
      * @param areaKey Nuzlocke area key (`mapGroup:mapNum`) of a valid player location.
      */
     fun buildSnapshot(
@@ -175,6 +178,7 @@ object BattleGlanceHudModel {
         profile: RomHackProfile,
         dataPack: GameDataPack,
         movePresentations: List<MovePresentation?> = emptyList(),
+        livePlayerMoves: List<Int>? = null,
         routeName: String? = null,
         areaKey: String? = null,
         nuzlocke: NuzlockeRunState? = null,
@@ -216,7 +220,7 @@ object BattleGlanceHudModel {
         }
 
         val moves = if (isInBattle && active != null && activeSummary != null) {
-            moveChips(active, foe, dataPack, movePresentations, showDamage, showEffectiveness)
+            moveChips(PartyMovePp.currentMoves(active, livePlayerMoves), foe, dataPack, movePresentations, showDamage, showEffectiveness)
         } else {
             emptyList()
         }
@@ -283,7 +287,7 @@ object BattleGlanceHudModel {
     )
 
     private fun moveChips(
-        attacker: ParsedPokemon,
+        currentMoves: List<Int>,
         defender: ParsedPokemon?,
         dataPack: GameDataPack,
         presentations: List<MovePresentation?>,
@@ -291,7 +295,7 @@ object BattleGlanceHudModel {
         showEffectiveness: Boolean
     ): List<MoveGlanceChip> {
         val defenderMaxHp = defender?.maxHp?.takeIf { it > 0 }
-        val slots = (0 until MoveTileModels.MOVE_SLOTS).filter { (attacker.moves.getOrNull(it) ?: 0) > 0 }
+        val slots = (0 until MoveTileModels.MOVE_SLOTS).filter { (currentMoves.getOrNull(it) ?: 0) > 0 }
         val known = slots.mapNotNull { slot ->
             presentations.getOrNull(slot)?.takeIf { it.moveId > 0 }?.let { slot to it }
         }.toMap()
@@ -318,7 +322,7 @@ object BattleGlanceHudModel {
             if (tile == null) {
                 MoveGlanceChip(
                     // Same pack-aware lookup as the calculation, so ROM hacks never flash a vanilla name.
-                    moveName = MoveDatabase.get(attacker.moves[slot], dataPack).name,
+                    moveName = MoveDatabase.get(currentMoves[slot], dataPack).name,
                     typeName = "",
                     effectivenessLabel = null,
                     damageSummary = null,

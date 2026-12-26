@@ -503,6 +503,7 @@ object Gen45CalcInputs {
             minDamage = min,
             maxDamage = max,
             range = rolls,
+            damageRolls = hitRolls.singleOrNull().orEmpty(),
             desc = json.optString("desc"),
             moveName = operands.moveName,
             moveCategory = json.optString("moveCategory"),

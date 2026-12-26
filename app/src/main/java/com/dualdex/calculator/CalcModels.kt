@@ -593,6 +593,13 @@ data class DamageCalculationResponse(
     val maxDamage: Int = 0,
     /** Every damage roll the engine listed; only its two endpoints when it gave no flat roll list. */
     val range: List<Int> = emptyList(),
+    /**
+     * Every equally likely damage value with its multiplicity: 16 rolls normally, one for fixed
+     * damage, 39 in Gen 1-2. Empty when the engine reports no single-hit distribution (multi-hit).
+     */
+    val damageRolls: List<Int> = emptyList(),
+    /** The engine omitted its rolls, so [damageRolls] holds only the [range] endpoints. */
+    val rollsAreEndpointsOnly: Boolean = false,
     val desc: String = "",
     val moveName: String = "",
     val moveCategory: String = "",
@@ -616,7 +623,10 @@ data class DamageCalculationResponse(
      */
     val hitRolls: List<List<Int>> = emptyList(),
     val error: String? = null
-)
+) {
+    /** [damageRolls] when they are a real distribution; endpoints must never be weighted as one. */
+    val exactRolls: List<Int> get() = if (rollsAreEndpointsOnly) emptyList() else damageRolls
+}
 
 data class RepeatedStrikeTotal(
     val nominalCount: Int,

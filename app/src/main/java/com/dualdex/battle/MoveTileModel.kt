@@ -19,7 +19,7 @@ data class MoveTileModel(
     val effectivenessText: String?,
     val effectivenessTone: EffectivenessTone,
     val outOfPp: Boolean,
-    /** True only when the verified input gate allows selection and the move has PP. */
+    /** True only when the verified input gate allows selection, the move was read and it has PP. */
     val selectable: Boolean,
     val contentDescription: String
 )
@@ -61,7 +61,8 @@ object MoveTileModels {
             ppSpoken,
             effectiveness,
             damage?.replace("–", " to ")?.replace("%", " percent"),
-            "no PP left".takeIf { outOfPp }
+            "no PP left".takeIf { outOfPp },
+            "current move not read".takeIf { pres.isCurrentMoveUnread }
         ).joinToString(", ")
         return MoveTileModel(
             name = pres.name,
@@ -71,7 +72,7 @@ object MoveTileModels {
             effectivenessText = effectiveness,
             effectivenessTone = tone,
             outOfPp = outOfPp,
-            selectable = selectionAllowed && !outOfPp,
+            selectable = selectionAllowed && !outOfPp && !pres.isCurrentMoveUnread,
             contentDescription = description
         )
     }

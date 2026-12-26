@@ -13,11 +13,16 @@ import android.view.Gravity
 import android.widget.*
 import com.dualdex.battle.BattleCalcHandoff
 import com.dualdex.battle.BattleWhatIf
+import com.dualdex.battle.PartyMovePp
 import com.dualdex.battle.StatStages
 import com.dualdex.calculator.*
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.pokemon.*
 import com.dualdex.pokemon.nds.NdsDrayanoOverrides
+import com.dualdex.tactics.KoClaims
+import com.dualdex.tactics.KoPlannerAssumptions
+import com.dualdex.tactics.KoPlannerAttack
+import com.dualdex.tactics.TacticsRules
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 
@@ -48,6 +53,12 @@ class CalcTabScreenView(
     private var isCrit: Boolean = false
     private var manualHasScreens: Boolean = false
     private var suppressFieldControlListeners: Boolean = false
+
+    /** Critical rolls for the shown matchup; only invoked once the planner asks for them. */
+    private var critRollsProvider: () -> List<Int>? = { null }
+    private var koPlannerInput: KoPlannerInput? = null
+    private val koPlanner = KoPlannerView(context, entryHazards = true, critRolls = { critRollsProvider() })
+    private val koPlannerSection = TacticsSectionView(context, "KO Planner") { bindKoPlanner() }
 
     private var viewScope: CoroutineScope? = null
 
@@ -350,6 +361,8 @@ class CalcTabScreenView(
             addView(resultTextView)
         }
         content.addView(resultCard)
+        koPlannerSection.body.addView(koPlanner)
+        content.addView(koPlannerSection, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         refreshUI()
     }
@@ -675,7 +688,9 @@ class CalcTabScreenView(
         whatIfCard.visibility = if (inWhatIf) View.VISIBLE else View.GONE
         defenderSearchLabel.visibility = if (inWhatIf) View.GONE else View.VISIBLE
         defenderAutoInput.visibility = defenderSearchLabel.visibility
-        if (bindManualMode()) return
+        val manualMode = bindManualMode()
+        koPlannerSection.visibility = if (manualMode || inWhatIf) View.GONE else View.VISIBLE
+        if (manualMode) return
         whatIf?.let {
             renderWhatIf(it)
             return
@@ -834,19 +849,18 @@ class CalcTabScreenView(
         val activeProfileForMoves = viewModel.activeProfile.value
         val isExactHnsForMoves =
             CalcCapabilityPolicy.capabilityFor(activeProfileForMoves)?.ruleset == CalcRuleset.HNS_2_0_5
-        val moveIds = resolveDisplayedMoveIds(
+        val moveSlots = resolveDisplayedMoves(
             inBattle = inBattle,
             isExactHns = isExactHnsForMoves,
             isPcBoxHypothetical = boxedSlot != null,
             selectedPartySlot = selectedIdx,
             attackerMoves = attacker?.moves,
+            attackerPp = attacker?.pp,
             livePlayerBattler = viewModel.livePlayerBattler.value
         )
         val availableMoves = mutableListOf<MoveInfo>()
-        val hasLiveMoves = moveIds.isNotEmpty()
-        moveIds.forEach { mId ->
-            availableMoves.add(dataPack.resolveMove(mId))
-        }
+        val hasLiveMoves = moveSlots.isNotEmpty()
+        moveSlots.forEach { availableMoves.add(dataPack.resolveMove(it.id)) }
         if (availableMoves.isEmpty()) {
             listOf("Rock Slide", "Earthquake", "Flamethrower", "Hydro Pump").forEach {
                 (dataPack.getMoveByName(it) ?: MoveDatabase.getByName(it))?.let { m -> availableMoves.add(m) }
@@ -1207,12 +1221,13 @@ class CalcTabScreenView(
         // The production boundary decides whether this request may run at all, and what the number
         // it produces is worth. It is the same decision the engine gate uses, so this screen cannot
         // present a confident result that the policy refused.
-        val outcome = CalcRequestBoundary.build(
+        val moveName = selectedMoveName
+        fun authorize(critical: Boolean) = CalcRequestBoundary.build(
             profile = activeProfile,
             trust = runtimeRomTrust,
             attacker = attackerState,
             defender = defenderState,
-            move = CalcMoveInput(name = selectedMoveName, isCrit = isCrit),
+            move = CalcMoveInput(name = moveName, isCrit = critical),
             field = field,
             challengeSettings = challengeSettingsSnapshot,
             playerBattlerState = playerBattlerSnapshot,
@@ -1223,15 +1238,34 @@ class CalcTabScreenView(
             liveEnemyBattler = liveEnemyBattlerSnapshot
         )
 
+        koPlannerInput = null
+        if (areAttackerMovesUnread(inBattle, attackerState, playerBattlerSnapshot)) {
+            bindKoPlanner()
+            resultTextView.text = ATTACKER_MOVES_UNREAD
+            return
+        }
+        val outcome = authorize(isCrit)
         val authorised = outcome as? CalcRequestOutcome.Ready ?: run {
+            bindKoPlanner()
             val verdict = (outcome as CalcRequestOutcome.Refused).verdict
             resultTextView.text = CalcResultPresentation.forVerdict(verdict).headline
             return
         }
 
-        val res = CalcAuthorizedExecution.calculate(authorised.verdict) { request ->
+        val partyAttacker = if (boxedSlot == null) party.getOrNull(selectedIdx) else null
+        val remainingPp = resolveDisplayedMoves(
+            inBattle = inBattle,
+            isExactHns = isExactHns,
+            isPcBoxHypothetical = boxedSlot != null,
+            selectedPartySlot = selectedIdx,
+            attackerMoves = partyAttacker?.moves,
+            attackerPp = partyAttacker?.pp,
+            livePlayerBattler = livePlayerBattlerSnapshot,
+            isTransformed = PartyMovePp.isObservedTransformed(playerBattlerSnapshot, selectedIdx)
+        ).firstOrNull { dataPack.resolveMove(it.id).name == moveName }?.pp
+        val res = KoClaims.correct(CalcAuthorizedExecution.calculate(authorised.verdict) { request ->
             DamageCalculator.calculate(request)
-        }
+        }, moveName, dataPack, remainingPp)
         val presentation = CalcResultPresentation.forVerdict(
             verdict = authorised.verdict,
             request = authorised.request
@@ -1248,7 +1282,7 @@ class CalcTabScreenView(
                     (res.repeatedStrike?.let { "${it.presentation}\n${it.assumptions.joinToString("; ")}\n" } ?: "Damage Range: $rangeStr\n") +
                     "Move: ${res.moveName} (${res.moveType} ${res.moveCategory}, ${res.movePower} Power)\n" +
                     "${CalcResultPresentation.defenderMaxHpLine(res)}$koText\n\n" +
-                    CalcResultPresentation.rollSummary(res)
+                    CalcResultPresentation.rollsLine(res)
         } else {
             resultTextView.text = if (res.error == CalcAuthorizedExecution.ECHO_FAILURE) {
                 "Damage unavailable · ${res.error}"
@@ -1256,6 +1290,39 @@ class CalcTabScreenView(
                 "Calculation: ${res.error ?: "Select move to calculate"}"
             }
         }
+
+        val defenderTypes = TacticsRules.of(activeProfile, dataPack, challengeSettingsSnapshot)?.let { rules ->
+            val types = if (enemyMon != null) rules.typesOf(enemyMon)
+                else dataPack.getSpeciesByName(defenderState.species)?.let { listOfNotNull(it.type1, it.type2) }.orEmpty()
+            types.takeIf { it.isNotEmpty() }?.let { it to rules.chart }
+        }
+        val attack = KoPlannerAttack.of(res, moveName, dataPack, remainingPp)
+        if (attack != null && defenderTypes != null) {
+            val (types, chart) = defenderTypes
+            koPlannerInput = KoPlannerInput(
+                attacks = listOf(attack),
+                currentHp = authorised.request.defender.curHP ?: res.defenderMaxHP,
+                maxHp = res.defenderMaxHP,
+                defenderTypes = types,
+                generation = chart.generation,
+                rockEffectiveness = chart.effectiveness(PokemonType.ROCK, types),
+                visibleStatus = KoPlannerAssumptions.visibleStatus(
+                    com.dualdex.battle.StatusConditionDecoder.decode(enemyMon?.statusCondition ?: 0L)
+                ),
+                rollsAreCritical = isCrit,
+                rollsAreEstimated = authorised.verdict.support != CalcSupport.VERIFIED
+            )
+            critRollsProvider = {
+                (authorize(critical = true) as? CalcRequestOutcome.Ready)
+                    ?.let { ready -> CalcAuthorizedExecution.calculate(ready.verdict) { DamageCalculator.calculate(it) } }
+                    ?.takeIf { it.success }?.exactRolls
+            }
+        }
+        bindKoPlanner()
+    }
+
+    private fun bindKoPlanner() {
+        if (koPlannerSection.isExpanded) koPlanner.bind(koPlannerInput)
     }
 
     private fun syncFieldControls(uiState: CalcLiveFieldUiState) {
@@ -1300,6 +1367,9 @@ class CalcTabScreenView(
         }
     }
 
+    /** One attacker move offered in the Calc tab. A null [pp] is unknown and sets no limit. */
+    internal data class DisplayedMove(val id: Int, val pp: Int?)
+
     companion object {
         private const val TYPING_PAUSE_MS = 250L
 
@@ -1307,29 +1377,47 @@ class CalcTabScreenView(
         internal fun whatIfRangeLine(label: String, min: Int, max: Int, maxHp: Int): String =
             "$label: $min-$max HP" + if (maxHp > 0) " (${min * 100 / maxHp}-${max * 100 / maxHp}%)" else ""
 
+        internal const val ATTACKER_MOVES_UNREAD =
+            "Damage unavailable · Transform replaced this Pokémon's moves and the copied moves were not read"
+
         /**
-         * Selects the attacker move IDs to render in the Calc tab. When in a live non-H&S battle
+         * True when the resolved [attacker] is the live battler and H&S reports it transformed. H&S does
+         * not read the copied moves, so the listed party moves are not its moves and get no damage or KO
+         * plan. The benchmark, a PC Box attacker, a benched party member and any attacker outside battle
+         * stay hypothetical.
+         */
+        internal fun areAttackerMovesUnread(
+            inBattle: Boolean,
+            attacker: CalcParticipantState,
+            playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation?
+        ): Boolean = inBattle && attacker.origin == CalcInputOrigin.LIVE_READ &&
+            attacker.partySlot?.let { PartyMovePp.isObservedTransformed(playerBattlerState, it) } == true
+
+        /**
+         * Selects the attacker moves to render in the Calc tab. When in a live non-H&S battle
          * and the selected party slot matches the observed active player battler, prefers live
          * `gBattleMons.moves[4]` so Transform/Mimic moves stay aligned with `CalcRequestBoundary`.
+         *
+         * PP follows [PartyMovePp.remaining], as on the Battle screen. It stays unknown for a PC Box
+         * hypothetical.
          */
-        internal fun resolveDisplayedMoveIds(
+        internal fun resolveDisplayedMoves(
             inBattle: Boolean,
             isExactHns: Boolean,
             isPcBoxHypothetical: Boolean,
             selectedPartySlot: Int,
             attackerMoves: IntArray?,
-            livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot?
-        ): List<Int> {
-            if (inBattle && !isExactHns && !isPcBoxHypothetical &&
-                livePlayerBattler != null &&
-                livePlayerBattler.status == com.dualdex.pokemon.LiveBattlerStatus.OBSERVED &&
-                livePlayerBattler.battlersCount == 2 &&
-                livePlayerBattler.partySlot == selectedPartySlot
-            ) {
-                val liveMoves = livePlayerBattler.moves.filter { it > 0 }
-                if (liveMoves.isNotEmpty()) return liveMoves
+            attackerPp: IntArray?,
+            livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot?,
+            isTransformed: Boolean = false
+        ): List<DisplayedMove> {
+            val liveMoves = PartyMovePp.observedMoves(livePlayerBattler, selectedPartySlot)
+                ?.takeIf { inBattle && !isExactHns && !isPcBoxHypothetical }
+            val moves = liveMoves ?: attackerMoves?.asList().orEmpty()
+            val pp = PartyMovePp.remaining(attackerMoves, attackerPp, moves, inBattle && isTransformed)
+            return moves.mapIndexedNotNull { slot, id ->
+                if (id > 0) DisplayedMove(id, pp[slot].takeIf { !isPcBoxHypothetical }) else null
             }
-            return attackerMoves?.filter { it > 0 }.orEmpty()
         }
 
         /**

@@ -532,6 +532,7 @@ object Gen12CalcInputs {
             minDamage = min,
             maxDamage = max,
             range = rolls,
+            damageRolls = rolls,
             desc = result.optString("desc", ""),
             moveName = operands.moveName,
             moveCategory = result.optString("moveCategory", ""),

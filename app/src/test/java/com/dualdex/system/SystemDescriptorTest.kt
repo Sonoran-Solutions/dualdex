@@ -239,6 +239,34 @@ class SystemDescriptorTest {
     }
 
     @Test
+    fun lastNameSegmentKeepsColonsThatBelongToTheFileName() {
+        val name = "Pokemon FireRed: Rocket Edition.gba"
+        val encoded = "Pokemon%20FireRed%3A%20Rocket%20Edition.gba"
+        for (source in listOf(
+            name,
+            "/sd/ROMs/$name",
+            "C:\\roms\\$name",
+            "primary:$name",
+            "primary:ROMs/$name",
+            "file:///sd/ROMs/$encoded",
+            "content://prov/document/primary%3A$encoded",
+            "content://prov/document/primary%3AROMs%2F$encoded",
+            "content://prov/document/1A2B-3C4D%3A$encoded",
+            "content://prov/document/raw%3A%2Fstorage%2F$encoded",
+            "content://prov/tree/primary%3AROMs/document/primary%3AROMs%2F$encoded?inline=1",
+            "content://prov/document/$encoded"
+        )) {
+            assertEquals(source, name, SystemDescriptor.lastNameSegment(source))
+        }
+        // Only a SAF document id has a volume; elsewhere the text before ':' is part of the name.
+        assertEquals("FireRed:Rocket.gba", SystemDescriptor.lastNameSegment("content://prov/roms/FireRed%3ARocket.gba"))
+        assertEquals("Red.gb", SystemDescriptor.lastNameSegment("content://prov/document/primary%3ARed.gb"))
+        assertEquals("1234", SystemDescriptor.lastNameSegment("content://prov/document/msf%3A1234"))
+        assertNull(SystemDescriptor.lastNameSegment("content://prov/document/primary%3A"))
+        assertNull(SystemDescriptor.lastNameSegment("content://prov/"))
+    }
+
+    @Test
     fun decodePercentEscapesIsSafeForLiteralPercentPlusAndUtf8() {
         assertEquals("Pokemon 100%.gba", SystemDescriptor.decodePercentEscapes("Pokemon 100%.gba"))
         assertEquals("Crystal+.gbc", SystemDescriptor.decodePercentEscapes("Crystal+.gbc"))

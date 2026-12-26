@@ -4,6 +4,7 @@ import android.net.FakeUri
 import android.net.Uri
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibilityStatus
+import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.settings.SettingsManager
 import com.dualdex.system.SystemDescriptor
@@ -277,6 +278,95 @@ class RomSessionSystemRoutingTest {
         val success = result as SwitchResult.Success
         assertEquals(RomHackProfile.UNSUPPORTED.id, success.profile.id)
         assertEquals("Pokemon Unbound FireRed", success.identity.displayName)
+    }
+
+    @Test
+    fun pickerOpenedNextWaveHacksAreRecognizedByTheirSourceFileName() = runBlocking {
+        val profiles = profilesFromAssets()
+        val files = mapOf(
+            "run_and_bun" to "Pokemon Run & Bun v1.07.gba",
+            "inflamed_red" to "Pokemon Inflamed Red.gba",
+            "inclement_emerald" to "Pokemon Inclement Emerald 1.13.gba",
+            "firered_rocket_edition" to "Pokemon FireRed Rocket Edition.gba",
+            "firered_omega" to "Pokemon FireRed Omega.gba"
+        )
+        for ((id, name) in files) {
+            val emerald = profiles.single { it.id == id }.baseGame == "Emerald"
+            val vanillaName = if (emerald) "Pokemon Emerald" else "Pokemon FireRed"
+            // 2 KiB stands for any non-retail (expanded) size; 16 MiB is a retail-size patch.
+            for (length in listOf(2048, RomHackDetector.RETAIL_ROM_SIZE.toInt())) {
+                val bytes = ByteArray(length)
+                (if (emerald) "POKEMON EMERBPEE" else "POKEMON FIREBPRE").toByteArray(Charsets.US_ASCII).copyInto(bytes, 0xA0)
+                // Distinct bytes, so every ROM has its own unknown hash.
+                name.toByteArray().copyInto(bytes, 0x100)
+                val sha = RomIdentity.calculateSha256(bytes).lowercase()
+                val uri = FakeUri("content://com.android.providers.downloads.documents/document/msf%3A1234")
+                fun open(title: String?) = runBlocking {
+                    saveStateManager.activeIdentity = null // A fresh app start: no game is running.
+                    resolvingManager(name) { ByteArrayInputStream(bytes) }.switchRom(uri, profiles, preferredTitle = title)
+                }
+
+                val picked = open(null)
+                assertTrue("$name: $picked", picked is SwitchResult.Success)
+                val success = picked as SwitchResult.Success
+                assertEquals("$name $length", id, success.profile.id)
+                // Cache and save identity are what they were before the source name was consulted.
+                assertTrue(cacheNames().contains("$sha.gba"))
+                assertEquals(sha, success.identity.storageKey)
+                assertEquals(vanillaName, success.identity.displayName)
+                assertEquals(RomIdentity.create(sha, vanillaName).legacyStorageKey, success.identity.legacyStorageKey)
+
+                // Continue reopens it under the stored title, which names only the base game.
+                val continued = open(settingsManager.lastPlayedRomTitle)
+                assertEquals("$name $length", id, (continued as SwitchResult.Success).profile.id)
+                assertEquals(vanillaName, continued.identity.displayName)
+                assertEquals(id, (open(" ") as SwitchResult.Success).profile.id)
+            }
+        }
+    }
+
+    @Test
+    fun encodedDocumentUrisKeepColonsInsideTheFileName() = runBlocking {
+        val profiles = profilesFromAssets()
+        val bytes = fireRedLookingBytes()
+        val documents = "content://com.android.externalstorage.documents"
+        for (address in listOf(
+            "$documents/document/primary%3AROMs%2FPokemon%20FireRed%3A%20Rocket%20Edition.gba",
+            "$documents/document/primary%3APokemon%20FireRed%3A%20Rocket%20Edition.gba",
+            "$documents/tree/primary%3AROMs/document/primary%3AROMs%2FPokemon%20FireRed%3A%20Rocket%20Edition.gba"
+        )) {
+            // The picker supplies no title; Continue supplies the stored base-game one.
+            for (title in listOf(null, "Pokemon FireRed")) {
+                saveStateManager.activeIdentity = null
+                // The real display-name lookup: the URI already names a ROM, so it is used as is.
+                val result = newManager { ByteArrayInputStream(bytes) }
+                    .switchRom(FakeUri(address), profiles, preferredTitle = title)
+                assertTrue("$address $title: $result", result is SwitchResult.Success)
+                val success = result as SwitchResult.Success
+                assertEquals("$address $title", "firered_rocket_edition", success.profile.id)
+                assertEquals("Pokemon FireRed", success.identity.displayName)
+            }
+        }
+    }
+
+    @Test
+    fun sourceFileNameNeverOverridesAHackTitleOrGrantsTrust() {
+        val profiles = profilesFromAssets()
+        val file = File(testBaseDir, "rom.gba").apply { writeBytes(fireRedLookingBytes()) }
+        fun detect(title: String?, source: String?) = RomSessionManager.detectSessionCompatibility(
+            file, SystemDescriptor.forSystem(SystemId.GBA), RomIdentity.calculateSha256(file), profiles, title, source
+        )
+
+        assertEquals("inflamed_red", detect("Pokemon Inflamed Red", "Pokemon FireRed Omega.gba").first.profile.id)
+        val omega = detect(null, "content://prov/document/primary%3AROMs%2FPokemon%20FireRed%20Omega.gba").first
+        assertEquals("firered_omega", omega.profile.id)
+        assertEquals(RomCompatibilityStatus.RECOGNIZED_UNVERIFIED, omega.status)
+        assertFalse(omega.mayReadLiveMemory)
+        assertEquals("firered_rocket_edition", detect(null, "Pokemon FireRed: Rocket Edition.gba").first.profile.id)
+        // A folder name, a plain base-game name or no name at all changes nothing.
+        for (source in listOf("/sd/Pokemon FireRed Omega/rom.gba", "Pokemon FireRed.gba", "content://prov/document/msf%3A1", null)) {
+            assertEquals("$source", detect(null, null), detect(null, source))
+        }
     }
 
     @Test

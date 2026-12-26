@@ -139,7 +139,7 @@ data class SystemDescriptor(
 
         /**
          * The system for a file name, path, or URI string, decided only by the text after the
-         * last `.` of the last `/`-, `\`-, or `:`-separated segment. For URI strings (containing
+         * last `.` of its last name segment (see [lastNameSegment]). For URI strings (containing
          * `://`) the `?query` and `#fragment` are dropped first; valid `%XX` UTF-8 escapes are then
          * decoded, so an encoded SAF document id such as `primary%3AROMs%2F.gbc` is judged by its
          * real name. Names without an extension, including dotfiles whose only dot is the leading
@@ -153,16 +153,24 @@ data class SystemDescriptor(
         }
 
         /**
-         * The decoded, trimmed last name segment of a file name, path, or URI string (see
-         * [fromFilename]), or null when there is none.
+         * The decoded, trimmed last name segment of a file name, path, or URI string, or null when
+         * there is none. Segments are separated by `/` or `\`. A `:` belongs to the file name
+         * (`Pokemon FireRed: Rocket Edition.gba`), except when it ends the volume of a SAF document
+         * id that has no folder (`primary:Red.gb`). Text that is not a URI is treated as such an id
+         * when it starts with a volume-like word, so use a provider's bare display name directly.
          */
         fun lastNameSegment(filename: String?): String? {
             var text = filename?.trim()
             if (text.isNullOrEmpty()) return null
             if (text.contains("://")) text = stripUriQueryAndFragment(text)
-            val decoded = decodePercentEscapes(text)
-            val segment = decoded.substring(decoded.lastIndexOfAny(NAME_SEPARATORS) + 1).trim()
-            return segment.ifEmpty { null }
+            val isUri = text.contains("://")
+            val parent = if (isUri) text.substringBeforeLast('/') else ""
+            // Split a URI before decoding: an encoded `/` is inside the document id, not the URI path.
+            val decoded = decodePercentEscapes(if (isUri) text.substringAfterLast('/') else text).trim()
+            val nameStart = decoded.lastIndexOfAny(NAME_SEPARATORS) + 1
+            val mayHaveVolume = nameStart == 0 && (!isUri || SAF_ID_PARENTS.any { parent.endsWith(it) })
+            val name = decoded.substring(nameStart)
+            return (if (mayHaveVolume) name.replaceFirst(VOLUME_PREFIX, "") else name).trim().ifEmpty { null }
         }
 
         /** [uri] without its `?query` and `#fragment`. Only meaningful for URI strings. */
@@ -206,7 +214,11 @@ data class SystemDescriptor(
             return out.toString()
         }
 
-        private val NAME_SEPARATORS = charArrayOf('/', '\\', ':')
+        private val NAME_SEPARATORS = charArrayOf('/', '\\')
+        private val SAF_ID_PARENTS = listOf("/document", "/tree")
+
+        /** `primary:`, `1A2B-3C4D:`, `msf:`. A volume has no spaces, unlike most titles before a `:`. */
+        private val VOLUME_PREFIX = Regex("^[^\\s:]+:")
         private val QUERY_OR_FRAGMENT = charArrayOf('?', '#')
 
         private fun isEscapeAt(text: String, index: Int): Boolean =

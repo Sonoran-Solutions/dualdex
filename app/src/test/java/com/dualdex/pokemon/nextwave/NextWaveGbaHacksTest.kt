@@ -185,9 +185,12 @@ class NextWaveGbaHacksTest {
     @Test
     fun `adding the hacks changes no detection result for the existing profiles`() {
         val existing = profiles - nextWave.toSet()
-        val (gameBoy, gba) = existing.partition { it.id.startsWith("gb_") || it.id.startsWith("gbc_") }
+        val gba = existing.filter { it.systemId == "gba" }
+        val gameBoy = existing.filter { it.systemId == "gb" || it.systemId == "gbc" }
+        val nds = existing.filter { it.systemId == "nds" }
         assertEquals(17, gba.size)
         assertEquals(9, gameBoy.size)
+        assertEquals(13, nds.size)
         val names = existing.flatMap { it.headerTitles + it.name } + listOf(
             "rom.gba", "Pokemon - FireRed Version (USA).gba", "Pokemon - Emerald Version (USA, Europe).gba",
             "Pokemon Team Rocket Edition.gba", "Pokemon Omega Ruby.gba", "Pokemon Radical Red 4.1.gba", ""

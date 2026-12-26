@@ -9,6 +9,7 @@ import com.dualdex.pokemon.GbaGame
 import com.dualdex.pokemon.nextwave.NextWaveHackCatalog
 import com.dualdex.pokemon.rowe.RoweDataPack
 import com.dualdex.pokemon.unbound.UnboundDataPack
+import com.dualdex.system.SystemId
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -142,7 +143,8 @@ class RomHackProfileTest {
         )
         // Hacks with no verified memory layout select no native layout at all (GAME_UNKNOWN).
         val unverifiedScaffolds = NextWaveHackCatalog.hacks.map { it.profileId }.toSet()
-        val profiles = loadBundledProfiles()
+        // DS profiles have no GBA layout ID; ndsProfilesDeclareTheirSystemGameCodesAndNothingVerified covers them.
+        val profiles = loadBundledProfiles().filter { it.system != SystemId.NDS }
         val nativeIds = nativeGameIds()
 
         val reservedWave2NativeIds = emptyMap<String, Int>()
@@ -160,7 +162,7 @@ class RomHackProfileTest {
             assertEquals("${game.name} Kotlin/native mapping", nativeIds.getValue("GAME_${game.name}"), game.id)
         }
         // Game Boy profiles have no layout in the GBA reader, so they must keep GAME_UNKNOWN (0).
-        val (gameBoyProfiles, gbaProfiles) = profiles.partition { it.id.startsWith("gb_") || it.id.startsWith("gbc_") }
+        val (gameBoyProfiles, gbaProfiles) = profiles.partition { it.system != SystemId.GBA }
         assertEquals(9, gameBoyProfiles.size)
         gameBoyProfiles.forEach { assertEquals("${it.id} profile gameId", 0, it.gameId) }
         assertEquals(expectedGames.keys + activeCustomNativeIds.keys + unverifiedScaffolds, gbaProfiles.map { it.id }.toSet())
@@ -715,7 +717,7 @@ class RomHackProfileTest {
         val profilesDir = File(repositoryRoot(), "app/src/main/assets/profiles")
         val loaded = ProfileLoader.loadAllProfilesValidated(profilesDir)
         assertTrue("Unexpected profile load failures: ${loaded.failures}", loaded.failures.isEmpty())
-        assertEquals(31, loaded.profiles.size)
+        assertEquals(44, loaded.profiles.size)
         loaded.profiles.forEach { profile ->
             assertEquals("${profile.id} schemaVersion", RomHackProfile.CURRENT_SCHEMA_VERSION, profile.schemaVersion)
         }
@@ -743,7 +745,30 @@ class RomHackProfileTest {
                 "gb_red", "gb_blue", "gb_yellow", "gbc_gold", "gbc_silver", "gbc_crystal",
                 "gbc_polished_crystal", "gbc_crystal_clear", "gbc_prism"
             ),
-            loaded.profiles.filterNot { it.isVerified }.map { it.id }.toSet()
+            loaded.profiles.filterNot { it.isVerified || it.system == SystemId.NDS }.map { it.id }.toSet()
         )
+    }
+
+    @Test
+    fun ndsProfilesDeclareTheirSystemGameCodesAndNothingVerified() {
+        val expected = mapOf(
+            "nds_diamond" to listOf("ADAE"), "nds_pearl" to listOf("APAE"), "nds_platinum" to listOf("CPUE"),
+            "nds_heartgold" to listOf("IPKE"), "nds_soulsilver" to listOf("IPGE"),
+            "nds_black" to listOf("IRBO"), "nds_white" to listOf("IRAO"),
+            "nds_black2" to listOf("IREO"), "nds_white2" to listOf("IRDO"),
+            "nds_renegade_platinum" to listOf("CPUE"), "nds_platinum_kaizo" to listOf("CPUE"),
+            "nds_sacred_gold_storm_silver" to listOf("IPKE", "IPGE"),
+            "nds_blaze_black2_volt_white2_redux" to listOf("IREO", "IRDO")
+        )
+        val nds = ProfileLoader.loadAllProfilesValidated(File(repositoryRoot(), "app/src/main/assets/profiles"))
+            .profiles.filter { it.system == SystemId.NDS }
+        assertEquals(expected, nds.associate { it.id to it.gameCodes })
+        nds.forEach { profile ->
+            assertFalse(profile.id, profile.isVerified || profile.memoryLayoutVerified)
+            assertFalse(profile.id, profile.battleStateReadVerified || profile.battleUiVerified)
+            assertTrue(profile.id, profile.sha256Hashes.isEmpty())
+            assertEquals("${profile.id} has no GBA layout", 0, profile.gameId)
+            assertEquals(profile.id, 0L, profile.playerPartyOffset + profile.enemyPartyOffset)
+        }
     }
 }

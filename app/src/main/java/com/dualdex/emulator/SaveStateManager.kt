@@ -21,6 +21,7 @@ import com.dualdex.emulator.storage.SaveWriteResult
 import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.settings.SettingsManager
 import com.dualdex.settings.StorageSchemaMigration
+import com.dualdex.system.SystemId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -543,7 +544,7 @@ open class SaveStateManager(
     private fun writeThumbnail(identity: RomIdentity, slotIndex: Int) {
         if (context == null) return
         try {
-            val buffer = java.nio.ByteBuffer.allocateDirect(512 * 512 * 4)
+            val buffer = java.nio.ByteBuffer.allocateDirect(CoreVideoGeometry.MAX_FRAME_BYTES)
             val meta = IntArray(4) // width, height, pitch, pixelFormat
             if (!coreCoordinator.getVideoFrame(buffer, meta)) return
             val (w, h, pitch, fmt) = meta.toList()
@@ -1287,6 +1288,11 @@ open class SaveStateManager(
             Log.e(TAG, "Refusing battery save flush for ${identity.storageKey}: $reason")
             return SaveWriteResult.Failure(reason)
         }
+        // DS homebrew and some cards have no save memory. Reporting that as a failed flush would
+        // keep the player from ever leaving the game, since a switch or close aborts on failure.
+        if (coreCoordinator.activeSystem == SystemId.NDS && coreCoordinator.getSaveRamSize() == 0L) {
+            return SaveWriteResult.Success(canonicalWritten = false, mirrorStatus = MirrorStatus.UNAVAILABLE)
+        }
 
         val stagingFile = getStagingFile(identity, "battery.sav")
         val flushed = nativeFlushSaveRam(stagingFile.absolutePath)
@@ -1370,7 +1376,7 @@ open class SaveStateManager(
         val initialStatus: MirrorStatus
         synchronized(globalSaveLock) {
             val canonicalResult = flushBatterySaveCanonicalOnlyLocked(identity)
-            if (canonicalResult !is SaveWriteResult.Success) {
+            if (canonicalResult !is SaveWriteResult.Success || !canonicalResult.canonicalWritten) {
                 return canonicalResult
             }
 

@@ -27,8 +27,7 @@ import com.dualdex.DisplayDescriptor
 import com.dualdex.adaptive.ExternalMonitorRole
 import com.dualdex.battle.BattleInteractionPolicy
 import com.dualdex.companion.CompanionViewModel
-import com.dualdex.emulator.CoreLocator
-import com.dualdex.emulator.CoreProvenance
+import com.dualdex.emulator.BundledCoreProvenance
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.ShaderFilter
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +45,7 @@ import com.dualdex.settings.RewindHotkey
 import com.dualdex.settings.SettingsManager
 import com.dualdex.settings.TouchOverlayMode
 import com.dualdex.settings.TriggerShortcutMode
+import com.dualdex.system.SystemId
 
 /**
  * Redesigned Settings screen adhering to the Quiet Handheld Companion design system.
@@ -202,26 +202,24 @@ class SettingsScreenView(
     }
 
     private val coreCacheLock = Any()
-    private var cachedCoreKey: String? = null
-    private var cachedCoreSummary: String? = null
+    private val coreSummaries = mutableMapOf<String, String>()
 
-    private fun resolveCoreVersionSummary(coreFile: java.io.File?, cpuAbi: String): String {
+    /** Provenance of the core that plays [system]; of both bundled cores when no game is loaded. */
+    private fun resolveCoreVersionSummary(system: SystemId?, cpuAbi: String): String =
+        BundledCoreProvenance.diagnosticsSummary(context.applicationInfo?.nativeLibraryDir, system, cpuAbi) { played, file ->
+            cachedCoreSummary(played, file, cpuAbi)
+        }
+
+    /** Hashing a core takes a while, so each file is summarized once. */
+    private fun cachedCoreSummary(system: SystemId, coreFile: java.io.File?, cpuAbi: String): String {
         val key = if (coreFile != null && coreFile.isFile) {
             "${coreFile.absolutePath}|${coreFile.length()}|${coreFile.lastModified()}|$cpuAbi"
         } else {
-            "missing|$cpuAbi"
+            "missing|$system|$cpuAbi"
         }
-        synchronized(coreCacheLock) {
-            val existing = cachedCoreSummary
-            if (cachedCoreKey == key && existing != null) {
-                return existing
-            }
-        }
-        val computed = CoreProvenance.diagnosticsSummaryForFile(coreFile, cpuAbi)
-        synchronized(coreCacheLock) {
-            cachedCoreKey = key
-            cachedCoreSummary = computed
-        }
+        synchronized(coreCacheLock) { coreSummaries[key] }?.let { return it }
+        val computed = BundledCoreProvenance.summaryForFile(system, coreFile, cpuAbi)
+        synchronized(coreCacheLock) { coreSummaries[key] = computed }
         return computed
     }
 
@@ -245,7 +243,6 @@ class SettingsScreenView(
         val profile = viewModel.activeProfile.value
         val hasActiveRom = identity != null
         val cpuAbi = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().ifBlank { "unknown" }
-        val locatedCoreFile = CoreLocator.locate(context.applicationInfo?.nativeLibraryDir)
         val romTitle = if (hasActiveRom) {
             DiagnosticsFormatter.selectSafeRomTitle(
                 headerTitle = viewModel.activeRomHeaderTitle.value,
@@ -284,7 +281,7 @@ class SettingsScreenView(
                 moveTileDamage = viewModel.isMoveTileDamageShown.value,
                 moveTileEffectiveness = viewModel.isMoveTileEffectivenessShown.value
             ),
-            coreVersion = resolveCoreVersionSummary(locatedCoreFile, cpuAbi),
+            coreVersion = resolveCoreVersionSummary(viewModel.coreCoordinator.activeSystem, cpuAbi),
             activeRomTitle = romTitle
         )
     }
@@ -299,9 +296,8 @@ class SettingsScreenView(
         scope.launch { viewModel.runtimeRomTrust.collectLatest { syncHardcoreAndPolicyStatus() } }
         scope.launch {
             val cpuAbi = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().ifBlank { "unknown" }
-            val nativeLibDir = context.applicationInfo?.nativeLibraryDir
             val resolved = withContext(Dispatchers.IO) {
-                resolveCoreVersionSummary(CoreLocator.locate(nativeLibDir), cpuAbi)
+                resolveCoreVersionSummary(system = null, cpuAbi = cpuAbi)
             }
             coreAttributionTv.text = AboutSectionSummary.build(
                 versionName = BuildInfo.versionName,

@@ -5,6 +5,7 @@ import com.dualdex.calculator.CalcAuthorizedExecution
 import com.dualdex.calculator.CalcFieldInput
 import com.dualdex.calculator.CalcGen12Badges
 import com.dualdex.calculator.CalcGen12Participant
+import com.dualdex.calculator.CalcGen45Participant
 import com.dualdex.calculator.CalcHnsLiveBattleState
 import com.dualdex.calculator.CalcHnsRuntimeRules
 import com.dualdex.calculator.CalcInputField
@@ -274,6 +275,10 @@ class NextWaveGbaHacksTest {
             "item out of domain" to { it.copy(itemOutOfDomain = true) },
             "unknown field" to { it.copy(unknownFields = listOf(CalcInputField.ABILITY)) },
             "party record" to { it.copy(unbound = CalcUnboundParticipant(373, stats, 170)) },
+            "DS battler" to { it.copy(gen45 = CalcGen45Participant(isBattler = true)) },
+            "DS substitute" to {
+                it.copy(gen45 = CalcGen45Participant(blockers = setOf(CalcLimitation.GEN45_SUBSTITUTE_UP)))
+            },
             "Game Boy battle stats" to { it.copy(gen12 = CalcGen12Participant(finalStats = StatBlock(atk = 150))) },
             "Game Boy badges" to { it.copy(gen12 = CalcGen12Participant(badges = CalcGen12Badges())) },
             "Game Boy conflict" to {
@@ -323,6 +328,7 @@ class NextWaveGbaHacksTest {
     fun `a limitation only a live read can produce is refused as live evidence`() {
         val live = CalcLimitation.values().filter { it.describesLiveRead }
         assertTrue(CalcLimitation.GEN12_LIVE_FIELD_UNREAD in live)
+        assertTrue(CalcLimitation.GEN45_LIVE_EFFECTS_UNREAD in live)
         assertTrue(CalcLimitation.VANILLA_LIVE_BADGE_BOOST_UNREAD in live)
         assertTrue(CalcLimitation.UNBOUND_PARTY_OPERANDS_ASSUMED in live)
         for (profile in nextWave) for (marker in live) {
@@ -337,6 +343,10 @@ class NextWaveGbaHacksTest {
             CalcLimitation.GEN12_ESTIMATED_ENGINE,
             CalcLimitation.GEN12_BADGE_BOOST_UNOBSERVED,
             CalcLimitation.GEN12_FIRST_USE_POWER_ASSUMED,
+            CalcLimitation.GEN45_ESTIMATED_ENGINE,
+            CalcLimitation.GEN45_HACK_DATA_NOT_INCLUDED,
+            CalcLimitation.GEN45_FAIRY_VALUES_ASSUMED,
+            CalcLimitation.GEN45_ABILITY_NOT_SET,
             CalcLimitation.UNBOUND_CFRU_SOURCE_APPROXIMATE,
             CalcLimitation.VANILLA_GEN3_HACK_ESTIMATED,
             CalcLimitation.TIER_B_ESTIMATED_ENGINE,

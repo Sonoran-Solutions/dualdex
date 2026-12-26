@@ -26,6 +26,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -53,7 +54,9 @@ open class RomSessionManager(
     private val customStreamOpener: ((Uri) -> java.io.InputStream?)? = null,
     runtimeTableConfigs: Map<String, RuntimeRomTableConfig> = emptyMap(),
     iconTableSpecs: Map<String, RomIconTableSpec> = emptyMap(),
-    regionMapSpecs: Map<String, Map<RegionId, RegionMapGraphicsSpec>> = emptyMap()
+    regionMapSpecs: Map<String, Map<RegionId, RegionMapGraphicsSpec>> = emptyMap(),
+    /** Where the bundled cores live; host tests without a [context] name their own or have none. */
+    private val nativeLibDir: File? = context?.applicationInfo?.nativeLibraryDir?.let(::File)
 ) {
     // Layout addresses belong to a specific build. Header/profile heuristics supply no spec.
     private val runtimeTableConfigs = runtimeTableConfigs.mapKeys { it.key.lowercase() }
@@ -227,6 +230,12 @@ open class RomSessionManager(
                     )
                 }
                 val isGba = targetSystem.id == SystemId.GBA
+                val isNds = targetSystem.id == SystemId.NDS
+                // The startup core plays GBA, GB and GBC, so only NDS depends on finding its own.
+                val coreFile = CoreLocator.locate(nativeLibDir, targetSystem.id)
+                if (isNds && coreFile == null) {
+                    return@withLock SwitchResult.Failure(UserFacingErrorMapper.missingNdsCore())
+                }
 
                 // 1. Prepare new ROM in cache before touching running session
                 val tmpIncoming = File(romCacheDir, "incoming_${System.currentTimeMillis()}.tmp")
@@ -275,10 +284,11 @@ open class RomSessionManager(
                     )
                 }
 
+                val incomingDigest = MessageDigest.getInstance("SHA-256")
                 val bytesCopied = try {
                     inputStream.use { input ->
                         outputStream.use { output ->
-                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            val buffer = ByteArray(RomIdentity.HASH_CHUNK_BYTES)
                             var total = 0L
                             while (true) {
                                 val read = try {
@@ -293,6 +303,7 @@ open class RomSessionManager(
                                 } catch (e: Exception) {
                                     throw LocalCacheWriteException(e)
                                 }
+                                incomingDigest.update(buffer, 0, read)
                                 total += read
                             }
                             output.flush()
@@ -351,11 +362,7 @@ open class RomSessionManager(
                     )
                 }
 
-                val hash = RomIdentity.calculateSha256(tmpIncoming)
-                if (hash.isEmpty() || hash.length != 64) {
-                    if (tmpIncoming.exists()) tmpIncoming.delete()
-                    return@withLock SwitchResult.Failure(UserFacingErrorMapper.invalidRom())
-                }
+                val hash = with(RomIdentity) { incomingDigest.hexDigest() }
 
                 val cachedRomFile = File(romCacheDir, cachedRomFileName(hash, sourceDisplayName, identifierStr))
                 if (!cachedRomFile.exists() || cachedRomFile.length() != incomingLength) {
@@ -391,7 +398,8 @@ open class RomSessionManager(
                 if (!cachedRomFile.exists() || cachedRomFile.length() != incomingLength) {
                     return@withLock SwitchResult.Failure(UserFacingErrorMapper.romCacheWriteFailed())
                 }
-                val finalHash = RomIdentity.calculateSha256(cachedRomFile)
+                val cachedIdentity = RomIdentity.fromFile(cachedRomFile)
+                val finalHash = cachedIdentity.sha256
                 if (!finalHash.equals(hash, ignoreCase = true)) {
                     return@withLock SwitchResult.Failure(UserFacingErrorMapper.romCacheWriteFailed())
                 }
@@ -400,7 +408,10 @@ open class RomSessionManager(
                     cachedRomFile, targetSystem, finalHash, loadedProfiles, preferredTitle, sourceDisplayName
                 )
                 val profile = detection.profile
-                val newIdentity = RomIdentity.fromFile(cachedRomFile, gameTitle)
+                val newIdentity = cachedIdentity.copy(
+                    displayName = gameTitle.ifBlank { cachedIdentity.displayName }
+                )
+                val raHash = if (isNds) NdsRetroAchievementsHash.compute(cachedRomFile).orEmpty() else newIdentity.md5
 
                 if (!newIdentity.isValid || !newIdentity.sha256.equals(finalHash, ignoreCase = true) ||
                     !detection.sha256.equals(finalHash, ignoreCase = true)
@@ -469,8 +480,14 @@ open class RomSessionManager(
                         coreCoordinator.clearAudio()
 
                         publishCoreDirectories()
+                        if (coreFile != null && !coreCoordinator.ensureCore(coreFile.absolutePath)) {
+                            Log.e(TAG, "Failed to load ${coreFile.name} for ${targetSystem.shortName}")
+                            switchFailureReason =
+                                if (isNds) UserFacingErrorMapper.missingNdsCore() else UserFacingErrorMapper.missingCore()
+                            return@executeExclusive false
+                        }
                         val ok = coreCoordinator.loadVerifiedRom(
-                            cachedRomFile.absolutePath, newIdentity, targetSystem.id
+                            cachedRomFile.absolutePath, newIdentity, targetSystem.id, raHash
                         )
                         if (!ok) {
                             Log.e(TAG, "Core failed to load ROM: ${cachedRomFile.absolutePath}")
@@ -557,7 +574,7 @@ open class RomSessionManager(
                     return@withLock SwitchResult.Failure(
                         UserFacingErrorMapper.sanitizeUserMessage(
                             switchFailureReason,
-                            UserFacingErrorMapper.invalidRom()
+                            if (isNds) UserFacingErrorMapper.invalidNdsRom() else UserFacingErrorMapper.invalidRom()
                         )
                     )
                 }
@@ -716,8 +733,8 @@ open class RomSessionManager(
          * document picker, and reopening it from Continue under its stored title. The session title
          * never comes from a GBA source name, so save identity stays the same.
          *
-         * Game Boy sessions match only Game Boy profiles by hash or source name. They keep
-         * [preferredTitle] or the source title regardless of the detected profile.
+         * Game Boy sessions match by hash or source name, DS sessions by hash or game code
+         * and source name. Both keep [preferredTitle] or the source title regardless of the detected profile.
          */
         internal fun detectSessionCompatibility(
             cachedRomFile: File,
@@ -741,8 +758,15 @@ open class RomSessionManager(
             val sourceName = sourceFileName(sourceDisplayName)
             val sourceTitle = sourceTitleStem(sourceDisplayName)
             val requestedTitle = preferredTitle?.takeIf { it.isNotBlank() }
+            val header = if (system.id == SystemId.NDS) {
+                runCatching {
+                    val bytes = ByteArray(com.dualdex.library.RomInfo.HEADER_SIZE)
+                    java.io.DataInputStream(cachedRomFile.inputStream()).use { it.readFully(bytes) }
+                    bytes
+                }.getOrNull()
+            } else null
             val detection = RomHackDetector.detectCompatibilityFromBytes(
-                headerBytes = ByteArray(0),
+                headerBytes = header ?: ByteArray(0),
                 sha256 = sha256,
                 profiles = loadedProfiles,
                 fileName = sourceName ?: requestedTitle.orEmpty(),

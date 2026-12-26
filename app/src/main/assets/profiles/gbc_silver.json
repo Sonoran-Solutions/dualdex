@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "systemId": "gbc",
   "id": "gbc_silver",
   "name": "Pokemon Silver Version",
   "baseGame": "Silver",

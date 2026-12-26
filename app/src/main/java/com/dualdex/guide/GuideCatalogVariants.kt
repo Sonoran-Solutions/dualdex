@@ -240,7 +240,7 @@ internal object GuideCatalogVariants {
         boss("$prefix.boss.league", null, "Elite Four & Champion", "Ever Grande City",
             "Five battles back to back: Dark, Ghost, Ice, Dragon, then a Steel-focused Champion. Bring Fire, Fighting, and Ground coverage and plenty of healing.",
             "Sidney (Dark, ace Absol Lv.49), Phoebe (Ghost, ace Dusclops Lv.51), Glacia (Ice, ace Walrein Lv.53), Drake (Dragon, ace Salamence Lv.55), Champion Steven (ace Metagross Lv.58; also Skarmory, Claydol, Aggron, Cradily, Armaldo). Level cap: Lv.58.",
-            58, setOf(359, 356, 365, 373, 376, 227, 344, 306, 346, 348))
+            58, setOf(359, 356, 365, 373, 376, 227, 344, 306, 346, 348), isLeague = true)
     )
 
     private fun rubySapphireTips(v: RubySapphire) = listOf(
@@ -334,7 +334,7 @@ internal object GuideCatalogVariants {
         boss("legacy.boss.league", null, "Elite Four & Champion", "Ever Grande City",
             "Five battles back to back: Dark, Ghost, Ice, Dragon, then a Steel-focused Champion. Each member brings off-type cover, so pack variety and healing.",
             "Sidney (Dark, ace Absol Lv.53), Phoebe (Ghost, ace Dusclops Lv.54), Glacia (Ice, ace Walrein Lv.55), Drake (Dragon, ace Salamence Lv.56), Champion Steven (ace Metagross Lv.58; also Skarmory, Claydol, Aggron, Cradily, Armaldo). Level cap: Lv.58.",
-            58, setOf(359, 356, 365, 373, 376, 227, 344, 306, 346, 348))
+            58, setOf(359, 356, 365, 373, 376, 227, 344, 306, 346, 348), isLeague = true)
     )
 
     private fun legacyEvolutions() = listOf(
@@ -443,7 +443,7 @@ internal object GuideCatalogVariants {
             boss("kaizo.boss.league", null, "Pokémon League", "Ever Grande City",
                 "Five battles back to back. Bring a full, varied team and every healing plan the rules allow.",
                 "Emerald's order is Dark, Ghost, Ice, Dragon, then the Champion. No reliable level cap is known for this stage. $KAIZO_NOTE",
-                null, emptySet())
+                null, emptySet(), isLeague = true)
         )
     }
 

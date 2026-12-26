@@ -100,6 +100,15 @@ class ThirdPartyNoticeIntegrityTest {
     }
 
     @Test
+    fun melonDsNoticeShipsItsCorrespondingSource() {
+        val asset = read(ASSET_NOTICES)
+        for (fragment in listOf("libmelondsds_libretro.so", "Corresponding Source (GPL-3.0 §6)")) {
+            assertNoticesContain(fragment, "GPL-3.0 core shipped in the APK")
+            assertTrue("$ASSET_NOTICES must contain `$fragment`", fragment in asset)
+        }
+    }
+
+    @Test
     fun quickJsSubmodulePinAndUrlMatch() {
         val gitmodules = read(GITMODULES)
         val section = requireNotNull(

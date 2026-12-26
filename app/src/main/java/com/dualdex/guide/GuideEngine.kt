@@ -67,8 +67,10 @@ class GuideRevealState {
  *
  * - HERE: entries matching [GuideLiveContext.areaName] first, then the rest alphabetically; with no
  *   match everything is alphabetical (pair with [guideAreaNote]).
- * - NEXT_BOSS: catalog order; done-ticks from badge bits (preferred) or badge count, and the first
- *   undone boss is the next boss. Without any badge data nothing is ticked or highlighted.
+ * - NEXT_BOSS: catalog order; done-ticks from badge bits (preferred) or badge count. The next boss is
+ *   the first one whose badge is missing, or the [GuideEntry.isLeagueMilestone] entry once all are won.
+ *   Story checkpoints are never next, because no badge tells whether they are done. Without any badge
+ *   data nothing is ticked or highlighted.
  * - EVOLUTIONS: entries for species in the current party first, then the rest in catalog order.
  * - Spoiler-safe: while a card is not at ANSWER, a title naming an unseen species is masked, and
  *   search never matches masked titles or answers that name unseen species.
@@ -98,10 +100,15 @@ fun buildCards(
         GuidePage.NEXT_BOSS, GuidePage.TIPS -> entries.map { it to false }
     }
 
-    val doneById = ordered.associate { (entry, _) -> entry.id to isBossDone(entry, context) }
+    val badgeEntries = entries.filter { it.badgeIndex != null }
+    val doneById = ordered.associate { (entry, _) ->
+        entry.id to isBossDone(entry, badgeEntries.indexOf(entry), context)
+    }
     val hasBadgeData = context.badgeBits != null || context.badgeCount != null
     val nextBossId = if (page == GuidePage.NEXT_BOSS && hasBadgeData) {
-        ordered.firstOrNull { (entry, _) -> doneById[entry.id] != true }?.first?.id
+        val next = badgeEntries.firstOrNull { doneById[it.id] != true }
+            ?: entries.firstOrNull { it.isLeagueMilestone }
+        next?.id
     } else null
 
     val foldedQuery = foldText(query)
@@ -138,11 +145,12 @@ fun guideAreaNote(context: GuideLiveContext): String? {
     return if (areas.any { matchesArea(it, context.areaName) }) null else GUIDE_AREA_UNAVAILABLE_NOTE
 }
 
-internal fun isBossDone(entry: GuideEntry, context: GuideLiveContext): Boolean {
+/** [gymOrder] is the entry's place among badge entries, which is not always its badge bit (Platinum). */
+private fun isBossDone(entry: GuideEntry, gymOrder: Int, context: GuideLiveContext): Boolean {
     val index = entry.badgeIndex ?: return false
     if (entry.page != GuidePage.NEXT_BOSS || index !in 0..31) return false
     context.badgeBits?.let { return ((it ushr index) and 1) == 1 }
-    context.badgeCount?.let { return index < it }
+    context.badgeCount?.let { return gymOrder < it }
     return false
 }
 

@@ -1,6 +1,8 @@
 package com.dualdex.pokemon
 
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
+import com.dualdex.pokemon.nds.Gen4DataPack
+import com.dualdex.pokemon.nds.Gen5DataPack
 import com.dualdex.pokemon.rowe.RoweDataPack
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.pokemon.unbound.UnboundSpeciesTable
@@ -348,7 +350,10 @@ internal object UnverifiedDataPack : GameDataPack {
 }
 
 object GameDataPackRegistry {
-    private val exactPackIds = setOf("hns_2_0_5", "heart_and_soul", "hns", "unbound_exact", "gen1_rby", "gen2_gsc")
+    private val exactPackIds = setOf(
+        "hns_2_0_5", "heart_and_soul", "hns", "unbound_exact", "gen1_rby", "gen2_gsc",
+        Gen4DataPack.id, Gen5DataPack.id
+    )
     /** Game Boy engines: no GBA-era pack describes them, so only an explicit pack id may supply data. */
     private val gameBoyEngines = setOf("gen 1", "gen 2", "polished crystal", "prism")
     private val sha256Format = Regex("[0-9a-f]{64}")
@@ -446,6 +451,8 @@ object GameDataPackRegistry {
                 "hns_2_0_5", "heart_and_soul", "hns" -> HeartAndSoul205DataPack
                 "unbound_exact" -> UnboundDataPack
                 "rowe_2_1_9_1" -> RoweDataPack
+                Gen4DataPack.id -> Gen4DataPack
+                Gen5DataPack.id -> Gen5DataPack
                 "modern", "modern_cfru", "cfru" -> ModernDataPack
                 "gen3_vanilla", "vanilla" -> Gen3VanillaDataPack
                 else -> gen12DataPackOrNull(customPackId) ?: Gen3VanillaDataPack

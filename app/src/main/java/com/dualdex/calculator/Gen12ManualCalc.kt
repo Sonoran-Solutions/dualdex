@@ -65,7 +65,7 @@ object Gen12ManualCalc {
     fun effectiveRuleset(
         picked: CalcRuleset?,
         activeProfile: com.dualdex.romhack.RomHackProfile
-    ): CalcRuleset? = picked ?: Gen12CalcInputs.rulesetFor(activeProfile)
+    ): CalcRuleset? = (picked ?: Gen12CalcInputs.rulesetFor(activeProfile))?.takeIf(Gen12CalcInputs::isGen12)
 
     fun speciesNames(ruleset: CalcRuleset): List<String> = names(ruleset) { getSpecies(it)?.name }
 

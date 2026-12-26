@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "systemId": "gb",
   "id": "gb_yellow",
   "name": "Pokemon Yellow Version",
   "baseGame": "Yellow",

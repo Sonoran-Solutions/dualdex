@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "systemId": "gbc",
   "id": "gbc_polished_crystal",
   "name": "Pokemon Polished Crystal",
   "baseGame": "Crystal",

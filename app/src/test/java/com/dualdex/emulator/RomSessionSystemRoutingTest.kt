@@ -2,6 +2,7 @@ package com.dualdex.emulator
 
 import android.net.FakeUri
 import android.net.Uri
+import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackDetector
@@ -133,7 +134,7 @@ class RomSessionSystemRoutingTest {
     }
 
     @Test
-    fun ndsFileFailsFastWithoutCopyingOrTouchingTheActiveGbaSession() = runBlocking {
+    fun ndsFileWithoutItsCoreFailsFastWithoutCopyingOrTouchingTheActiveGbaSession() = runBlocking {
         val manager = newManager()
         val activeSha = startActiveGbaSession(manager)
         val eventsBefore = bridge.events.toList()
@@ -145,7 +146,7 @@ class RomSessionSystemRoutingTest {
         val failure = result as SwitchResult.Failure
         assertFalse(failure.isAccessError)
         assertEquals(
-            "Nintendo DS (.nds) emulation is not supported by the bundled emulator core yet.",
+            UserFacingErrorMapper.missingNdsCore(),
             failure.reason
         )
         assertEquals("no bytes may be copied into the ROM cache", cacheBefore, cacheNames())
@@ -208,7 +209,7 @@ class RomSessionSystemRoutingTest {
     }
 
     @Test
-    fun opaqueSafUriResolvingToNdsIsRejectedBeforeOpeningOrUnloading() = runBlocking {
+    fun opaqueSafUriResolvingToNdsWithoutItsCoreIsRejectedBeforeOpeningOrUnloading() = runBlocking {
         val activeSha = startActiveGbaSession(newManager())
         val eventsBefore = bridge.events.toList()
         val cacheBefore = cacheNames()

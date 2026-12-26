@@ -37,6 +37,7 @@ class Gen12ProfileTest {
         assertTrue("${catalog.failures}", catalog.failures.isEmpty())
         assertEquals(all.toSet(), byId.keys.filter { it.startsWith("gb_") || it.startsWith("gbc_") }.toSet())
         for (id in all) {
+            assertEquals(id, if (id in gen1Retail) SystemId.GB else SystemId.GBC, byId.getValue(id).system)
             val raw = File(profilesDir, "$id.json").readText()
             val result = ProfileSchemaValidator.validateProfile(byId.getValue(id), raw, requireSchemaVersion = true)
             assertTrue("$id: ${result.errors}", result.isValid)
@@ -151,6 +152,20 @@ class Gen12ProfileTest {
             )
             assertEquals(extension, RomCompatibilityStatus.UNSUPPORTED, result.status)
         }
+    }
+
+    @Test
+    fun systemRatherThanProfileIdDeterminesHashCandidates() {
+        val red = byId.getValue("gb_red").copy(id = "renamed")
+        val hash = red.sha256Hashes.single()
+        val profiles = listOf(red.copy(id = "gb_decoy", system = SystemId.GBA), red)
+        fun exact(system: SystemId) = RomHackDetector.detectCompatibilityFromBytes(
+            ByteArray(192), hash, profiles, system = system
+        ).detectedProfile?.id
+        assertEquals("renamed", exact(SystemId.GB))
+        assertEquals("renamed", exact(SystemId.GBC))
+        assertEquals("gb_decoy", exact(SystemId.GBA))
+        assertNull(exact(SystemId.NDS))
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.dualdex.romhack
 
+import com.dualdex.system.SystemId
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -123,7 +124,7 @@ class ProfileSchemaValidatorTest {
             ?.sortedBy { it.name }
             ?: throw AssertionError("Profiles directory not found")
 
-        assertEquals(31, jsonFiles.size)
+        assertEquals(44, jsonFiles.size)
 
         for (file in jsonFiles) {
             val rawJson = file.readText()
@@ -140,9 +141,13 @@ class ProfileSchemaValidatorTest {
 
         val catalogLoad = ProfileLoader.loadAllProfilesValidated(profilesDir)
         assertTrue("Catalog load failures: ${catalogLoad.failures}", catalogLoad.failures.isEmpty())
-        assertEquals(31, catalogLoad.profiles.size)
-        assertEquals(31, catalogLoad.profiles.map { it.id }.toSet().size)
+        assertEquals(44, catalogLoad.profiles.size)
+        assertEquals(44, catalogLoad.profiles.map { it.id }.toSet().size)
 
+        assertEquals(
+            mapOf(SystemId.GBA to 22, SystemId.GB to 3, SystemId.GBC to 6, SystemId.NDS to 13),
+            catalogLoad.profiles.groupingBy { it.system }.eachCount()
+        )
         val allHashes = catalogLoad.profiles.flatMap { it.sha256Hashes }
         assertEquals(allHashes.size, allHashes.toSet().size)
 
@@ -197,6 +202,12 @@ class ProfileSchemaValidatorTest {
             val gdCfg = gdByNumericGameId[profile.gameId]
                 ?: throw AssertionError("${profile.id} (gameId=${profile.gameId}) has no matching gamedata/gen3 config")
 
+            val hashes = gdCfg.getJSONObject("signature").getJSONArray("sha256")
+            assertEquals(
+                "${profile.id} hashes vs gamedata",
+                (0 until hashes.length()).map { hashes.getString(it) }.sorted(),
+                profile.sha256Hashes.sorted()
+            )
             val resolvedFields = resolveGamedataFields(gdConfigs, gdCfg.getString("id"))
             val expectedPlayerOffset = extractGamedataPartyAddress(resolvedFields, "player")
             val expectedEnemyOffset = extractGamedataPartyAddress(resolvedFields, "enemy")
@@ -299,6 +310,60 @@ class ProfileSchemaValidatorTest {
     // ------------------------------------------------------------------
     // Trust & capability invariant checks (fail-closed)
     // ------------------------------------------------------------------
+
+    @Test
+    fun aVerifiedNdsProfileLoadsWithoutAGbaLayoutId() {
+        val files = File(repositoryRoot(), "app/src/main/assets/profiles")
+            .listFiles { file -> file.name.startsWith("nds_") }!!.sortedBy { it.name }
+        assertEquals(13, files.size)
+        fun verified(file: File, hash: String) = JSONObject(file.readText())
+            .put("sha256Hashes", listOf(hash)).put("isVerified", true).put("memoryLayoutVerified", true)
+            .put("battleStateReadVerified", true)
+
+        val catalog = files.withIndex().associate { (index, file) ->
+            file.name to verified(file, index.toString(16).repeat(64)).toString()
+        }
+        val loaded = ProfileLoader.loadAllProfilesValidated(catalog)
+        assertEquals("$loaded", files.map { it.nameWithoutExtension }.toSet(), loaded.profiles.map { it.id }.toSet())
+        assertTrue(loaded.profiles.all { it.memoryLayoutVerified && it.battleStateReadVerified && it.gameId == 0 })
+
+        // Everything else about a verified profile still holds, and a GBA one still needs its layout ID.
+        val platinum = files.single { it.name == "nds_platinum.json" }
+        fun refused(edit: JSONObject.() -> Unit) {
+            val json = verified(platinum, validShaA).apply(edit).toString()
+            assertTrue(json, ProfileLoader.loadAllProfilesValidated(mapOf("nds_platinum.json" to json)).profiles.isEmpty())
+        }
+        refused { put("gameId", 3) }
+        refused { put("sha256Hashes", emptyList<String>()) }
+        refused { put("isVerified", false) }
+        for (system in listOf("gba", "gb", "gbc")) refused { put("systemId", system).put("gameCodes", emptyList<String>()) }
+        assertInvalidWithCode(
+            ProfileSchemaValidator.validateProfile(baseValidProfile(gameId = 0, isVerified = true, memoryLayoutVerified = true)),
+            "MEMORY_LAYOUT_WITHOUT_GAME_ID"
+        )
+    }
+
+    @Test
+    fun identityOnlyVerificationNeedsAGameIdExceptOnNds() {
+        for (system in listOf(SystemId.GBA, SystemId.GB, SystemId.GBC)) {
+            val identityOnly = baseValidProfile(gameId = 0, isVerified = true, memoryLayoutVerified = false).copy(system = system)
+            val result = ProfileSchemaValidator.validateProfile(identityOnly)
+            assertFalse("$system", result.isValid)
+            assertEquals(
+                "$system", listOf("VERIFIED_WITHOUT_GAME_ID"),
+                (result as ProfileSchemaValidator.ValidationResult.Invalid).errors.map { it.code }
+            )
+            for (allowed in listOf(identityOnly.copy(gameId = 1), identityOnly.copy(isVerified = false))) {
+                assertTrue("$system $allowed", ProfileSchemaValidator.validateProfile(allowed).isValid)
+            }
+        }
+        val nds = baseValidProfile(gameId = 0, isVerified = true, memoryLayoutVerified = false)
+            .copy(system = SystemId.NDS, gameCodes = listOf("CPUE"))
+        assertTrue("${ProfileSchemaValidator.validateProfile(nds)}", ProfileSchemaValidator.validateProfile(nds).isValid)
+        assertInvalidWithCode(
+            ProfileSchemaValidator.validateProfile(nds.copy(sha256Hashes = emptyList())), "VERIFIED_WITHOUT_HASHES"
+        )
+    }
 
     @Test
     fun rejectsImpossibleTrustAndCapabilityFlagCombinations() {

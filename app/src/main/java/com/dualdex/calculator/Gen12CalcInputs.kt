@@ -8,6 +8,7 @@ import com.dualdex.pokemon.gen12.Gen2Items
 import com.dualdex.pokemon.gen12.Gen2MapNames
 import com.dualdex.pokemon.gen12.RetailGbDataPack
 import com.dualdex.romhack.RomHackProfile
+import com.dualdex.system.SystemId
 import kotlin.math.roundToInt
 import org.json.JSONObject
 
@@ -250,7 +251,8 @@ object Gen12CalcInputs {
             baseGame = if (gen1) "Red" else "Crystal",
             gameId = 0,
             engine = if (gen1) "Gen 1" else "Gen 2",
-            gameDataPackId = packFor(ruleset).id
+            gameDataPackId = packFor(ruleset).id,
+            system = if (gen1) SystemId.GB else SystemId.GBC
         )
     }
 

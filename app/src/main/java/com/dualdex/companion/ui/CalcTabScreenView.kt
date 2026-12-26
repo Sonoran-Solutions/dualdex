@@ -14,6 +14,7 @@ import android.widget.*
 import com.dualdex.calculator.*
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.pokemon.*
+import com.dualdex.pokemon.nds.NdsDrayanoOverrides
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 
@@ -56,7 +57,7 @@ class CalcTabScreenView(
     private var doublesTargetsKey = emptyList<Int>()
     private val doublesTargetSelector = ChipFlowLayout(context, hGap = compact, vGap = tight)
 
-    /** The Gen 1/2 ruleset picked by hand, or null for "whatever game is running". */
+    /** The ruleset picked by hand, or null for "whatever game is running". */
     private var pickedRuleset: CalcRuleset? = null
     private val rulesetSelector = ChipFlowLayout(context, hGap = compact, vGap = tight)
     private val gbaContent = LinearLayout(context).apply { orientation = VERTICAL }
@@ -64,6 +65,9 @@ class CalcTabScreenView(
     private var gen12Form: Gen12CalcForm? = null
     private var gen12Job: Job? = null
     private var isRestoringGbaEngine = false
+    private val gen45Container = LinearLayout(context).apply { orientation = VERTICAL }
+    private var gen45Form: Gen45CalcForm? = null
+    private var gen45Job: Job? = null
 
     init {
         orientation = VERTICAL
@@ -105,6 +109,7 @@ class CalcTabScreenView(
         })
         content.addView(gbaContent)
         content.addView(gen12Container)
+        content.addView(gen45Container)
 
         // Attacker & Defender Header Card
         val matchupCard = createCardLayout().apply {
@@ -439,6 +444,7 @@ class CalcTabScreenView(
                 refreshUI()
             }
         }
+        scope.launch { viewModel.ndsLiveState.collectLatest { refreshUI() } }
         scope.launch { viewModel.hnsBattlers.collectLatest { refreshUI() } }
         scope.launch { viewModel.selectedHnsEnemyBattler.collectLatest { refreshUI() } }
         scope.launch {
@@ -477,6 +483,8 @@ class CalcTabScreenView(
         super.onDetachedFromWindow()
         viewScope?.cancel()
         viewScope = null
+        gen45Job = null
+        if (gen45Form != null) CoroutineScope(Dispatchers.Default).launch { DamageCalculator.releaseGen45() }
         gen12Job = null
         // Put the GBA engine back while nothing waits for it, unless a Game Boy game is running.
         if (gen12Form != null && Gen12CalcInputs.rulesetFor(viewModel.activeProfile.value) == null) {
@@ -503,7 +511,9 @@ class CalcTabScreenView(
         val choices = listOf(
             "Auto" to null,
             "Gen 1 (RBY)" to CalcRuleset.GEN1_RBY,
-            "Gen 2 (GSC)" to CalcRuleset.GEN2_GSC
+            "Gen 2 (GSC)" to CalcRuleset.GEN2_GSC,
+            "Gen 4 (DPPt / HGSS)" to CalcRuleset.GEN4_NDS,
+            "Gen 5 (BW / B2W2)" to CalcRuleset.GEN5_NDS
         )
         if (rulesetSelector.childCount == 0) {
             choices.forEach { (label, ruleset) ->
@@ -525,17 +535,28 @@ class CalcTabScreenView(
         }
     }
 
-    /** Shows the Gen 1/2 form in place of the GBA cards. Returns false when a GBA ruleset applies. */
-    private fun bindGen12Mode(): Boolean {
+    /** Keep only the active form attached when switching between Auto and manual rulesets. */
+    private fun bindManualMode(): Boolean {
         bindRulesetSelector()
-        val ruleset = Gen12ManualCalc.effectiveRuleset(pickedRuleset, viewModel.activeProfile.value)
-        if (ruleset == null) {
-            if (gen12Form != null) {
-                gen12Job?.cancel()
-                gen12Form = null
-                gen12Container.removeAllViews()
-                restoreGbaEngine()
-            }
+        val profile = viewModel.activeProfile.value
+        val gen12 = Gen12ManualCalc.effectiveRuleset(pickedRuleset, profile)
+        val gen45 = Gen45ManualCalc.effectiveRuleset(pickedRuleset, profile)
+        if (gen12 == null && gen12Form != null) {
+            gen12Job?.cancel()
+            gen12Job = null
+            gen12Form = null
+            gen12Container.removeAllViews()
+            restoreGbaEngine()
+        }
+        if (gen45 == null && gen45Form != null) {
+            gen45Job?.cancel()
+            gen45Job = null
+            gen45Form = null
+            gen45Container.removeAllViews()
+            CoroutineScope(Dispatchers.Default).launch { DamageCalculator.releaseGen45() }
+            resultTextView.text = "Select a move above to run calculation."
+        }
+        if (gen12 == null && gen45 == null) {
             gbaContent.visibility = View.VISIBLE
             return false
         }
@@ -543,12 +564,34 @@ class CalcTabScreenView(
         liveBadgeView.text = "Manual"
         liveBadgeView.setTextColor(DualDexTheme.Color.accent)
         liveBadgeView.background = badgeBackground(DualDexTheme.Color.accent)
-        if (gen12Form?.ruleset != ruleset) {
-            gen12Container.removeAllViews()
-            gen12Form = Gen12CalcForm(context, ruleset, ::createCardLayout, ::styleCheckBox, ::calculateGen12)
-                .also { gen12Container.addView(it) }
-            calculateGen12()
+        if (gen12 != null) {
+            if (gen12Form?.ruleset != gen12) {
+                gen12Container.removeAllViews()
+                gen12Form = Gen12CalcForm(context, gen12, ::createCardLayout, ::styleCheckBox, ::calculateGen12)
+                    .also { gen12Container.addView(it) }
+                calculateGen12()
+            } else if (gen12Job == null) {
+                // The form can be built before the view has a coroutine scope.
+                calculateGen12()
+            }
+            return true
         }
+        val ruleset = checkNotNull(gen45)
+        // A picked ruleset is a hypothetical; only Auto talks about the running game.
+        val running = profile.takeIf { pickedRuleset == null }
+        val hack = running?.let { NdsDrayanoOverrides.forProfile(it.id) }
+        if (gen45Form?.ruleset != ruleset || gen45Form?.hack != hack) {
+            gen45Container.removeAllViews()
+            gen45Form = Gen45CalcForm(
+                context, ruleset, hack, ::createCardLayout, ::styleCheckBox, ::chipBackground, ::calculateGen45
+            ).also { gen45Container.addView(it) }
+        }
+        gen45Form?.setPartyAttackers(
+            running?.let {
+                Gen45LiveCalc.partyAttackers(it, viewModel.runtimeRomTrust.value, viewModel.ndsLiveState.value)
+            }.orEmpty()
+        )
+        calculateGen45()
         return true
     }
 
@@ -557,19 +600,35 @@ class CalcTabScreenView(
         val form = gen12Form ?: return
         gen12Job?.cancel()
         gen12Job = viewScope?.launch {
-            delay(GEN12_TYPING_PAUSE_MS)
+            delay(TYPING_PAUSE_MS)
             val input = form.input()
             val text = withContext(Dispatchers.Default) { Gen12ManualCalc.evaluate(input) }
             if (gen12Form === form) resultTextView.text = text
         }
     }
 
-    fun refreshUI() {
-        if (bindGen12Mode()) {
-            // The form is built before the view is attached; calculate once there is a scope.
-            if (gen12Job == null) calculateGen12()
-            return
+    private fun calculateGen45() {
+        val form = gen45Form ?: return
+        gen45Job?.cancel()
+        gen45Job = viewScope?.launch {
+            delay(TYPING_PAUSE_MS)
+            val input = form.input()
+            val attacker = form.liveAttacker
+            val profile = viewModel.activeProfile.value.takeIf { pickedRuleset == null }
+            val trust = viewModel.runtimeRomTrust.value
+            val live = viewModel.ndsLiveState.value
+            val text = withContext(Dispatchers.Default) {
+                listOfNotNull(
+                    profile?.let { Gen45LiveCalc.describe(it, trust, live) },
+                    Gen45ManualCalc.evaluate(input, attacker)
+                ).joinToString("\n\n")
+            }
+            if (gen45Form === form) resultTextView.text = text
         }
+    }
+
+    fun refreshUI() {
+        if (bindManualMode()) return
         val dataPack = viewModel.activeGameDataPack
         val party = viewModel.playerParty.value
         val opponents = viewModel.hnsBattlers.value.filter { o ->
@@ -826,7 +885,7 @@ class CalcTabScreenView(
     }
 
     private fun recalculate() {
-        if (gen12Form != null || isRestoringGbaEngine) return
+        if (gen12Form != null || gen45Form != null || isRestoringGbaEngine) return
         val party = viewModel.playerParty.value
         val selectedIdx = viewModel.selectedMemberIndex.value
 
@@ -1032,7 +1091,7 @@ class CalcTabScreenView(
     }
 
     companion object {
-        private const val GEN12_TYPING_PAUSE_MS = 250L
+        private const val TYPING_PAUSE_MS = 250L
 
         /**
          * Selects the attacker move IDs to render in the Calc tab. When in a live non-H&S battle
@@ -1335,4 +1394,32 @@ private class Gen12CalcForm(
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) = onChange()
         }
+}
+
+/**
+ * A name field with suggestions for [Gen45CalcForm]. It lives in this file because #178 confines
+ * AutoCompleteTextView to it: the dropdown is a sub-window of the hosting window, not a dialog.
+ */
+internal class CalcNameInput(context: Context, description: String, initial: String) : AutoCompleteTextView(context) {
+    init {
+        val padding = context.dp(DualDexTheme.Spacing.compact)
+        val touchTarget = context.dp(DualDexTheme.Spacing.touchTarget)
+        setText(initial)
+        hint = description
+        contentDescription = description
+        setHintTextColor(DualDexTheme.Color.textSecondary)
+        setTextColor(DualDexTheme.Color.textPrimary)
+        textSize = 14f
+        isSingleLine = true
+        threshold = 1
+        minHeight = touchTarget
+        minimumHeight = touchTarget
+        gravity = Gravity.CENTER_VERTICAL
+        background = DualDexComponents.controlBackground(context, DualDexButtonStyle.SECONDARY, selected = false)
+        setPadding(padding, 0, padding, 0)
+    }
+
+    /** Replaces the suggestions; other text can still be typed. */
+    fun offer(names: List<String>) =
+        setAdapter(ArrayAdapter(context, android.R.layout.simple_dropdown_item_1line, names))
 }

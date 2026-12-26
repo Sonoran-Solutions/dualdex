@@ -57,7 +57,8 @@ data class CalcPokemonInput(
     val itemOutOfDomain: Boolean = false,
     val unbound: CalcUnboundParticipant? = null,
     /** Gen 1/2 only; see [CalcGen12Participant] for how DVs and Stat Exp are carried. */
-    val gen12: CalcGen12Participant? = null
+    val gen12: CalcGen12Participant? = null,
+    val gen45: CalcGen45Participant? = null
 )
 
 data class StatBlock(
@@ -71,7 +72,8 @@ data class StatBlock(
 
 data class CalcMoveInput(
     val name: String,
-    val isCrit: Boolean = false
+    val isCrit: Boolean = false,
+    val gen45: CalcGen45Move? = null
 )
 
 data class SideConditions(
@@ -98,7 +100,8 @@ data class CalcFieldInput(
     val gameType: String = CalcGameTypes.SINGLES,
     val weather: String? = null,
     val terrain: String? = null,
-    val defenderSide: SideConditions? = null
+    val defenderSide: SideConditions? = null,
+    val gen45: CalcGen45Field? = null
 )
 
 data class CalcSpeciesOverride(
@@ -542,7 +545,8 @@ data class DamageCalculationRequest(
     val vanillaLiveBattleState: CalcVanillaLiveBattleState? = null,
     val unboundOperands: CalcUnboundOperands? = null,
     val expansionTierBOperands: CalcExpansionTierBOperands? = null,
-    val gen12Operands: CalcGen12Operands? = null
+    val gen12Operands: CalcGen12Operands? = null,
+    val gen45Operands: CalcGen45Operands? = null
 )
 
 /**
@@ -562,6 +566,7 @@ fun DamageCalculationRequest.carriesLiveEvidence(
     attacker.carriesLiveEvidence() || defender.carriesLiveEvidence() ||
         hnsRuntimeRules != null || hnsLiveBattleState != null || vanillaLiveBattleState != null ||
         gen12Operands?.let { it.attacker.carriesLiveEvidence() || it.defender.carriesLiveEvidence() } == true ||
+        gen45Operands?.let { it.attacker.input.carriesLiveEvidence() || it.defender.input.carriesLiveEvidence() } == true ||
         preparationLimitations.any { it.describesLiveRead } ||
         (challengeSettings != null && challengeSettings.status != HnsChallengeSettingsStatus.UNAVAILABLE)
 
@@ -569,7 +574,8 @@ private fun CalcPokemonInput.carriesLiveEvidence(): Boolean =
     origin != CalcInputOrigin.MANUAL || partySlot != null || abilityId != null || itemId != null ||
         itemProvenance != CalcItemProvenance.MANUAL || itemOutOfDomain ||
         unknownFields.isNotEmpty() || unbound != null ||
-        gen12?.finalStats != null || gen12?.badges != null || gen12?.blockers?.any { it.describesLiveRead } == true
+        gen12?.finalStats != null || gen12?.badges != null || gen12?.blockers?.any { it.describesLiveRead } == true ||
+        gen45?.isBattler == true || gen45?.blockers?.any { it.describesLiveRead } == true
 
 private fun CalcGen12Side.carriesLiveEvidence(): Boolean = finalStats != null || badges != null
 
@@ -598,6 +604,13 @@ data class DamageCalculationResponse(
     val immunityCauses: List<CalcImmunityCause> = emptyList(),
     /** Echo of operands read by the H&S calculation path, used to verify caveat neutralization. */
     val engineEcho: CalcEngineOperandEcho? = null,
+    /** Gen 4/5 only: a critical hit was applied, which can differ from the one asked for. */
+    val isCrit: Boolean = false,
+    /**
+     * Gen 4/5 only: the 16 rolls of each hit. With several hits, [range] adds them at equal roll index:
+     * its ends are exact, but the hits roll independently, so it does not list every possible total.
+     */
+    val hitRolls: List<List<Int>> = emptyList(),
     val error: String? = null
 )
 

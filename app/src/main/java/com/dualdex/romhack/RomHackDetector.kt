@@ -33,8 +33,8 @@ object RomHackDetector {
      * ([RETAIL_ROM_SIZE]) image: an expanded BPRE/BPEE ROM is a hack built on that base game, so it
      * is recognized without a profile rather than presented as the vanilla game.
      *
-     * Only profiles of the ROM's own [system] are candidates, for every match method including the
-     * exact hash. By default the system follows the file extension, and is GBA when that names none.
+     * Every match, including an exact hash, is restricted to [system] (GB and GBC share candidates).
+     * By default the system follows the file extension, and is GBA when that names none.
      */
     fun detectCompatibility(
         romFile: File,
@@ -79,7 +79,7 @@ object RomHackDetector {
      * [romLength] is the real size of the whole ROM in bytes, as reported by its storage; null
      * means unknown and is treated as not retail-size (no vanilla profile by header or base game).
      *
-     * [headerBytes] is read as a GBA header, so it is ignored for any other [system].
+     * [headerBytes] is the start of the cartridge image: a GBA header, or an NDS header for [system] NDS.
      */
     fun detectCompatibilityFromBytes(
         headerBytes: ByteArray,
@@ -121,6 +121,8 @@ object RomHackDetector {
                 }
             }
         }
+
+        if (system == SystemId.NDS) return detectNds(headerBytes, sha256, candidates, fileName)
 
         // 2. Filename / preferred title keywords (e.g. "Heart and Soul", "Ghost Grey").
         //    Recognition only: an unknown build of a known hack must not inherit its layout trust.
@@ -201,24 +203,55 @@ object RomHackDetector {
         )
     }
 
-    internal fun isVanillaProfile(p: RomHackProfile): Boolean = p.id.startsWith("vanilla_")
+    /**
+     * NDS recognition below an exact hash. The game code at header offset 0x0C names the retail game,
+     * and hacks keep it, so the code selects the candidates and only the file name can say which hack.
+     * A code no profile lists (another region or game) is unsupported whatever the file is called.
+     */
+    private fun detectNds(
+        headerBytes: ByteArray,
+        sha256: String,
+        candidates: List<RomHackProfile>,
+        fileName: String
+    ): RomCompatibility {
+        val code = if (headerBytes.size >= 0x10) String(headerBytes, 0x0C, 4, Charsets.US_ASCII) else ""
+        val sameCode = candidates.filter { code in it.gameCodes }
+        val hack = sameCode.firstOrNull { p -> p.headerTitles.any { keywordMatches(fileName, it) } }
+        if (hack != null) {
+            return RomCompatibility.recognizedUnverified(
+                profile = hack,
+                sha256 = sha256,
+                matchMethod = ProfileMatchMethod.FILENAME_KEYWORD,
+                reason = "Game code $code and the filename suggest ${hack.id}, but the exact ROM bytes are not verified"
+            )
+        }
+        // Only retail profiles list no hack keywords.
+        val retail = sameCode.firstOrNull { it.headerTitles.isEmpty() }
+            ?: return RomCompatibility.unsupported(
+                sha256 = sha256,
+                matchMethod = ProfileMatchMethod.DEFAULT_FALLBACK
+            )
+        return RomCompatibility.recognizedUnverified(
+            profile = retail,
+            sha256 = sha256,
+            matchMethod = ProfileMatchMethod.BASE_GAME_FALLBACK,
+            reason = "Game code $code is ${retail.baseGame}, but the exact ROM bytes are not verified; " +
+                "a hack of it carries the same code"
+        )
+    }
 
     private fun systemForFileName(fileName: String): SystemId =
         SystemDescriptor.fromFilename(fileName)?.id ?: SystemId.GBA
 
-    /**
-     * Whether [p] describes a cartridge of [system]. Bundled Game Boy profile ids start with `gb_` or
-     * `gbc_`; every other profile is GBA. GB and GBC are one family because dual-mode cartridges
-     * (Yellow, Gold, Silver) are dumped under either extension.
-     */
+    /** GB and GBC are one family because dual-mode cartridges are dumped under either extension. */
     private fun describesSystem(p: RomHackProfile, system: SystemId): Boolean {
-        val isGameBoyProfile = p.id.startsWith("gb_") || p.id.startsWith("gbc_")
         return when (system) {
-            SystemId.GBA -> !isGameBoyProfile
-            SystemId.GB, SystemId.GBC -> isGameBoyProfile
-            SystemId.NDS -> false
+            SystemId.GB, SystemId.GBC -> p.system == SystemId.GB || p.system == SystemId.GBC
+            else -> p.system == system
         }
     }
+
+    internal fun isVanillaProfile(p: RomHackProfile): Boolean = p.id.startsWith("vanilla_")
 
     private val GAME_CODE = Regex("^[AB][A-Z0-9]{2}[A-Z]$")
     private const val MIN_SUBSTRING_KEYWORD = 6

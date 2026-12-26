@@ -1,6 +1,7 @@
 package com.dualdex.romhack
 
 import com.dualdex.pokemon.RomIconTableSpec
+import com.dualdex.system.SystemId
 
 data class SpeciesOverride(
     val name: String,
@@ -73,7 +74,11 @@ data class RomHackProfile(
      * Omitted means procedural Poké Balls. Resolved by `RuntimeIconTables`.
      */
     val iconTables: Map<String, RomIconTableSpec> = emptyMap(),
-    val schemaVersion: Int = CURRENT_SCHEMA_VERSION
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    /** Target console. Dual-mode Game Boy cartridges may use either the GB or GBC extension. */
+    val system: SystemId = SystemId.GBA,
+    /** Nintendo DS cartridge game codes (header offset 0x0C) this game ships under; NDS profiles only. */
+    val gameCodes: List<String> = emptyList()
 ) {
     fun isSupportedVanillaGen3(): Boolean =
         isVerified && memoryLayoutVerified && engine.equals("Vanilla", ignoreCase = true) && !hasPhysSpecSplit && customSpecies.isEmpty() && gameId in 1..5

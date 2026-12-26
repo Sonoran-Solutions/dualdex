@@ -1,6 +1,7 @@
 package com.dualdex.calculator
 
 import android.content.Context
+import android.content.res.AssetManager
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.hns.Hns205SpeciesMechanics
 import org.json.JSONArray
@@ -13,15 +14,23 @@ object DamageCalculator {
     }
 
     private val hosts = CalcEngineHostHolder()
+    @Volatile private var gen45Assets: AssetManager? = null
+    private var isGen45Initialized = false
 
     private external fun nativeInit(bundleJs: String): Boolean
     private external fun nativeCalculate(inputJson: String): String?
     private external fun nativeCleanup()
 
+    // The Gen 4/5 bundle lives in its own native context, next to the default one.
+    private external fun nativeInitGen45(bundleJs: String): Boolean
+    private external fun nativeCalculateGen45(inputJson: String): String?
+    private external fun nativeCleanupGen45()
+
     fun initialize(context: Context): Boolean {
         if (hosts.current != null) return true
 
         val assets = context.applicationContext.assets
+        gen45Assets = assets
         fun read(name: String) = assets.open(name).bufferedReader().use { it.readText() }
         fun create() = CalcEngineHost(
             loadBundle = { engine ->
@@ -43,12 +52,39 @@ object DamageCalculator {
         }
     }
 
+    /** Loads the Gen 4/5 bundle on first use, so other games never pay for it. Call off the main thread. */
+    @Synchronized
+    private fun ensureGen45(): Boolean {
+        if (isGen45Initialized) return true
+        val source = gen45Assets ?: return false
+        isGen45Initialized = runCatching {
+            nativeInitGen45(source.open("gen45_calc_bundle.js").bufferedReader().use { it.readText() })
+        }.getOrDefault(false)
+        return isGen45Initialized
+    }
+
+    /** Frees the Gen 4/5 engine; the next Gen 4/5 calculation loads it again. */
+    @Synchronized
+    fun releaseGen45() {
+        if (isGen45Initialized) nativeCleanupGen45()
+        isGen45Initialized = false
+    }
+
+    @Synchronized
+    private fun calculateGen45(request: DamageCalculationRequest): DamageCalculationResponse {
+        if (!ensureGen45()) return DamageCalculationResponse(success = false, error = "Calculator not initialized")
+        val response = nativeCalculateGen45(buildCalcRequestJson(request))
+            ?: return DamageCalculationResponse(success = false, error = "Native calculation returned null")
+        return parseCalcResponseJson(request, response)
+    }
+
     /** Reloads the GBA engine after Gen 1/2 use. Call off the main thread: it evaluates a bundle. */
     fun restoreDefaultEngine() {
         runCatching { hosts.current?.ensure(CalcEngine.DEFAULT) }
     }
 
     fun calculate(request: DamageCalculationRequest): DamageCalculationResponse {
+        if (Gen45CalcInputs.isTypeSystem(request.typeSystem)) return calculateGen45(request)
         val host = hosts.current
             ?: return DamageCalculationResponse(success = false, error = "Calculator not initialized")
         val reqJson = buildCalcRequestJson(request)
@@ -111,6 +147,7 @@ internal fun parseCalcResponseJson(
     resJsonStr: String
 ): DamageCalculationResponse {
     if (Gen12CalcInputs.isTypeSystem(request.typeSystem)) return Gen12CalcInputs.parseResponse(request, resJsonStr)
+    if (Gen45CalcInputs.isTypeSystem(request.typeSystem)) return Gen45CalcInputs.parseResponse(request, resJsonStr)
     val isUnbound = request.typeSystem == UnboundCalcInputs.TYPE_SYSTEM
     val isExpansionTierB = request.typeSystem == TierBCalcInputs.EXPANSION_TYPE_SYSTEM
     val isAddon = isUnbound || isExpansionTierB
@@ -270,6 +307,8 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
         // object (operands missing) is refused by it.
         Gen12CalcInputs.GEN1_TYPE_SYSTEM, Gen12CalcInputs.GEN2_TYPE_SYSTEM ->
             (request.gen12Operands?.toJson() ?: JSONObject()).toString()
+        Gen45CalcInputs.GEN4_TYPE_SYSTEM, Gen45CalcInputs.GEN5_TYPE_SYSTEM ->
+            (request.gen45Operands?.toJson() ?: JSONObject()).toString()
         else -> JSONObject().apply {
         val pinnedHnsMove = if (request.typeSystem == "hns_2_0_5") {
             com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)

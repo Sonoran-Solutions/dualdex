@@ -74,7 +74,8 @@ data class CalcParticipantState(
     val unbound: CalcUnboundParticipant? = null,
     /** What the party record itself held. [ivs] can be replaced with `copy`; this cannot be rebuilt. */
     val ivRecord: CalcIvRecord? = null,
-    val gen12: CalcGen12Participant? = null
+    val gen12: CalcGen12Participant? = null,
+    val gen45: CalcGen45Participant? = null
 ) {
     companion object {
         /**
@@ -610,7 +611,8 @@ object CalcInputPreparation {
         itemProvenance = itemProvenance,
         itemOutOfDomain = itemOutOfDomain,
         unbound = unbound,
-        gen12 = gen12
+        gen12 = gen12,
+        gen45 = gen45
     )
 
     /**

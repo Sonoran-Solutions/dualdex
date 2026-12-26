@@ -170,6 +170,8 @@ class LibraryLogicTest {
         assertEquals("Unbound", RomScanCache(file, profiles.map { it.copy() }).lookup("p1", 10, 100)?.profileName)
         val changed = listOf(
             profile.copy(id = "other"),
+            profile.copy(system = SystemId.GBC),
+            profile.copy(gameCodes = listOf("CPUE")),
             profile.copy(sha256Hashes = listOf("aa")),
             profile.copy(isVerified = !profile.isVerified),
             profile.copy(memoryLayoutVerified = !profile.memoryLayoutVerified),

@@ -483,6 +483,7 @@ static void check_console_bound_to_system(DualDexGbaRegionTable* memory) {
         reply(bridge, request(bridge, "r=startsession&"), "{\"Success\":true}");
     }
     ra_bridge_unload_game(bridge);
+    expect_unmapped(bridge, 0x008000, 1);
     assert(ra_bridge_set_console(bridge, RC_CONSOLE_GAMEBOY, DUALDEX_SYSTEM_GB));
     ra_bridge_destroy(bridge);
 }
@@ -602,6 +603,7 @@ static void check_deferred_maps(void) {
     g_core_handle = &core;
     p_retro_load_game = deferred_load;
     p_retro_unload_game = deferred_unload;
+    p_retro_deinit = deferred_unload;
     p_retro_set_controller_port_device = deferred_port;
     p_retro_get_system_av_info = deferred_av_info;
     p_retro_serialize_size = deferred_serialize_size;
@@ -611,6 +613,54 @@ static void check_deferred_maps(void) {
         check_deferred_map(DUALDEX_SYSTEM_GBC, RC_CONSOLE_GAMEBOY_COLOR, through_host);
     }
     libretro_host_cleanup();
+}
+
+/* Unloading a DS game leaves GBA EWRAM where its main RAM was; only a new binding may read it. */
+static void check_unload_forgets_console(DualDexGbaRegionTable* memory) {
+    ewram[0] = 0x21;
+    RaBridge* bridge = ra_bridge_create(read_gba, memory);
+    assert(bridge);
+    for (int round = 0; round < 2; round++) {
+        assert(ra_bridge_set_console(bridge, RC_CONSOLE_NINTENDO_DS, DUALDEX_SYSTEM_NDS));
+        expect_byte(bridge, 0x000000, 0x21);
+        ra_bridge_unload_game(bridge);
+        expect_unmapped(bridge, 0x000000, 1);
+        assert(!ra_bridge_set_console(bridge, RC_CONSOLE_NINTENDO_DS, DUALDEX_SYSTEM_GBA));
+        expect_unmapped(bridge, 0x000000, 1);
+        assert(ra_bridge_set_console(bridge, RC_CONSOLE_GAMEBOY_ADVANCE, DUALDEX_SYSTEM_GBA));
+        expect_byte(bridge, 0x008000, 0x21); /* EWRAM in the GBA layout */
+        ra_bridge_unload_game(bridge);
+        expect_unmapped(bridge, 0x008000, 1);
+    }
+    ra_bridge_destroy(bridge);
+}
+
+/* DS achievement addresses 0..0x3FFFFF are main RAM; nothing else of the layout is readable. */
+static void check_nds_memory(void) {
+    static uint8_t main_ram[DUALDEX_NDS_MAIN_RAM_BYTES], dtcm[0x4000];
+    DualDexGbaRegionTable memory = {0};
+    main_ram[0] = 0x61;
+    main_ram[0x40000] = 0x62; /* past the end of a GBA EWRAM */
+    main_ram[sizeof(main_ram) - 1] = 0x63;
+    dtcm[0] = 0x64;
+    /* Mapped well past main RAM, so only the bridge's own bounds can refuse those reads. */
+    assert(gba_memory_map_add(&memory, main_ram, 0x02000000, sizeof(main_ram), 0xFF000000, 0x00C00000, 0, 0));
+    assert(gba_memory_map_add(&memory, dtcm, 0x0E000000, sizeof(dtcm), 0, 0, 0, 0));
+    RaBridge* bridge = ra_bridge_create(read_gba, &memory);
+    assert(bridge);
+    assert(RC_CONSOLE_NINTENDO_DS == 18);
+    assert(!ra_bridge_set_console(bridge, 18, DUALDEX_SYSTEM_UNKNOWN)); /* unconfirmed session */
+    expect_unmapped(bridge, 0x000000, 1);
+    assert(ra_bridge_set_console(bridge, 18, DUALDEX_SYSTEM_NDS));
+    expect_byte(bridge, 0x000000, 0x61);
+    expect_byte(bridge, 0x040000, 0x62);
+    expect_byte(bridge, 0x3FFFFF, 0x63);
+    expect_unmapped(bridge, 0x3FFFFF, 2);
+    expect_unmapped(bridge, 0x400000, 1);  /* DSi-only RAM */
+    expect_unmapped(bridge, 0x1000000, 1); /* DTCM placeholder */
+    expect_unmapped(bridge, 0x02000000, 1);
+    expect_unmapped(bridge, UINT32_MAX, 1);
+    ra_bridge_destroy(bridge);
 }
 
 int main(void) {
@@ -635,6 +685,8 @@ int main(void) {
     ra_bridge_destroy(NULL);
 
     check_console_bound_to_system(&memory);
+    check_unload_forgets_console(&memory);
+    check_nds_memory();
     check_gb_memory(RC_CONSOLE_GAMEBOY);
     check_gb_memory(RC_CONSOLE_GAMEBOY_COLOR);
     check_gb_game(RC_CONSOLE_GAMEBOY);

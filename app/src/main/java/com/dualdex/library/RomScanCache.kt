@@ -87,7 +87,7 @@ class RomScanCache(private val file: File, profiles: List<RomHackProfile>) {
         internal fun fingerprint(profiles: List<RomHackProfile>): String {
             val identity = JSONArray(profiles.map { p ->
                 JSONArray(listOf(
-                    p.id, p.name, p.baseGame, JSONArray(p.headerTitles),
+                    p.id, p.name, p.baseGame, p.system.id, JSONArray(p.gameCodes), JSONArray(p.headerTitles),
                     JSONArray(p.sha256Hashes.map { it.lowercase() }.sorted()), p.gameDataPackId,
                     p.isVerified, p.memoryLayoutVerified, p.interactiveControlsVerified,
                     p.battleStateReadVerified, p.battleUiVerified, p.commandCursorVerified,

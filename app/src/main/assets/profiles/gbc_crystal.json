@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "systemId": "gbc",
   "id": "gbc_crystal",
   "name": "Pokemon Crystal Version",
   "baseGame": "Crystal",

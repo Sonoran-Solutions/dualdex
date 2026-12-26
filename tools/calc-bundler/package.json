@@ -8,6 +8,7 @@
     "build:unbound": "esbuild unbound-entry.js --bundle --minify --outfile=../../app/src/main/assets/unbound_calc_bundle.js",
     "build:expansion-tierb": "esbuild expansion-tierb-entry.js --bundle --minify --outfile=../../app/src/main/assets/expansion_tierb_calc_bundle.js",
     "build:gen12": "esbuild gen12_entry.js --bundle --minify --format=iife --outfile=../../app/src/main/assets/gen12_calc_bundle.js",
+    "build:gen45": "esbuild gen45_entry.js --bundle --minify --format=iife --outfile=../../app/src/main/assets/gen45_calc_bundle.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],

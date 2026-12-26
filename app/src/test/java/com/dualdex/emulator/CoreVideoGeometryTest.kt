@@ -4,7 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class CoreVideoGeometryTest {
 
@@ -83,5 +85,16 @@ class CoreVideoGeometryTest {
         assertSame(gbc, tracker.current)
         // A bad aspect on an otherwise unchanged frame resolves to the same geometry.
         assertNull(tracker.update(160, 144, Float.NaN))
+    }
+
+    @Test
+    fun theFrameBufferHoldsWhatTheHostPublishes() {
+        assertTrue("both DS screens at 4x", CoreVideoGeometry.MAX_FRAME_BYTES >= 1024 * 1536 * 4)
+        val header = generateSequence(File("").absoluteFile) { it.parentFile }
+            .map { File(it, "native/include/libretro_host.h") }.first { it.isFile }.readText()
+        val factors = requireNotNull(
+            Regex("""#define DUALDEX_VIDEO_FRAME_CAPACITY_BYTES \((\d+)u \* (\d+)u \* (\d+)u\)""").find(header)
+        ) { "capacity define not found" }.groupValues.drop(1).map(String::toInt)
+        assertEquals(factors.reduce(Int::times), CoreVideoGeometry.MAX_FRAME_BYTES)
     }
 }

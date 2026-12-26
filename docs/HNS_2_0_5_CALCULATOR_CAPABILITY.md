@@ -1722,7 +1722,7 @@ assuming badges off.
 |---|---|---|
 | `ORDINARY_PROVEN_EQUIVALENT` | `EFFECT_HIT`, no multi-hit/explosion/always-crit/state flag; a literal source-backed target-ability bypass flag is delegated to Group C | none |
 | `UNSUPPORTED_STATE_DEPENDENT` | reads HP/friendship/weight/speed/consecutive-use/target state, or has a conditional/computed target-ability bypass | `HNS_MOVE_MECHANICS_NOT_MODELLED` |
-| `UNSUPPORTED_FORMULA_DIFFERENT` | fixed damage, OHKO, level/percent, defence selection, per-hit sequence | `HNS_MOVE_MECHANICS_NOT_MODELLED` |
+| `UNSUPPORTED_FORMULA_DIFFERENT` | a damage formula no admitted family covers (fixed, level, percent and one-hit KO moves moved to `FIXED_SINGLE_HIT_FIXED_DAMAGE`; see `HNS_POST_BETA_CALC_SLICE.md`) | `HNS_MOVE_MECHANICS_NOT_MODELLED` |
 | `ITEM_DEPENDENT_HANDLED_ELSEWHERE` | C3 item-interaction audit owns it | `HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED` (C3) |
 | `UNCLASSIFIED` | effect missing/conditional/computed or unknown ID | `HNS_MOVE_MECHANICS_NOT_MODELLED` |
 
@@ -1730,7 +1730,7 @@ Representative blocked families: Return/Hidden Power/Low Kick (effect), multi-hi
 `strikeCount > 1`, including Bullet Seed and Double Kick, which hide behind `EFFECT_HIT`), Explosion/
 Self-Destruct (H&S keeps `B_EXPLOSION_DEFENSE` at `GEN_LATEST` while ADV halves Defence), Sacred
 Sword/Chip Away (`ignoresTargetDefenseEvasionStages`), conditional/computed target-ability bypasses,
-fixed damage/OHKO/Endeavor/Final Gambit, and the unresolved Low Kick/Struggle conditionals. Literal
+Final Gambit, and the unresolved Low Kick/Struggle conditionals. Literal
 source-backed `ignoresTargetAbility` moves such as Sunsteel Strike and Moongeist Beam clear this
 gate and delegate their bypass to Group C, where Ability Shield preserves the defender ability. A
 simple `EFFECT_HIT` move such as Tackle also clears the gate; the C3 item-dependent moves keep their
@@ -3534,3 +3534,37 @@ Odd maxHP 101 boosts at HP 50, never HP 51. Technician and Sheer Force are inact
 The result uses the currently observed battle state; later healing/damage/actions
 are not predicted. Substitute, positive semi-states and Doubles remain refused.
 H&S remains ESTIMATED. See [slice 7 evidence](HNS_MOVE_COVERAGE_SLICE_7.md).
+
+## Post-beta Wave 5 — one-hit KO moves, Psywave and attacker-role strike stability
+
+Full record: [HNS_POST_BETA_CALC_SLICE.md](HNS_POST_BETA_CALC_SLICE.md) section 7.
+
+| Mechanic | Now | Required observed operands |
+|---|---|---|
+| Guillotine, Horn Drill, Fissure, Sheer Cold | target's current HP if the hit succeeds and no survival effect applies; exact zero for a higher-level target, effective Sturdy or type immunity; accuracy excluded and stated (No Guard skips it) | both levels, target HP, both effective abilities |
+| Psywave | 101 rolls, `max(1, level * 50..150 / 100)` | attacker level |
+| Multi-strike moves | 28 more abilities accepted on the attacker only | unchanged from slices 12–14 |
+| Contact multi-strikes before the foe commits a move | accepted when the foe's own party record rules out Beak Blast, Mimic, Sketch and Mirror Move | slot- and personality-matched record, untransformed foe, no protection |
+
+Singles only for the multi-strike rows. The census lead coverage on its neutral baseline is 1202/1302
+(92.3%); part of the change from 78.6% is the baseline now expressing the observed
+contact-reaction state. Truant's loafing counter and Analytic's action order remain unobserved and refuse.
+
+## Post-beta Wave 6 — live move power, random power, growing strikes and between-strike hold effects
+
+Full record: [HNS_POST_BETA_CALC_SLICE.md](HNS_POST_BETA_CALC_SLICE.md) section 8.
+
+| Mechanic | Now | Required observed operands |
+|---|---|---|
+| Fury Cutter, Spit Up, Echoed Voice, Rage Fist | exact power from the counter | that counter, untransformed user; for Echoed Voice, equal reads from both battlers |
+| Retaliate, Stomping Tantrum, Temper Flare | doubled while the timer is 1 | that timer, 0 or 1 |
+| Return, Frustration, Trump Card | now calculate in the app | friendship, or moves and PP |
+| Magnitude, Present | every power tier at its exact weight; Present's healing result excluded and stated | none beyond the ordinary hit |
+| Triple Kick, Triple Axel | rolls per strike; totals for 1 to 3 strikes, or for 3 only when no strike can miss | as for multi-strike moves, plus every accuracy operand |
+| Poltergeist, Judgment, Techno Blast, Multi-Attack | power or type from the held item | the item read in battle |
+| Natural Gift, Fling without a usable item | exact zero with the reason | the item read in battle |
+| Thief, Chloroblast, Lash Out | ordinary hit; Lash Out undoubled and caveated | none beyond the ordinary hit |
+| Multi-strike moves | 58 more attacker and 48 more target hold effects accepted | unchanged |
+
+Singles only. The census lead coverage on its neutral baseline is 1254/1302 (96.3%). 28 of the 52 newly
+covered pairs were unblocked only by moves that fail at a battle's first menu, shown as exact zeros.

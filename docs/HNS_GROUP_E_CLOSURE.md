@@ -70,8 +70,8 @@ The identity matrix is exhaustive; caveats remain conditional on the existing re
 
 - **Sturdy (new):** for an ordinary hit against observed full HP, display base damage while naming
   the ignored survival cap, including the Sturdy challenge option. Below-full HP and attacker-side
-  ordinary-hit proofs clear the ability. Unknown HP, OHKO moves and other unsupported move effects
-  still refuse. This follows `battle_util.c:8186`; it does not assume the option is enabled/disabled.
+  ordinary-hit proofs clear the ability. Unknown HP and unsupported move effects still refuse;
+  post-beta Wave 5 shows an exact zero for a one-hit KO move into Sturdy. This follows `battle_util.c:8186`; it does not assume the option is enabled/disabled.
 - **Huge Power, Pure Power, Thick Fat, Sand Force:** retain existing named modifier estimates where
   positively relevant; unknown operands and unsupported Sandstorm remain independent refusals.
 - **Battle Armor / Shell Armor:** preserve the existing fixed-critical-flag conflict caveat.

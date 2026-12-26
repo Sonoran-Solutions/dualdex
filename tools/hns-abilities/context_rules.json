@@ -23,6 +23,21 @@
             "contains": "ctx->abilityDef == ABILITY_BATTLE_ARMOR"
           }
         ]
+      },
+      {
+        "rule": "defender_armor_suppressed_by_mold_breaker",
+        "predicate": "Defender ability, fixed isCrit=true, effective attacker Mold Breaker, Teravolt or Turboblaze, and an observed inactive Ability Shield.",
+        "rationale": "The armor is a breakable ability, so the attacker's effective ability removes the critical-hit prevention.",
+        "evidence": [
+          {
+            "source": "src/battle_util.c:8056",
+            "contains": "ctx->abilityDef == ABILITY_BATTLE_ARMOR"
+          },
+          {
+            "source": "src/data/abilities.h:38",
+            "contains": ".breakable = TRUE"
+          }
+        ]
       }
     ],
     "always_blocking": [
@@ -711,6 +726,21 @@
           {
             "source": "src/battle_util.c:8056",
             "contains": "ctx->abilityDef == ABILITY_SHELL_ARMOR"
+          }
+        ]
+      },
+      {
+        "rule": "defender_armor_suppressed_by_mold_breaker",
+        "predicate": "Defender ability, fixed isCrit=true, effective attacker Mold Breaker, Teravolt or Turboblaze, and an observed inactive Ability Shield.",
+        "rationale": "The armor is a breakable ability, so the attacker's effective ability removes the critical-hit prevention.",
+        "evidence": [
+          {
+            "source": "src/battle_util.c:8056",
+            "contains": "ctx->abilityDef == ABILITY_SHELL_ARMOR"
+          },
+          {
+            "source": "src/data/abilities.h:573",
+            "contains": ".breakable = TRUE"
           }
         ]
       }
@@ -4843,6 +4873,17 @@
             "contains": "case ABILITY_ANALYTIC:"
           }
         ]
+      },
+      {
+        "rule": "analytic_future_sight_excluded",
+        "predicate": "Selected move is Future Sight or Doom Desire (EFFECT_FUTURE_SIGHT).",
+        "rationale": "The Analytic branch excludes this effect, so turn order cannot change the strike.",
+        "evidence": [
+          {
+            "source": "src/battle_util.c:6691",
+            "contains": "moveEffect != EFFECT_FUTURE_SIGHT"
+          }
+        ]
       }
     ],
     "always_blocking": [],
@@ -5842,6 +5883,17 @@
         ]
       },
       {
+        "rule": "sturdy_ohko_exact",
+        "predicate": "One-hit KO move; effective defender Sturdy.",
+        "rationale": "DoesOHKOMoveMissTarget refuses the hit before damage, at any HP and without reading the Sturdy option; the engine applies the same zero.",
+        "evidence": [
+          {
+            "source": "src/battle_util.c:10597",
+            "contains": "cv->abilities[cv->battlerDef] == ABILITY_STURDY"
+          }
+        ]
+      },
+      {
         "rule": "group_e_sturdy_below_full_hp",
         "predicate": "Ordinary move; live defender HP below full.",
         "rationale": "Survival predicate cannot hold.",
@@ -5945,6 +5997,36 @@
             "contains": "ctx->abilityDef == ABILITY_COMATOSE"
           }
         ]
+      },
+      {
+        "rule": "sleep_condition_comatose",
+        "predicate": "Singles Dream Eater against defender Comatose, or Snore from attacker Comatose.",
+        "rationale": "Comatose satisfies the move's sleep requirement; no damage operand reads it.",
+        "evidence": [
+          {
+            "source": "src/battle_move_resolution.c:1209",
+            "contains": "ctx->abilityAtk != ABILITY_COMATOSE"
+          },
+          {
+            "source": "data/battle_scripts_1.s:2379",
+            "contains": "jumpifability BS_TARGET, ABILITY_COMATOSE, BattleScript_HitFromAccCheck"
+          }
+        ]
+      },
+      {
+        "rule": "sleep_condition_comatose_other_side",
+        "predicate": "Singles Dream Eater from attacker Comatose, or Snore against defender Comatose.",
+        "rationale": "The sleep requirement reads the other battler.",
+        "evidence": [
+          {
+            "source": "src/battle_move_resolution.c:1209",
+            "contains": "ctx->abilityAtk != ABILITY_COMATOSE"
+          },
+          {
+            "source": "data/battle_scripts_1.s:2379",
+            "contains": "jumpifability BS_TARGET, ABILITY_COMATOSE, BattleScript_HitFromAccCheck"
+          }
+        ]
       }
     ],
     "fallback": "All other moves, formats, sides or unobserved effective ability remain UNKNOWN."
@@ -5952,6 +6034,17 @@
   "207": {
     "global": "UNSUPPORTED_DAMAGE_RELEVANT",
     "context_rules": [
+      {
+        "rule": "speed_ability_without_analytic",
+        "predicate": "Ordinary move and known attacker ability other than Analytic (or speed ability itself on attacker).",
+        "rationale": "Only Analytic reads turn order into ordinary damage; this ability changes speed or priority.",
+        "evidence": [
+          {
+            "source": "src/battle_main.c:4959",
+            "contains": "ABILITY_SURGE_SURFER"
+          }
+        ]
+      },
       {
         "rule": "gyro_ball_speed_ability_exact",
         "predicate": "Singles Gyro Ball; exact source effective-Speed operands for this holder.",
@@ -5975,8 +6068,20 @@
         ]
       }
     ],
-    "always_blocking": [],
-    "fallback": "Unknown effective Speed remains refused outside the Gyro Ball source proof."
+    "always_blocking": [
+      {
+        "rule": "speed_ability_attacker_analytic",
+        "predicate": "Defender speed ability with Analytic attacker.",
+        "rationale": "Analytic can change current-hit damage from turn order.",
+        "evidence": [
+          {
+            "source": "src/battle_util.c:6690",
+            "contains": "case ABILITY_ANALYTIC"
+          }
+        ]
+      }
+    ],
+    "fallback": "Unknown move, attacker ability or effective Speed remains UNKNOWN."
   },
   "100": {
     "global": "UNSUPPORTED_DAMAGE_RELEVANT",

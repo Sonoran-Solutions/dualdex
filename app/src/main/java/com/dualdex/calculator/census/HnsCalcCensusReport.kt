@@ -423,6 +423,7 @@ object HnsCalcCensusReport {
             "badges" to JsonValue.str("attacker observed unboosted (badges are player-side only)"),
             "hp" to JsonValue.str("full HP on both battlers, status1 = 0"),
             "gimmick" to JsonValue.str("GIMMICK_NONE"),
+            "contactReaction" to JsonValue.str("observed MOVE_NONE selection and PROTECT_NONE, plus the defender's own pinned party-record moves"),
             "ability" to JsonValue.str("the participant's own resolved effective ability"),
             "item" to JsonValue.str("the participant's own pinned held item")
         )
@@ -822,6 +823,8 @@ object HnsCalcCensusReport {
             "partner state. Trainer inventory, reference teams and request keys are unchanged;\n")
         out.append("- switch-in events observed settled: `eventState.switchIn = " +
             "SWITCH_IN_EVENTS_COUNT` and every active `BattlerState.switchIn` flag clear;\n")
+        out.append("- the defender's selection observed as `MOVE_NONE` and its protection as `PROTECT_NONE`, the real " +
+            "words while the player is choosing, with its own pinned party-record moves bound by slot and personality;\n")
         out.append("- both battlers at full HP with `status1 = 0`, so a pinch ability is provably " +
             "inactive rather than accidentally active;\n")
         out.append("- each participant's own item and effective ability from the pinned trainer " +

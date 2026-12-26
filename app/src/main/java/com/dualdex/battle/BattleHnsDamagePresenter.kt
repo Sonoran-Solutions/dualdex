@@ -44,6 +44,8 @@ data class BattleHnsCalculationContext(
 
 /** Stable, value-based participant key (the ParsedPokemon move/PP fields are primitive arrays). */
 data class BattlePokemonPresentationKey(
+    /** Hidden Power is authorized only for the record whose personality matches the live battler. */
+    val pid: Long,
     val species: Int,
     val level: Int,
     val heldItem: Int,
@@ -54,11 +56,13 @@ data class BattlePokemonPresentationKey(
     val ivs: List<Int>,
     val evs: List<Int>,
     val moves: List<Int>,
-    val pp: List<Int>
+    val pp: List<Int>,
+    val ivsEvsKnown: Boolean
 ) {
     companion object {
         fun from(mon: ParsedPokemon?): BattlePokemonPresentationKey? = mon?.let {
             BattlePokemonPresentationKey(
+                pid = it.pid,
                 species = it.species,
                 level = it.level,
                 heldItem = it.heldItem,
@@ -69,7 +73,8 @@ data class BattlePokemonPresentationKey(
                 ivs = listOf(it.hpIv, it.attackIv, it.defenseIv, it.spAttackIv, it.spDefenseIv, it.speedIv),
                 evs = listOf(it.hpEv, it.attackEv, it.defenseEv, it.spAttackEv, it.spDefenseEv, it.speedEv),
                 moves = it.moves.toList(),
-                pp = it.pp.toList()
+                pp = it.pp.toList(),
+                ivsEvsKnown = it.ivsEvsKnown
             )
         }
     }
@@ -270,7 +275,8 @@ object BattleHnsDamagePresenter {
                     ?: resolveCategory(moveInfo, profile, rules, requestTypePresentation.moveType)
                 if (outcome.verdict.support != CalcSupport.ESTIMATED ||
                     authorizedCategory == MoveCategory.STATUS ||
-                    (outcome.request.moveOverride?.basePower ?: moveInfo.power) <= 0
+                    // A damaging move may resolve to exactly 0 (Spit Up with no Stockpile); the engine says why.
+                    maxOf(moveInfo.power, outcome.request.moveOverride?.basePower ?: 0) <= 0
                 ) {
                     BattleHnsDamagePresentation(
                         category = authorizedCategory ?: category,
@@ -293,7 +299,9 @@ object BattleHnsDamagePresenter {
                             effectivenessConfidence = requestTypePresentation.effectivenessConfidence,
                             confidence = DamageConfidence.ESTIMATE,
                             repeatedStrike = response.repeatedStrike,
-                            damageScope = response.damageScope,
+                            damageScope = response.damageScope
+                                ?: com.dualdex.calculator.HnsPostBetaMoveAuthority.damageScopeCaveat(
+                                    moveInfo.id, outcome.verdict.request?.hnsLiveBattleState?.attackerTimesGotHit),
                             minDamage = response.minDamage,
                             maxDamage = response.maxDamage,
                             range = response.range,
@@ -352,6 +360,11 @@ object BattleHnsDamagePresenter {
     ): HnsMoveTypePresentation {
         val pack = GameDataPackRegistry.getForProfile(profile)
         val pinnedMove = pack.getMoveByName(moveInfo.name) ?: return HnsMoveTypePresentation(null)
+        // Without an authorized request the data-pack type of these moves is only a placeholder, so it
+        // must not decide a type, a type-based category or an effectiveness label.
+        if (request == null && com.dualdex.calculator.HnsPostBetaMoveAuthority.hasDynamicType(pinnedMove.id)) {
+            return HnsMoveTypePresentation(null)
+        }
         val moveOverride = request?.moveOverride
             ?: CalcDataOverrides.buildHnsMoveOverride(moveInfo.name, profile, rules)
             ?: return HnsMoveTypePresentation(null)

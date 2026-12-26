@@ -87,6 +87,8 @@ object MoveTileModels {
             pres.maxDamage > 0 && defenderMaxHp != null && defenderMaxHp > 0 ->
                 "$prefix${pres.minDamage * 100 / defenderMaxHp}–${pres.maxDamage * 100 / defenderMaxHp}%"
             pres.maxDamage > 0 -> "$prefix${pres.minDamage}–${pres.maxDamage} HP"
+            // Calculated, and exactly nothing: an immunity or a move that fails in the observed state.
+            pres.damageConfidence != DamageConfidence.UNAVAILABLE -> "No damage"
             else -> "Damage n/a"
         }
     }

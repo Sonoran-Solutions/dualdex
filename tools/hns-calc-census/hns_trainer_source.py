@@ -375,6 +375,8 @@ class TrainerMonRecord:
     item_name: Optional[str]
     moves: Tuple[str, ...]  # move display names, in the order the game assigns them
     moves_source: str  # "party-entry" | "level-up-learnset"
+    ivs: Tuple[int, ...]  # HP, Atk, Def, SpA, SpD, Spe
+    friendship: int
     source_line: int
 
     def as_json(self) -> dict:
@@ -391,6 +393,8 @@ class TrainerMonRecord:
             "item": self.item_name,
             "moves": list(self.moves),
             "movesSource": self.moves_source,
+            "ivs": "/".join(map(str, self.ivs)),  # HP/Atk/Def/SpA/SpD/Spe
+            "friendship": self.friendship,
             "sourceLine": self.source_line,
         }
 
@@ -606,57 +610,38 @@ PARTY_SOURCE = "src/data/trainers_hns.party"
 _TRAINER_HEADER_RE = re.compile(r"^===\s*(TRAINER_[A-Z0-9_]+)\s*===\s*$")
 _KEY_VALUE_RE = re.compile(r"^([A-Za-z][A-Za-z ]*?):\s*(.*)$")
 _ITEM_BULLET_RE = re.compile(r"^-\s+(.+?)\s*$")
-_IVS_RE = re.compile(
-    r"^(\d+)\s+HP\s*/\s*(\d+)\s+Atk\s*/\s*(\d+)\s+Def\s*/\s*"
-    r"(\d+)\s+SpA\s*/\s*(\d+)\s+SpD\s*/\s*(\d+)\s+Spe$"
-)
 # `0 Atk` / `31 Spe`: one stat written on its own inside a `/`-separated list.
 _SINGLE_STAT_RE = re.compile(r"^(\d+)\s+(HP|Atk|Def|SpA|SpD|Spe)$")
-_STAT_NAMES = frozenset({"HP", "Atk", "Def", "SpA", "SpD", "Spe"})
+_STAT_NAMES = ("HP", "Atk", "Def", "SpA", "SpD", "Spe")
 
 
 def _parse_ivs(value: str, where: str) -> Tuple[int, ...]:
-    """Parse an `IVs:` value into a six-slot tuple.
+    """Parse an `IVs:` value into (HP, Atk, Def, SpA, SpD, Spe), exactly as `trainerproc` does.
 
-    Accepts the full spread (`0 HP / 0 Atk / 0 Def / 0 SpA / 0 SpD / 0 Spe`), a partial one
-    (`0 Atk / 0 Spe`), a single named stat (`31 Spe`), or a bare uniform value (`31`). Every part
-    must be an in-range value optionally followed by a known stat name; anything else is refused
-    rather than silently defaulted, because a misread IV line would change the measured Pokemon.
+    `token_stats` starts from the default spread (31 in every stat) and replaces only the stats the
+    line names, so `0 Atk` is a zero Attack IV and 31 elsewhere. A bare uniform value (`31`) is also
+    accepted. Anything else is refused rather than silently defaulted, because a misread IV line would
+    change the measured Pokemon.
     """
     value = value.strip()
     if not value:
         raise SourceError(f"{where} has an empty IVs value")
     if value.isdigit():
-        uniform = int(value)
-        if not 0 <= uniform <= 31:
+        if int(value) > 31:
             raise SourceError(f"{where} has an out-of-range IVs value {value!r}")
-        return tuple([uniform] * 6)
+        return tuple([int(value)] * 6)
     slots: Dict[str, int] = {}
-    unnamed: List[int] = []
     for part in value.split("/"):
-        part = part.strip()
-        if not part:
-            raise SourceError(f"{where} has an empty entry in its IVs value {value!r}")
-        single = _SINGLE_STAT_RE.match(part)
-        if single is not None:
-            iv, stat = int(single.group(1)), single.group(2)
-            if stat in slots:
-                raise SourceError(f"{where} repeats stat {stat} in its IVs value {value!r}")
-            slots[stat] = iv
-            continue
-        if part.isdigit():
-            unnamed.append(int(part))
-            continue
-        raise SourceError(f"{where} has an unrecognised IVs entry {part!r} in {value!r}")
-    values = list(slots.values()) + unnamed
-    if any(iv < 0 or iv > 31 for iv in values):
-        raise SourceError(f"{where} has an out-of-range IVs value {value!r}")
-    if len(values) == 6 and len(unnamed) == 0:
-        # Named full spread: return it in the pinned stat order.
-        return tuple(slots[stat] if stat in slots else 0 for stat in ("HP", "Atk", "Def", "SpA", "SpD", "Spe"))
-    if len(values) == 1:
-        return tuple([values[0]] * 6)
-    return tuple(values)
+        single = _SINGLE_STAT_RE.match(part.strip())
+        if single is None:
+            raise SourceError(f"{where} has an unrecognised IVs entry {part.strip()!r} in {value!r}")
+        iv, stat = int(single.group(1)), single.group(2)
+        if stat in slots:
+            raise SourceError(f"{where} repeats stat {stat} in its IVs value {value!r}")
+        if iv > 31:
+            raise SourceError(f"{where} has an out-of-range IVs value {value!r}")
+        slots[stat] = iv
+    return tuple(slots.get(stat, 31) for stat in _STAT_NAMES)
 
 # Trainer-level properties `trainerproc` understands. Each is either consumed below or recorded
 # without affecting the census' damage operands; any other key fails closed.
@@ -814,16 +799,19 @@ def _parse_member(
     species_raw: str,
     lines: List[PartyLine],
     where: str,
-) -> Tuple[str, int, Optional[str], Optional[str], Optional[Tuple[int, ...]], List[str]]:
+) -> Tuple[str, int, Optional[str], Optional[str], Tuple[int, ...], int, List[str]]:
     """Parse one party member into its raw `.party` values.
 
-    Returns `(species, level, ability, held item, IVs, moves)`. Omitted fields stay `None` so the
-    caller can apply the game's own initialization semantics instead of guessing.
+    Returns `(species, level, ability, held item, IVs, friendship, moves)`. An omitted ability or
+    item stays `None` so the caller can apply the game's own initialization semantics instead of
+    guessing. `trainerproc` writes 31 in every stat for omitted IVs and no `.friendship` initializer
+    for an omitted Happiness, which leaves it 0.
     """
     level: Optional[int] = None
     ability: Optional[str] = None
     item: Optional[str] = None
-    ivs: Optional[Tuple[int, ...]] = None
+    ivs: Tuple[int, ...] = (31,) * 6
+    friendship = 0
     moves: List[str] = []
     seen: set = set()
     index = 0
@@ -881,18 +869,22 @@ def _parse_member(
         elif name == "Ability":
             ability = value
         elif name == "IVs":
-            # Several spellings are in use: the full six-stat spread (`0 HP / 0 Atk / ...`), a
-            # partial one (`0 Atk / 0 Spe`), a single stat (`IVs: 31`), or a bare uniform value.
-            # IVs are not a damage-calculator operand for this census (the capability policy
-            # consumes the request's own stat operands), so only the shape and range are checked.
+            # Hidden Power reads the exact IVs, so they are part of the inventory.
             ivs = _parse_ivs(value, f"{where}:{line.number} trainer {trainer_key} {species_raw}")
+        elif name == "Happiness":
+            if not value.isdigit() or int(value) > 255:
+                raise SourceError(
+                    f"{where}:{line.number} trainer {trainer_key} {species_raw} has an invalid "
+                    f"Happiness {value!r}"
+                )
+            friendship = int(value)
         index += 1
     if level is None:
         raise SourceError(
             f"{where}:{lines[0].number if lines else 0} trainer {trainer_key} party member "
             f"{species_raw} declares no Level; the pinned generator requires one"
         )
-    return species_raw, level, ability, item, ivs, moves
+    return species_raw, level, ability, item, ivs, friendship, moves
 
 
 def resolve_trainers(
@@ -947,10 +939,9 @@ def resolve_trainers(
             species_symbol, species = resolve_species(
                 species_only, species_symbols_by_name, species_by_id, mon_where
             )
-            _, level, ability_raw, declared_item, ivs, move_names = _parse_member(
+            _, level, ability_raw, declared_item, ivs, friendship, move_names = _parse_member(
                 key, species_only, member_lines, where
             )
-            del ivs  # recorded by the `.party` source; not a damage-calculator operand
             ability_symbol, ability_source = resolve_ability_symbol(
                 species, ability_raw, ability_ids_by_symbol, mon_where
             )
@@ -986,6 +977,8 @@ def resolve_trainers(
                     item_name=items_by_symbol[item_symbol]["source_name"],
                     moves=resolved_moves,
                     moves_source=moves_source,
+                    ivs=ivs,
+                    friendship=friendship,
                     source_line=species_line,
                 )
             )

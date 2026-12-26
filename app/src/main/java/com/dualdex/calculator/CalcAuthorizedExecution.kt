@@ -57,13 +57,26 @@ object CalcAuthorizedExecution {
 
         for (mechanic in verdict.ignoredMechanics) {
             val neutral = when (mechanic) {
-                is IgnoredCalcMechanic.Ability -> when (mechanic.decision.side) {
-                    HnsAbilitySide.ATTACKER -> echo.attackerAbility == "(other)"
-                    HnsAbilitySide.DEFENDER -> echo.defenderAbility == "(other)"
+                is IgnoredCalcMechanic.Ability -> {
+                    val attacker = mechanic.decision.side == HnsAbilitySide.ATTACKER
+                    val sent = if (attacker) request.attacker else request.defender
+                    val echoed = if (attacker) echo.attackerAbility else echo.defenderAbility
+                    if (sent.abilityId != null && sent.abilityId == mechanic.decision.abilityId) {
+                        mayKeepIdentity(request, mechanic) && echoed == sent.ability
+                    } else {
+                        echoed == "(other)"
+                    }
                 }
-                is IgnoredCalcMechanic.Item -> when (mechanic.decision.side) {
-                    HnsItemSide.ATTACKER -> echo.attackerItem == null
-                    HnsItemSide.DEFENDER -> echo.defenderItem == null
+                is IgnoredCalcMechanic.Item -> {
+                    val attacker = mechanic.decision.side == HnsItemSide.ATTACKER
+                    val sent = if (attacker) request.attacker else request.defender
+                    val echoed = if (attacker) echo.attackerItem else echo.defenderItem
+                    if (sent.itemId != null && sent.itemId == mechanic.decision.itemId) {
+                        // An item the engine does not model is sent as an ID without a name.
+                        mayKeepIdentity(request, mechanic) && echoed == sent.item
+                    } else {
+                        echoed == null
+                    }
                 }
                 is IgnoredCalcMechanic.Field -> request.hnsLiveBattleState?.fieldStatuses?.let {
                     (it and mechanic.decision.rawMask) == 0
@@ -73,6 +86,13 @@ object CalcAuthorizedExecution {
         }
         return response
     }
+
+    /**
+     * The only ignored identities the policy sends unneutralized: ones the selected move reads as its
+     * own operand, whose caveat (a survival cap, execution state or turn order) the engine never applies.
+     */
+    private fun mayKeepIdentity(request: DamageCalculationRequest, mechanic: IgnoredCalcMechanic): Boolean =
+        CalcCapabilityPolicy.isEngineInertCaveat(mechanic) && HnsPostBetaMoveAuthority.readsIdentity(request, mechanic)
 
     internal fun validRepeatedStrikeResponse(request: DamageCalculationRequest, response: DamageCalculationResponse): Boolean {
         if (!HnsRepeatedStrikeAuthority.isFamily(request)) return response.repeatedStrike == null
@@ -91,25 +111,33 @@ object CalcAuthorizedExecution {
             rolls != rolls.sorted() || sequence.totals.map { it.nominalCount } != expectedCounts ||
             sequence.assumptions != expectedAssumptions ||
             sequence.totalUnavailableReasons.isNotEmpty() || response.range.isNotEmpty() || response.koChanceText.isNotEmpty()) return false
-        val lo = rolls.first()
+        // Triple Kick and Triple Axel list their own rolls for strikes 2 and 3; every other family repeats one strike.
+        val escalating = HnsRepeatedStrikeCountAuthority.isEscalatingMove(
+            com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id)
+        val later = sequence.laterStrikeRolls
+        if (later.size != (if (escalating) expectedCounts.last() - 1 else 0) ||
+            later.any { it.size != 16 || it != it.sorted() || it.first() < 0 || (it.last() == 0) != (rolls.last() == 0) }) return false
+        val strikes = List(expectedCounts.last()) { index -> if (index == 0 || !escalating) rolls else later[index - 1] }
         val hi = rolls.last()
-        val totals = expectedCounts.map { count ->
-            val n = count.toLong()
-            val minHits = if (hi == 0) 0 else minOf(n, ceilDiv(hp.toLong(), hi.toLong())).toInt()
-            val maxHits = when {
-                hi == 0 -> 0
-                lo == 0 -> count
-                else -> minOf(n, ceilDiv(hp.toLong(), lo.toLong())).toInt()
+        /** Strikes needed to use up the target's HP when each deals [damage], capped at [count]. */
+        fun hits(count: Int, damage: (List<Int>) -> Int): Int {
+            var total = 0L
+            for (index in 0 until count) {
+                total += damage(strikes[index])
+                if (total >= hp) return index + 1
             }
-            RepeatedStrikeTotal(count, minOf(hp.toLong(), n * lo).toInt(),
-                minOf(hp.toLong(), n * hi).toInt(), minHits, maxHits)
+            return count
+        }
+        val totals = expectedCounts.map { count ->
+            RepeatedStrikeTotal(count,
+                minOf(hp.toLong(), strikes.take(count).sumOf { it.first().toLong() }).toInt(),
+                minOf(hp.toLong(), strikes.take(count).sumOf { it.last().toLong() }).toInt(),
+                if (hi == 0) 0 else hits(count) { it.last() },
+                if (hi == 0) 0 else hits(count) { it.first() })
         }
         return sequence.totals == totals && response.minDamage == totals.minOf { it.minHpLoss } &&
             response.maxDamage == totals.maxOf { it.maxHpLoss }
     }
-
-    private fun ceilDiv(numerator: Long, denominator: Long): Long =
-        if (denominator == 0L) 0L else 1L + (numerator - 1L) / denominator
 }
 
 internal fun validUnboundRolls(rolls: List<Int>, min: Int, max: Int): Boolean =

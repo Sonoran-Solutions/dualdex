@@ -112,7 +112,11 @@ internal fun parseCalcResponseJson(
         )
     }
 
-    val rangeArray = resObj.optJSONArray(if (isAddon) "damage" else "range") ?: JSONArray()
+    // `damage` lists every roll (16, or Psywave's 101); `range` is only its two endpoints. The generic
+    // engine can also answer with a scalar or with one array per hit, which are not a flat roll list.
+    val damageArray = resObj.optJSONArray("damage")
+        ?.takeIf { rolls -> isAddon || (0 until rolls.length()).none { rolls.opt(it) !is Int } }
+    val rangeArray = damageArray ?: (if (isAddon) null else resObj.optJSONArray("range")) ?: JSONArray()
     val rangeList = mutableListOf<Int>()
     for (i in 0 until rangeArray.length()) {
         if (isAddon) {
@@ -180,17 +184,21 @@ internal fun parseCalcResponseJson(
     }
 
     val sequence = parseRepeatedStrikeResult(resObj)
+    val hnsMoveId = if (request.typeSystem == "hns_2_0_5")
+        com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id else null
     if (HnsRepeatedStrikeAuthority.isFamily(request) && sequence == null)
         return DamageCalculationResponse(success = false, error = "Repeated-strike result missing or malformed")
     val semiPreview = request.typeSystem == "hns_2_0_5" &&
-        com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id in
-        com.dualdex.pokemon.hns.Hns205MoveEffects.semiInvulnerablePreviewMoveIds
+        hnsMoveId in com.dualdex.pokemon.hns.Hns205MoveEffects.semiInvulnerablePreviewMoveIds
     if (semiPreview && resObj.optString("damageScope") != CalcResultPresentation.DAMAGING_TURN_PREVIEW_SCOPE)
         return DamageCalculationResponse(success = false, error = "Damaging-turn preview scope missing or malformed")
     return DamageCalculationResponse(
         success = true,
-        damageScope = if (semiPreview)
-            CalcResultPresentation.DAMAGING_TURN_PREVIEW_SCOPE else null,
+        // A conditional move keeps its assumptions even if the engine omitted them.
+        damageScope = hnsMoveId?.let { id ->
+            resObj.optNullableString("damageScope")?.takeIf { it.isNotBlank() }
+                ?: HnsPostBetaMoveAuthority.damageScopeCaveat(id, request.hnsLiveBattleState?.attackerTimesGotHit)
+        },
         repeatedStrike = sequence,
         minDamage = resObj.optInt("minDamage", 0),
         maxDamage = resObj.optInt("maxDamage", 0),
@@ -241,8 +249,12 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
             request.expansionTierBOperands?.toJson()?.toString()
                 ?: JSONObject().put("typeSystem", TierBCalcInputs.EXPANSION_TYPE_SYSTEM).toString()
         else -> JSONObject().apply {
-        val semiInvulnerablePreview = request.typeSystem == "hns_2_0_5" &&
-            com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id in
+        val pinnedHnsMove = if (request.typeSystem == "hns_2_0_5") {
+            com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)
+        } else {
+            null
+        }
+        val semiInvulnerablePreview = pinnedHnsMove?.id in
             com.dualdex.pokemon.hns.Hns205MoveEffects.semiInvulnerablePreviewMoveIds
         put("gen", request.gen)
         if (HnsRepeatedStrikeAuthority.isFamily(request)) {
@@ -320,7 +332,8 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                 })
             }
             request.hnsLiveBattleState?.let { live ->
-                if (semiInvulnerablePreview) {
+                // Sky Drop's grounded phase is proven from the same two operands.
+                if (semiInvulnerablePreview || HnsPostBetaMoveAuthority.isSkyDrop(request)) {
                     live.attackerSemiInvulnerableState?.let { put("hnsAttackerSemiInvulnerableState", it) }
                     live.attackerMultipleTurns?.let { put("hnsMultipleTurns", it) }
                 }
@@ -362,6 +375,16 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                 live.attackerGimmick?.let { put("hnsActiveGimmick", it) }
                 live.attackerSelectedGimmick?.let { put("hnsSelectedGimmick", it) }
                 live.attackerAteBerry?.let { put("hnsAttackerAteBerry", it) }
+                if (HnsRepeatedStrikeCountAuthority.isEscalatingMove(pinnedHnsMove?.id)) {
+                    live.attackerSureHitOnDefender?.let { put("hnsSureHitOnDefender", it) }
+                    live.attackerUsedMicleBerry?.let { put("hnsUsedMicleBerry", it) }
+                }
+                when (pinnedHnsMove?.id) {
+                    HnsPostBetaMoveAuthority.MOVE_RETALIATE ->
+                        live.attackerRetaliateTimer?.let { put("hnsRetaliateTimer", it) }
+                    HnsPostBetaMoveAuthority.MOVE_STOMPING_TANTRUM, HnsPostBetaMoveAuthority.MOVE_TEMPER_FLARE ->
+                        live.attackerStompingTantrumTimer?.let { put("hnsStompingTantrumTimer", it) }
+                }
                 if (live.attackerAnalyticTurnOrder != HnsAnalyticTurnOrder.UNKNOWN) {
                     put("hnsAnalyticTurnOrder", live.attackerAnalyticTurnOrder.name)
                 }
@@ -480,6 +503,12 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                 }
                 live.defenderStatus1?.let { put("status1", it) }
                 live.defenderPersistentVolatiles?.let { put("hnsSubstitute", it.substitute); put("hnsEndured", it.endured) }
+                if (HnsRepeatedStrikeCountAuthority.isEscalatingMove(pinnedHnsMove?.id)) {
+                    live.defenderGlaiveRush?.let { put("hnsGlaiveRush", it) }
+                    live.defenderPersistentVolatiles?.let {
+                        put("hnsForesight", it.foresight); put("hnsMiracleEye", it.miracleEye); put("hnsTelekinesis", it.telekinesis)
+                    }
+                }
                 request.defender.abilityId?.let { put("hnsEffectiveAbilityId", it) }
                 live.defenderSpeciesId?.let { put("hnsSpeciesId", it) }
                 live.defenderNeutralizingGas?.let { put("hnsNeutralizingGas", it) }
@@ -525,14 +554,10 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
         }
         request.hnsLiveBattleState?.defenderChosenMove?.let { defObj.put("hnsChosenMove", it) }
         request.hnsLiveBattleState?.defenderProtectedMethod?.let { defObj.put("hnsProtectedMethod", it) }
+        request.hnsLiveBattleState?.defenderRecordMoves?.let { defObj.put("hnsRecordMoves", JSONArray(it)) }
         put("defender", defObj)
 
         // Move
-        val pinnedHnsMove = if (request.typeSystem == "hns_2_0_5") {
-            com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)
-        } else {
-            null
-        }
         val hnsFixedSingleHitMove = pinnedHnsMove?.let { move ->
             move.power > 0 && com.dualdex.pokemon.hns.HnsMoveMechanicsRegistry.classify(move.id).category.isSupportedFixedSingleHit
         }
@@ -697,7 +722,9 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                         put("hnsMoveFamily", com.dualdex.pokemon.hns.HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_BRINE.name)
                     }
                     val postBetaCategory = com.dualdex.pokemon.hns.HnsMoveMechanicsRegistry.classify(moveId).category
-                    if (HnsPostBetaMoveAuthority.isPostBetaCategory(postBetaCategory)) {
+                    if (HnsPostBetaMoveAuthority.isPostBetaCategory(postBetaCategory) ||
+                        postBetaCategory == com.dualdex.pokemon.hns.HnsMoveMechanicsCategory.ESCALATING_THREE_HIT
+                    ) {
                         put("hnsMoveFamily", postBetaCategory.name)
                     }
                     put("hnsIsEarthquake", moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitEarthquakeMoveIds)
@@ -841,6 +868,7 @@ internal fun parseRepeatedStrikeResult(response: JSONObject): RepeatedStrikeResu
     }
     fun ints(a: JSONArray) = (0 until a.length()).map { integer(a.get(it)) }
     val totals = s.getJSONArray("totals")
+    val later = s.optJSONArray("laterStrikeRolls") ?: JSONArray()
     require(totals.length() in 1..4 && s.getJSONArray("totalUnavailableReasons").length() == 0)
     val parsedTotals = (0 until totals.length()).map { index ->
         val t = totals.getJSONObject(index)
@@ -850,5 +878,6 @@ internal fun parseRepeatedStrikeResult(response: JSONObject): RepeatedStrikeResu
     val assumptions = s.getJSONArray("assumptions")
     RepeatedStrikeResult(ints(s.getJSONArray("nominalCounts")), ints(s.getJSONArray("firstStrikeRolls")),
         parsedTotals,
-        (0 until assumptions.length()).map(assumptions::getString))
+        (0 until assumptions.length()).map(assumptions::getString),
+        laterStrikeRolls = (0 until later.length()).map { ints(later.getJSONArray(it)) })
 }.getOrNull()

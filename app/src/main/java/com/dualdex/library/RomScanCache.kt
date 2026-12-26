@@ -94,7 +94,7 @@ class RomScanCache(private val file: File, profiles: List<RomHackProfile>) {
         internal fun fingerprint(profiles: List<RomHackProfile>): String {
             val identity = JSONArray(profiles.map { p ->
                 JSONArray(listOf(
-                    p.id, p.name, p.baseGame, p.system.id, JSONArray(p.gameCodes), JSONArray(p.headerTitles),
+                    p.id, p.name, p.baseGame, p.communityManifest?.digest, p.system.id, JSONArray(p.gameCodes), JSONArray(p.headerTitles),
                     JSONArray(p.sha256Hashes.map { it.lowercase() }.sorted()), p.gameDataPackId,
                     p.isVerified, p.memoryLayoutVerified, p.interactiveControlsVerified,
                     p.battleStateReadVerified, p.battleUiVerified, p.commandCursorVerified,
@@ -106,8 +106,8 @@ class RomScanCache(private val file: File, profiles: List<RomHackProfile>) {
                 .joinToString("") { "%02x".format(it) }
         }
 
-        /** 2: GB, GBC and NDS ROMs are no longer matched to GBA profiles, so older verdicts are dropped. Entries also need their file name. */
-        const val FORMAT_VERSION = 2
+        // 3: re-evaluate names and profiles with system-aware bundled and community detection.
+        const val FORMAT_VERSION = 3
         const val MAX_DEPTH = 3
         fun isRomName(name: String): Boolean = SystemDescriptor.isSupportedRomFilename(name)
     }

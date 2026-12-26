@@ -1,5 +1,6 @@
 package com.dualdex.library
 
+import com.dualdex.community.CommunityManifestFixtures
 import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.system.SystemId
@@ -140,8 +141,43 @@ class LibraryLogicTest {
         assertEquals("Emerald", reloaded.lookup("p1", 10, 100, "a.gba")?.profileName)
         assertNull(reloaded.lookup("p1", 11, 100, "a.gba"))
         assertNull(reloaded.lookup("p1", 10, 101, "a.gba"))
+        assertNull(reloaded.lookup("p1", 10, 100, "renamed.gba"))
         assertNull(reloaded.lookup("p2", 10, 100, "a.gba"))
         assertTrue(RomScanCache.isRomName("x.GBA") && !RomScanCache.isRomName("x.sav"))
+    }
+
+    /** A provider may keep the URI, size and mtime of a renamed document, yet its name is detection evidence. */
+    @Test fun renamingADocumentBehindAStableUriRunsDetectionAgain() {
+        val community = CommunityManifestFixtures.manifest(
+            listOf("detection", mapOf("headerKeywords" to listOf("Starlight Saga")))
+        ).toProfile()
+        val profiles = CommunityManifestFixtures.builtIns + community
+        val uri = "content://prov/document/42"
+        for ((index, names) in listOf(
+            listOf("Starlight Saga.gba", "Other.gba"), listOf("Other.gba", "Starlight Saga.gba")
+        ).withIndex()) {
+            val file = File(tmp.root, "rename-$index.json")
+            var reads = 0
+            // Every scan starts from the cache file, as the app does.
+            fun scan(name: String): ScanVerdict {
+                val cache = RomScanCache(file, profiles)
+                val verdict = LibraryScanner.verdictFor(cache, profiles, uri, name, 4096, 100) {
+                    reads++
+                    ByteArray(4096).inputStream()
+                }
+                cache.retainAndSave(setOf(uri))
+                return requireNotNull(verdict)
+            }
+            for ((renames, name) in names.withIndex()) {
+                repeat(2) {
+                    val verdict = scan(name)
+                    val matches = name == "Starlight Saga.gba"
+                    assertEquals(name, if (matches) community.name else "", verdict.profileName)
+                    assertEquals(name, matches, verdict.status == RomCompatibilityStatus.COMMUNITY_UNVERIFIED)
+                }
+                assertEquals("only a rename reads the ROM again", renames + 1, reads)
+            }
+        }
     }
 
     @Test fun romNamesCoverEverySystemAndStillRejectNonRoms() {

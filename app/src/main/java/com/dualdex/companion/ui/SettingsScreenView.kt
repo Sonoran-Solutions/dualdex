@@ -30,6 +30,7 @@ import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.BundledCoreProvenance
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.ShaderFilter
+import com.dualdex.emulator.SmartFastForward
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -319,7 +320,7 @@ class SettingsScreenView(
                 interactiveBattleControls = BattleInteractionPolicy.isInteractiveVerified(profile, trust) &&
                     viewModel.isInteractiveBattleControlsEnabled.value,
                 battleAutoOpen = viewModel.isBattleAutoOpenEnabled.value,
-                smartFastForward = settingsManager.isSmartFastForwardEnabled,
+                smartFastForward = settingsManager.isSmartFastForwardEnabled && SmartFastForward.mayScanMemory(trust),
                 moveTileDamage = viewModel.isMoveTileDamageShown.value,
                 moveTileEffectiveness = viewModel.isMoveTileEffectivenessShown.value
             ),
@@ -923,6 +924,13 @@ class SettingsScreenView(
         content.addView(preferencesCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
+
+        content.addView(
+            CommunityManifestsView(context, viewModel),
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = context.dp(DualDexTheme.Spacing.section)
+            }
+        )
 
         // 6. Controls Reference Section
         val controlsCard = DualDexComponents.surfaceCard(context, elevated = false).apply {

@@ -116,6 +116,7 @@ object RomInfo {
             verification = when (compatibility.status) {
                 RomCompatibilityStatus.VERIFIED -> "Exact match for a verified ROM (SHA-256)"
                 RomCompatibilityStatus.RECOGNIZED_UNVERIFIED -> "Recognized, but this exact version is not verified"
+                RomCompatibilityStatus.COMMUNITY_UNVERIFIED -> "Unverified community manifest"
                 RomCompatibilityStatus.UNSUPPORTED -> "Not recognized"
             },
             dataPack = when (val pack = profile?.gameDataPackId) {

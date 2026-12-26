@@ -1,5 +1,6 @@
 package com.dualdex
 
+import com.dualdex.community.CommunityManifestFixtures
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.companion.ui.DiagnosticsInspectorModel
 import com.dualdex.companion.ui.DiagnosticsSession
@@ -118,6 +119,20 @@ class DiagnosticsInspectorModelTest {
         assertFalse(report.contains(sha))
         assertTrue(report.contains("0123456789abcdef0123456789abcdef01234567"))
         assertFalse("clean input must not be redacted", report.contains("[redacted]"))
+    }
+
+    @Test
+    fun communityReportDisclosesTheManifestIdWithoutTheAuthorsText() {
+        val profile = CommunityManifestFixtures.manifest().toProfile()
+        val compatibility = RomCompatibility.communityUnverified(
+            profile, sha, ProfileMatchMethod.FILENAME_KEYWORD, RomCompatibility.unsupported(sha)
+        )
+        val model = DiagnosticsInspectorModel(
+            snapshot(), gba, profile, RuntimeRomTrust.from(compatibility, sha), RaSessionState()
+        )
+        assertEquals("community manifest `starlight-saga`", model.value("Game", "Profile"))
+        assertEquals("COMMUNITY_UNVERIFIED", model.value("Game", "Compatibility"))
+        assertFalse(model.formatSanitizedBugReport().contains(profile.name))
     }
 
     @Test

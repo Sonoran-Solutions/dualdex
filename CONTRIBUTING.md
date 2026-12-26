@@ -57,6 +57,8 @@ pinned toolchain as described there instead of editing it by hand.
 
 DualDex uses modular JSON configuration files in `app/src/main/assets/profiles/` to adapt the companion UI, ROM detection, damage calculator rules, and documentation.
 
+> **Only adding level caps, notes and links?** Hack authors can publish a [community manifest](docs/COMMUNITY_MANIFESTS.md) instead. Players import it themselves, and it needs no pull request.
+
 > **Memory offsets do not come from this file.** Live reads use the memory profile in `gamedata/gen3/<id>.json`, selected by `gameId` (the `GbaGameId` enum in `native/include/pokemon_reader.h`). `playerPartyOffset`, `enemyPartyOffset` and `sha256Hashes` here must equal that profile's values; `./ci.sh fixture-test` checks them. Start with [ADDING_A_ROM.md](ADDING_A_ROM.md), which covers the memory profile, the diagnostic tool and fixtures; this section is the reference for the app profile.
 
 ### Step 1: Create the Profile JSON

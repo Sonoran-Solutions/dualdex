@@ -1,5 +1,6 @@
 package com.dualdex
 
+import com.dualdex.community.CommunityManifestV1
 import com.dualdex.emulator.CoreProvenance
 import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackProfile
@@ -147,6 +148,8 @@ object DiagnosticsFormatter {
         val shaLine = normalizedSha ?: "none"
         val profileLine = if (!hasRom) {
             "none"
+        } else if (isCommunityProfile(snapshot.activeProfileId)) {
+            communityProfileLabel(snapshot.activeProfileId)
         } else {
             val id = redactField(snapshot.activeProfileId, "")
             val name = redactField(snapshot.activeProfileName, "")
@@ -202,6 +205,13 @@ object DiagnosticsFormatter {
         }
     }
 
+    private fun isCommunityProfile(profileId: String?): Boolean =
+        profileId?.startsWith(CommunityManifestV1.RUNTIME_ID_PREFIX) == true
+
+    /** Only the validated id is suitable for sharing. Author-supplied names stay out of both reports. */
+    internal fun communityProfileLabel(profileId: String?): String =
+        "community manifest " + (CommunityManifestV1.manifestIdOf(profileId)?.let { "`$it`" } ?: REDACTED)
+
     internal fun formatDisplays(displays: List<DisplayDescriptor>): String {
         if (displays.isEmpty()) return "0 (none)"
         val summary = displays
@@ -236,7 +246,8 @@ object DiagnosticsFormatter {
 
     /**
      * Selects a privacy-safe ROM title strictly from the internal 12-byte GBA ROM header title
-     * or a known bundled [RomHackProfile] name. Never accepts raw user/library filenames.
+     * or a known bundled [RomHackProfile] name. Never accepts raw user/library filenames or a
+     * community manifest's display name.
      */
     fun selectSafeRomTitle(
         headerTitle: String?,
@@ -249,6 +260,7 @@ object DiagnosticsFormatter {
             return sanitizeRomTitle(cleanHeader, "").takeIf { it.isNotEmpty() }
         }
         val knownProfile = !profileId.isNullOrBlank() &&
+            !isCommunityProfile(profileId) &&
             profileId != RomHackProfile.UNSUPPORTED.id &&
             compatibilityStatus != null &&
             compatibilityStatus != RomCompatibilityStatus.UNSUPPORTED

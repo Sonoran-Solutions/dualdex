@@ -161,6 +161,7 @@ object UserFacingErrorMapper {
                 RomCompatibilityMessages.RECOGNIZED_UNVERIFIED_DETAIL
             }
         }
+        RomCompatibilityStatus.COMMUNITY_UNVERIFIED -> RomCompatibilityMessages.COMMUNITY_UNVERIFIED_DETAIL
         RomCompatibilityStatus.UNSUPPORTED -> RomCompatibilityMessages.UNSUPPORTED_DETAIL
     }
 

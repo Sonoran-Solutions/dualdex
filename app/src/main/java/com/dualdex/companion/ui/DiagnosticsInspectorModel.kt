@@ -123,7 +123,11 @@ class DiagnosticsInspectorModel(
             "ROM SHA-256 (short)" to shortHash(trust.activeRomSha256),
             "Compatibility" to trust.status.name,
             "Detected by" to trust.matchMethod.name,
-            "Profile" to if (recognized) "${profile.name} (${profile.id})" else "None",
+            "Profile" to when {
+                profile.isCommunityManifest -> DiagnosticsFormatter.communityProfileLabel(profile.id)
+                recognized -> "${profile.name} (${profile.id})"
+                else -> "None"
+            },
             "Engine / base game" to if (recognized) "${profile.engine} / ${profile.baseGame}" else "Unknown",
             "Profile flags" to if (recognized) flags(
                 "verified" to profile.isVerified,

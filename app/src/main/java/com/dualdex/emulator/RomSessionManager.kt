@@ -114,22 +114,22 @@ open class RomSessionManager(
     }
 
     /**
-     * Display name used to decide the ROM's system and match unverified GB/GBC profiles.
-     * For SAF `content://` URIs, always prefer the provider's display name (matching [LibraryStore])
-     * and fall back to the URI string only when unavailable.
+     * Source name used to decide the ROM's system and to match community manifests. A `content://`
+     * URI is always resolved through its provider's display name first: a document id is the
+     * provider's own and may end in `.gba` without being the file name. Falls back to the URI string,
+     * which may still identify a bundled game but is never file name evidence for a manifest.
      */
     protected open fun resolveSourceDisplayName(uri: Uri): String? {
         if (uri.scheme.equals("content", ignoreCase = true)) {
-            val resolved = queryProviderDisplayName(uri)
+            val resolved = runCatching { queryProviderDisplayName(uri) }.getOrNull()
             if (!resolved.isNullOrBlank()) return resolved
         }
         return uri.toString()
     }
 
+    /** The provider's `DISPLAY_NAME` for a `content://` [uri], or null when it reports none. */
     internal open fun queryProviderDisplayName(uri: Uri): String? =
-        context?.let { ctx ->
-            runCatching { androidx.documentfile.provider.DocumentFile.fromSingleUri(ctx, uri)?.name }.getOrNull()
-        }
+        context?.let { androidx.documentfile.provider.DocumentFile.fromSingleUri(it, uri)?.name }
 
     /**
      * Executes a safe, serialized ROM switch transaction.
@@ -408,6 +408,9 @@ open class RomSessionManager(
                     cachedRomFile, targetSystem, finalHash, loadedProfiles, preferredTitle, sourceDisplayName
                 )
                 val profile = detection.profile
+                profile.communityManifest?.let {
+                    Log.i(TAG, "ROM matched community manifest '${it.manifestId}' (${detection.status}); live memory stays disabled")
+                }
                 val newIdentity = cachedIdentity.copy(
                     displayName = gameTitle.ifBlank { cachedIdentity.displayName }
                 )
@@ -751,18 +754,27 @@ open class RomSessionManager(
             preferredTitle: String?,
             sourceDisplayName: String?
         ): Pair<RomCompatibility, String> {
+            val sourceName = sourceFileName(sourceDisplayName)
+            // A document id can look like a file name, but only a provider-reported name, local
+            // path or file URI can supply keyword evidence for a community manifest.
+            val source = sourceDisplayName.orEmpty().trimStart()
+            val manifestName = sourceName.takeUnless {
+                "://" in source && (source.startsWith("content://", ignoreCase = true) ||
+                    SystemDescriptor.fromFilename(source) == null)
+            }
             if (system.id == SystemId.GBA) {
-                val detection = RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle, system.id)
+                fun detect(title: String?) = RomHackDetector.detectCompatibility(
+                    cachedRomFile, loadedProfiles, title, system.id, sourceFileName = manifestName
+                )
+                val detection = detect(preferredTitle)
                 val hackBySourceName = if (detection.namesHackOrExactRom()) {
                     null
                 } else {
-                    sourceFileName(sourceDisplayName)
-                        ?.let { RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, it, system.id) }
+                    sourceName?.let { detect(it) }
                         ?.takeIf { it.namesHackOrExactRom() }
                 }
                 return (hackBySourceName ?: detection) to sessionTitle(preferredTitle, detection)
             }
-            val sourceName = sourceFileName(sourceDisplayName)
             val sourceTitle = sourceTitleStem(sourceDisplayName)
             val requestedTitle = preferredTitle?.takeIf { it.isNotBlank() }
             val header = if (system.id == SystemId.NDS) {
@@ -778,7 +790,8 @@ open class RomSessionManager(
                 profiles = loadedProfiles,
                 fileName = sourceName ?: requestedTitle.orEmpty(),
                 romLength = cachedRomFile.length(),
-                system = system.id
+                system = system.id,
+                sourceFileName = manifestName
             )
             return detection to (requestedTitle ?: sourceTitle ?: cachedRomFile.nameWithoutExtension)
         }

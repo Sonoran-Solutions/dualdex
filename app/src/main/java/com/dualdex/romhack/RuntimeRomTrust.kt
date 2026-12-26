@@ -24,7 +24,12 @@ data class RuntimeRomTrust(
     val battleStateReadVerified: Boolean = false,
     val profileSha256Hashes: List<String> = emptyList(),
     val reason: String = "",
-    val explicitStatus: RomCompatibilityStatus? = null
+    val explicitStatus: RomCompatibilityStatus? = null,
+    /**
+     * True when the profile is a user-imported community manifest. A hard ceiling: it closes
+     * [exactRuntimeVerified], and with it every live-memory gate, whatever the other fields claim.
+     */
+    val isCommunityManifest: Boolean = false
 ) {
     constructor(
         status: RomCompatibilityStatus,
@@ -35,7 +40,8 @@ data class RuntimeRomTrust(
         memoryLayoutVerified: Boolean = false,
         profileSha256Hashes: List<String> = emptyList(),
         reason: String = "",
-        battleStateReadVerified: Boolean = false
+        battleStateReadVerified: Boolean = false,
+        isCommunityManifest: Boolean = false
     ) : this(
         matchMethod = matchMethod,
         detectedSha256 = detectedSha256,
@@ -45,7 +51,8 @@ data class RuntimeRomTrust(
         battleStateReadVerified = battleStateReadVerified,
         profileSha256Hashes = profileSha256Hashes,
         reason = reason,
-        explicitStatus = status
+        explicitStatus = status,
+        isCommunityManifest = isCommunityManifest
     )
 
     /**
@@ -54,7 +61,8 @@ data class RuntimeRomTrust(
      * memory layout, and the runtime hash equals both the detected hash and a profile hash.
      */
     val exactRuntimeVerified: Boolean
-        get() = (explicitStatus == null || explicitStatus == RomCompatibilityStatus.VERIFIED) &&
+        get() = !isCommunityManifest &&
+            (explicitStatus == null || explicitStatus == RomCompatibilityStatus.VERIFIED) &&
             matchMethod == ProfileMatchMethod.EXACT_SHA256 &&
             profileVerified &&
             memoryLayoutVerified &&
@@ -63,7 +71,7 @@ data class RuntimeRomTrust(
             profileSha256Hashes.any { it.equals(activeRomSha256, ignoreCase = true) }
 
     val status: RomCompatibilityStatus
-        get() = explicitStatus ?: when {
+        get() = if (isCommunityManifest) RomCompatibilityStatus.COMMUNITY_UNVERIFIED else explicitStatus ?: when {
             exactRuntimeVerified -> RomCompatibilityStatus.VERIFIED
             matchMethod != ProfileMatchMethod.DEFAULT_FALLBACK || !detectedSha256.isBlank() ->
                 RomCompatibilityStatus.RECOGNIZED_UNVERIFIED
@@ -119,7 +127,8 @@ data class RuntimeRomTrust(
             memoryLayoutVerified = compatibility.profile.memoryLayoutVerified,
             battleStateReadVerified = compatibility.profile.battleStateReadVerified,
             profileSha256Hashes = compatibility.profile.sha256Hashes,
-            reason = compatibility.reason
+            reason = compatibility.reason,
+            isCommunityManifest = compatibility.profile.isCommunityManifest
         )
     }
 }

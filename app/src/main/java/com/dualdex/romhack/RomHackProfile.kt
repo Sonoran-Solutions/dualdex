@@ -1,5 +1,6 @@
 package com.dualdex.romhack
 
+import com.dualdex.community.CommunityManifestV1
 import com.dualdex.pokemon.RomIconTableSpec
 import com.dualdex.system.SystemId
 
@@ -78,8 +79,17 @@ data class RomHackProfile(
     /** Target console. Dual-mode Game Boy cartridges may use either the GB or GBC extension. */
     val system: SystemId = SystemId.GBA,
     /** Nintendo DS cartridge game codes (header offset 0x0C) this game ships under; NDS profiles only. */
-    val gameCodes: List<String> = emptyList()
+    val gameCodes: List<String> = emptyList(),
+    /** The user-imported manifest this profile came from; null for every bundled profile. */
+    val communityManifest: CommunityManifestV1? = null
 ) {
+    /**
+     * True for user-imported metadata. [RuntimeRomTrust] and [RomCompatibility] refuse live memory
+     * for such a profile whatever its other flags say.
+     */
+    val isCommunityManifest: Boolean
+        get() = communityManifest != null
+
     fun isSupportedVanillaGen3(): Boolean =
         isVerified && memoryLayoutVerified && engine.equals("Vanilla", ignoreCase = true) && !hasPhysSpecSplit && customSpecies.isEmpty() && gameId in 1..5
 

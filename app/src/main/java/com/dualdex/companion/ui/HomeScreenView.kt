@@ -16,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.dualdex.community.CommunityManifestRegistry
 import com.dualdex.companion.CompanionTab
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.companion.RomItem
@@ -737,7 +738,8 @@ class HomeScreenView(
         val badgeColor = when {
             isUnavailable -> DualDexTheme.Color.danger
             rom.status == RomCompatibilityStatus.VERIFIED -> DualDexTheme.Color.success
-            rom.status == RomCompatibilityStatus.RECOGNIZED_UNVERIFIED -> DualDexTheme.Color.warning
+            rom.status == RomCompatibilityStatus.RECOGNIZED_UNVERIFIED ||
+                rom.status == RomCompatibilityStatus.COMMUNITY_UNVERIFIED -> DualDexTheme.Color.warning
             rom.status == RomCompatibilityStatus.UNSUPPORTED -> DualDexTheme.Color.textSecondary
             else -> DualDexTheme.Color.textSecondary
         }
@@ -1110,8 +1112,9 @@ class HomeScreenView(
         val stream = context.contentResolver.openInputStream(rom.uri)
             ?: throw FileNotFoundException("ROM stream returned null")
         val (header, sums) = LibraryScanner.headerAndChecksums(stream)
+        val profiles = CommunityManifestRegistry.withCommunityProfiles(ProfileLoader.loadProfilesFromAssets(context))
         val compatibility = RomHackDetector.detectCompatibilityFromBytes(
-            header, sums.sha256, ProfileLoader.loadProfilesFromAssets(context), rom.fileName, sums.size
+            header, sums.sha256, profiles, rom.fileName, sums.size
         )
         // The title/code fields sit at GBA header offsets and mean nothing for other systems.
         val h = sums.header?.takeIf { SystemDescriptor.fromFilename(rom.fileName)?.id == SystemId.GBA }

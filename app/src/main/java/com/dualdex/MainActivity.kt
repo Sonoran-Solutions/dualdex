@@ -38,6 +38,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.dualdex.adaptive.*
 import com.dualdex.calculator.DamageCalculator
+import com.dualdex.community.CommunityManifestRegistry
+import com.dualdex.community.CommunityManifestStore
 import com.dualdex.companion.CompanionNavigation
 import com.dualdex.companion.CompanionPresentation
 import com.dualdex.companion.CompanionTab
@@ -93,6 +95,9 @@ import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectIndexed
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -126,7 +131,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private var displayManager: DisplayManager? = null
     private var restoreBottomScreenBtn: TextView? = null
     private var ndsControls: NdsControlStrip? = null
-    private val loadedProfiles: List<RomHackProfile> get() = session.loadedProfiles
+    /** Bundled profiles, then the enabled community ones as of now, so a toggle needs no restart. */
+    private val loadedProfiles: List<RomHackProfile>
+        get() = CommunityManifestRegistry.withCommunityProfiles(session.loadedProfiles)
     private val audioDriver: AudioDriver get() = session.audioDriver
     private var romScanJob: kotlinx.coroutines.Job? = null
     private val displayAudioBinding by lazy {
@@ -549,6 +556,15 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         session.pendingCoverSha = null
         if (uri != null && com.dualdex.library.CoverArt.setFromUri(this, sha, uri)) {
             scanCurrentLibrary()
+        }
+    }
+
+    private val importCommunityManifestLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val registry = CommunityManifestRegistry.active
+        if (uri != null && registry != null) {
+            val resolver = applicationContext.contentResolver
+            // The outcome is published through registry.state, which the Settings card renders.
+            CoroutineScope(Dispatchers.IO).launch { registry.importFrom { resolver.openInputStream(uri) } }
         }
     }
 
@@ -1187,6 +1203,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
                 // 2. Load ROM Hack JSON profiles from assets
                 session.loadedProfiles = ProfileLoader.loadProfilesFromAssets(this)
+                CommunityManifestRegistry.active =
+                    CommunityManifestRegistry(CommunityManifestStore(filesDir), session.loadedProfiles)
                 Log.i("DualDex", "Loaded ${loadedProfiles.size} ROM hack profiles.")
 
                 // 3. Initialize mGBA Libretro core
@@ -1249,6 +1267,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = { initial ->
                 runOnUiThread { chooseShareSavesFolderLauncher.launch(initial) }
             }
+            CommunityManifestRegistry.requestImport = {
+                runOnUiThread { importCommunityManifestLauncher.launch(arrayOf("*/*")) }
+            }
             SaveBackupExporter.requestBackupExport = {
                 runOnUiThread { startBackupExportFlow() }
             }
@@ -1262,6 +1283,17 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             setupDisplays()
             syncEffectiveRewindBinding(syncCoordinatorRewindFlag = false)
 
+            CommunityManifestRegistry.active?.let { registry ->
+                lifecycleScope.launch {
+                    registry.state.map { state -> state.listing.installed.filter { it.enabled } }
+                        .distinctUntilChanged()
+                        .collectIndexed { index, _ ->
+                            // The first value too: it may have changed while no activity was alive.
+                            com.dualdex.library.PatchFlow.refreshCompatibility { loadedProfiles }
+                            if (index > 0) scanCurrentLibrary()
+                        }
+                }
+            }
             lifecycleScope.launch {
                 LibretroCoreCoordinator.defaultInstance.raHardcoreChanges.collect {
                     syncEffectiveRewindBinding(syncCoordinatorRewindFlag = false)
@@ -1307,7 +1339,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 }
             }
             val patchRefreshTracker = com.dualdex.library.PatchRefreshTracker(
-                com.dualdex.library.PatchFlow.status.value as? com.dualdex.library.PatchFlow.Status.Saved
+                (com.dualdex.library.PatchFlow.status.value as? com.dualdex.library.PatchFlow.Status.Saved)?.saveId
             )
             lifecycleScope.launch {
                 com.dualdex.library.PatchFlow.status.collect { st ->
@@ -1393,7 +1425,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val core = LibretroCoreCoordinator.defaultInstance
         val sha = identity.sha256.lowercase()
         // Profile-layout reads (gMain address, player location) only for the exact verified ROM, by
-        // the same gate as the companion; any other ROM keeps the IWRAM-only gMain discovery.
+        // the same gate as the companion; any other ROM keeps the IWRAM-only gMain discovery, except
+        // a community-matched one, which SmartFastForward never reads.
         val trust = viewModel.runtimeRomTrust.value
         val exact = SmartFastForward.mayReadProfileMemory(trust, identity.sha256)
         return SmartFastForward(
@@ -1406,6 +1439,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             },
             onLearned = { settingsManager.setSmartFastForwardLearned(sha, it.encode()) },
             isEnabled = { settingsManager.isSmartFastForwardEnabled },
+            trust = { viewModel.runtimeRomTrust.value },
         )
     }
 
@@ -1486,8 +1520,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                         holder.onRefreshHomeScreen?.invoke()
                         Toast.makeText(
                             app,
-                            "Loaded: ${RomCompatibilityMessages.profileLabel(result.profile, vm.runtimeRomTrust.value.status)}" +
-                                if (result.profile.id == RomHackProfile.UNSUPPORTED.id) "" else " (${result.profile.engine})",
+                            RomCompatibilityMessages.loadedMessage(
+                                result.profile, vm.runtimeRomTrust.value.status, preferredTitle
+                            ),
                             Toast.LENGTH_LONG
                         ).show()
                     }
@@ -2162,6 +2197,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         com.dualdex.library.PatchFlow.pickPatchRequest = null
         com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = null
         SaveBackupExporter.requestBackupExport = null
+        CommunityManifestRegistry.requestImport = null
         displayAudioBinding.release()
         if (SaveStateScreenView.hostPickerRegistry === activityResultRegistry) SaveStateScreenView.hostPickerRegistry = null
         session.inputManager.onShortcut = null

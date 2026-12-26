@@ -13,11 +13,13 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Persists per-ROM [NuzlockeRunState] JSON files under [baseDir]`/<romSha256>.json`
  * using strict canonical SHA-256 validation, fsync'd write-to-temp + atomic rename +
  * parent-directory fsync, and fail-closed rejection on mismatched or corrupt files.
+ * Writes to the same ROM are serialized across stores sharing the canonical directory.
  */
 class NuzlockeStore internal constructor(
     private val baseDir: File,
@@ -54,7 +56,17 @@ class NuzlockeStore internal constructor(
 
     internal val directory: File get() = baseDir
 
-    private val storeLock = Any()
+    /** Identifies the directory across stores that spell its path differently. */
+    internal val canonicalDirectory: File by lazy {
+        runCatching { baseDir.canonicalFile }.getOrElse { baseDir.absoluteFile }
+    }
+
+    /**
+     * Held by every write, and by a caller that has to check a file and replace it in one step. It is
+     * held across disk I/O, so take it last: no other lock may be acquired while holding it.
+     */
+    internal fun writeLock(canonicalRomSha256: String): Any =
+        writeLocks.computeIfAbsent(File(canonicalDirectory, "$canonicalRomSha256.json")) { Any() }
 
     fun fileForRom(romSha256: String): File? {
         val canonical = canonicalSha256(romSha256) ?: return null
@@ -66,16 +78,15 @@ class NuzlockeStore internal constructor(
      * invalid, the file is missing/corrupt, or the embedded `romSha256` does not match [romSha256].
      */
     fun loadOrNull(romSha256: String): NuzlockeRunState? {
-        val canonical = canonicalSha256(romSha256) ?: return null
-        val file = File(baseDir, "$canonical.json")
-        if (!file.isFile) return null
-        return try {
-            val raw = file.readText(StandardCharsets.UTF_8)
-            if (raw.isBlank()) return null
-            decode(raw, expectedRomSha256 = canonical)
-        } catch (_: Exception) {
-            null
-        }
+        val bytes = runCatching { readBytes(romSha256) }.getOrNull() ?: return null
+        return parseOrNull(romSha256, bytes)
+    }
+
+    /** Validates [bytes], the content of the file of [romSha256], as [loadOrNull] does. */
+    internal fun parseOrNull(romSha256: String, bytes: ByteArray): NuzlockeRunState? = try {
+        decode(bytes.toString(StandardCharsets.UTF_8), expectedRomSha256 = romSha256)
+    } catch (_: Exception) {
+        null
     }
 
     fun load(romSha256: String): NuzlockeRunState {
@@ -83,12 +94,24 @@ class NuzlockeStore internal constructor(
         return loadOrNull(canonical) ?: NuzlockeRunState(romSha256 = canonical)
     }
 
+    /** The exact content of the file of [romSha256], or `null` if there is none. */
+    @Throws(IOException::class)
+    internal fun readBytes(romSha256: String): ByteArray? =
+        fileForRom(romSha256)?.takeIf { it.exists() }?.readBytes()
+
     /**
      * Atomically writes [state] strictly to the destination bound by [expectedRomSha256].
      * Refuses if [expectedRomSha256] or `state.romSha256` is not a valid canonical SHA-256 or if
      * they do not match. Never swallows fsync errors and never falls back to a non-atomic move.
+     *
+     * [onReplaced] gets the bytes written as soon as they are the content of the file. The save can
+     * still fail after that, when the directory cannot be synced.
      */
-    fun saveResult(expectedRomSha256: String, state: NuzlockeRunState): Result<Unit> {
+    fun saveResult(
+        expectedRomSha256: String,
+        state: NuzlockeRunState,
+        onReplaced: (ByteArray) -> Unit = {}
+    ): Result<Unit> {
         val canonicalExpected = canonicalSha256(expectedRomSha256)
             ?: return Result.failure(IllegalArgumentException("Invalid target ROM SHA-256"))
         val canonicalState = canonicalSha256(state.romSha256)
@@ -107,7 +130,7 @@ class NuzlockeStore internal constructor(
             state.copy(romSha256 = canonicalExpected)
         }
 
-        synchronized(storeLock) {
+        synchronized(writeLock(canonicalExpected)) {
             val target = File(baseDir, "$canonicalExpected.json")
             var tmp: Path? = null
             return try {
@@ -129,6 +152,7 @@ class NuzlockeStore internal constructor(
                     fileOps.forceFile(channel)
                 }
                 fileOps.atomicMove(staged, target.toPath())
+                onReplaced(payload)
                 fileOps.forceDir(baseDir.toPath())
                 Result.success(Unit)
             } catch (e: Exception) {
@@ -267,6 +291,7 @@ class NuzlockeStore internal constructor(
     companion object {
         private const val SCHEMA_VERSION = 1
         private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
+        private val writeLocks = ConcurrentHashMap<File, Any>()
         private val ROOT_KEYS = setOf(
             "schemaVersion", "romSha256", "enabled", "dupesClause", "levelCap", "encounters", "fallen"
         )

@@ -1,6 +1,8 @@
 <resources>
     <style name="Theme.DualDex" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="android:keepScreenOn">true</item>
+        <!-- Edge-to-edge: this shows behind system bars and the display cutout. -->
+        <item name="android:windowBackground">@android:color/black</item>
     </style>
     <!-- Frontend launches: no opaque window flash over the frontend while the ROM loads. -->
     <style name="Theme.DualDex.Translucent">

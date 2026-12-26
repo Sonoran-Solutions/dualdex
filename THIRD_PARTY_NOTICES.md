@@ -133,14 +133,15 @@ Kotlin artifacts come from the same Google / JetBrains Apache-2.0 projects.
 
 | Coordinate | License | Upstream |
 |---|---|---|
-| `androidx.core:core-ktx:1.13.1` | Apache-2.0 | <https://developer.android.com/jetpack/androidx/releases/core> |
+| `androidx.core:core-ktx:1.16.0` | Apache-2.0 | <https://developer.android.com/jetpack/androidx/releases/core> |
+| `androidx.activity:activity-ktx:1.10.1` | Apache-2.0 | <https://developer.android.com/jetpack/androidx/releases/activity> |
 | `androidx.appcompat:appcompat:1.7.0` | Apache-2.0 | <https://developer.android.com/jetpack/androidx/releases/appcompat> |
 | `androidx.documentfile:documentfile:1.0.0` | Apache-2.0 | <https://developer.android.com/jetpack/androidx/releases/documentfile> |
 | `androidx.window:window:1.5.1` | Apache-2.0 | <https://developer.android.com/jetpack/androidx/releases/window> |
 | `com.google.android.material:material:1.12.0` | Apache-2.0 | <https://github.com/material-components/material-components-android> |
 
 The Kotlin standard library (`org.jetbrains.kotlin:kotlin-stdlib`, aligned with
-the Kotlin Gradle plugin `1.9.24` in the root `build.gradle.kts`) is added
+the Kotlin Gradle plugin `2.1.20` in the root `build.gradle.kts`) is added
 implicitly by the Kotlin Android plugin. It is Apache-2.0,
 <https://github.com/JetBrains/kotlin>.
 
@@ -166,9 +167,9 @@ dependencies. Any that get added must be listed here.
 | Tool | Version | License | Role |
 |---|---|---|---|
 | `esbuild` | `0.28.2` (with matching `@esbuild/*` platform binaries) | MIT, <https://github.com/evanw/esbuild> | Build-time JS bundler for `tools/calc-bundler/`. Not shipped. |
-| Android Gradle Plugin (`com.android.application`) | `8.5.2` | Apache-2.0 | Build only |
-| Kotlin Gradle Plugin (`org.jetbrains.kotlin.android`) | `1.9.24` | Apache-2.0 | Build only |
-| Gradle wrapper | `8.8` | Apache-2.0 | Build only |
+| Android Gradle Plugin (`com.android.application`) | `8.9.1` | Apache-2.0 | Build only |
+| Kotlin Gradle Plugin (`org.jetbrains.kotlin.android`) | `2.1.20` | Apache-2.0 | Build only |
+| Gradle wrapper | `8.11.1` | Apache-2.0 | Build only |
 | Android NDK / CMake | `27.2.12479018` / `3.22.1` | Apache-2.0 (NDK), BSD-3-Clause (CMake) | Build only (except the `libc++_shared.so` runtime in §1.5) |
 
 ## 5. License texts

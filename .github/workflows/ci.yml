@@ -59,7 +59,7 @@ jobs:
         if: steps.changes.outputs.full != 'false'
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools'
+          packages: 'platform-tools platforms;android-36'
 
       - name: Run canonical tests (self-contained)
         if: steps.changes.outputs.full != 'false'
@@ -109,7 +109,7 @@ jobs:
         if: steps.changes.outputs.full != 'false'
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools'
+          packages: 'platform-tools platforms;android-36'
 
       - name: Run canonical build
         if: steps.changes.outputs.full != 'false'
@@ -163,7 +163,7 @@ jobs:
         if: steps.changes.outputs.full != 'false'
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools'
+          packages: 'platform-tools platforms;android-36'
 
       # The data-pack verification step runs the ARM preprocessor against the
       # pinned upstream source, so the job needs arm-none-eabi-cpp on PATH plus

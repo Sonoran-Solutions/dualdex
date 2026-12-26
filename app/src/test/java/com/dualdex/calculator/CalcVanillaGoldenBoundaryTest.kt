@@ -776,8 +776,10 @@ class CalcVanillaGoldenBoundaryTest {
     private fun JSONArray.toIntList(): List<Int> = (0 until length()).map { getInt(it) }
 
     private fun assertJsonEquals(path: String, expected: JSONObject, actual: JSONObject) {
-        assertEquals("$path keys", expected.keySet(), actual.keySet())
-        for (key in expected.keySet()) {
+        val expectedKeys = expected.keys().asSequence().toSet()
+        val actualKeys = actual.keys().asSequence().toSet()
+        assertEquals("$path keys", expectedKeys, actualKeys)
+        for (key in expectedKeys) {
             val expectedValue = expected.get(key)
             val actualValue = actual.get(key)
             when (expectedValue) {

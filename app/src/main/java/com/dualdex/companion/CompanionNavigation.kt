@@ -29,6 +29,10 @@ object CompanionNavigation {
         CompanionTab.SETTINGS -> CompanionTab.MORE
     }
 
+    /** The primary tab [step] places after the one [tab] belongs to, wrapping at both ends. */
+    fun adjacentPrimaryTab(tab: CompanionTab, step: Int): CompanionTab =
+        primaryTabs[(primaryTabs.indexOf(primaryTabFor(tab)) + step).mod(primaryTabs.size)]
+
     /** Global Battle navigation always opens the primary Battle mode. */
     fun battleModeForGlobalDestination(tab: CompanionTab): BattleMode? =
         if (tab == CompanionTab.BATTLE) BattleMode.BATTLE else null

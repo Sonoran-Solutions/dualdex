@@ -1,5 +1,6 @@
 import java.util.Properties
 import java.util.concurrent.TimeUnit
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
@@ -82,13 +83,13 @@ val enableMinify: Boolean =
 
 android {
     namespace = "com.dualdex"
-    compileSdk = 34
+    compileSdk = 36
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.dualdex"
         minSdk = 28
-        targetSdk = 34
+        targetSdk = 36
 
         // Monotonic versionCode policy (see RELEASE_ENGINEERING.md):
         // every distributed Android build increments versionCode by 1 and it
@@ -193,17 +194,22 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
         jniLibs {
+            // CoreLocator dlopen()s the bundled core by path, so libraries must be extracted to
+            // nativeLibraryDir. Extraction also makes APK zip alignment irrelevant, but not ELF
+            // segment alignment: see "16 KB page sizes" in RELEASE_ENGINEERING.md.
             useLegacyPackaging = true
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
@@ -231,7 +237,8 @@ tasks.matching { it.name == "preReleaseBuild" }.configureEach {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.core:core-ktx:1.16.0")
+    implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.documentfile:documentfile:1.0.0")
     implementation("androidx.window:window:1.5.1")

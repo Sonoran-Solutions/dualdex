@@ -396,6 +396,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    /** Champions companion: shows one PK file. The read is bounded, needs no ROM and changes nothing. */
+    private val inspectPkLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        // Owned by the retained session: this activity may be gone before the read ends.
+        if (uri != null) viewModel.championsSession.inspectPk(applicationContext, uri)
+    }
+
     private val exportSaveLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
         if (uri != null) {
             val identity = viewModel.activeRomIdentity.value
@@ -1214,6 +1220,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 session.pendingCoverSha = sha
                 pickCoverLauncher.launch(arrayOf("image/*"))
             }
+            viewModel.championsSession.requestPkFile = { inspectPkLauncher.launch(arrayOf("*/*")) }
             com.dualdex.library.PatchFlow.pickPatchRequest = {
                 runOnUiThread { pickPatchLauncher.launch(arrayOf("*/*")) }
             }
@@ -2130,6 +2137,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         session.onReleaseInputs = null
         session.onRestartLoop = null
         com.dualdex.library.CoverArt.pickRequest = null
+        viewModel.championsSession.requestPkFile = null
         com.dualdex.library.PatchFlow.pickPatchRequest = null
         com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = null
         SaveBackupExporter.requestBackupExport = null

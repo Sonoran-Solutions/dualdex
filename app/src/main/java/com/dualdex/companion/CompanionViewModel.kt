@@ -230,6 +230,7 @@ enum class CompanionTab(val title: String) {
     CHEATS("Cheats"),
     SAVES("Saves"),
     BATTLE("Battle"),
+    CHAMPIONS("Champions Companion"),
     SETTINGS("Settings"),
     MORE("More")
 }
@@ -301,6 +302,9 @@ class CompanionViewModel(
 
     /** The verified Game Boy battle in progress, or null. */
     val gen12Battle: StateFlow<com.dualdex.pokemon.gen12.Gen12LiveBattle?> = _gen12Battle.asStateFlow()
+
+    /** Standalone Champions companion; deliberately untouched by ROM switches and unloads. */
+    val championsSession = com.dualdex.champions.ui.ChampionsCompanionSession(scope)
 
     private val _scannedRoms = MutableStateFlow<List<RomItem>>(emptyList())
     val scannedRoms: StateFlow<List<RomItem>> = _scannedRoms.asStateFlow()

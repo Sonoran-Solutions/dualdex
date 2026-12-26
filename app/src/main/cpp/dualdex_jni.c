@@ -1803,71 +1803,40 @@ Java_com_dualdex_emulator_LibretroHost_nativeCheatSet(JNIEnv* env, jobject thiz,
 // -------------------------------------------------------------
 
 JNIEXPORT jboolean JNICALL
-Java_com_dualdex_calculator_DamageCalculator_nativeInit(JNIEnv* env, jobject thiz, jstring bundle_js) {
+Java_com_dualdex_calculator_DamageCalculator_nativeInitRuleset(JNIEnv* env, jobject thiz, jint ruleset, jstring bundle_js) {
     (void)thiz;
     if (!bundle_js) return JNI_FALSE;
 
-    const char* js_str = (*env)->GetStringUTFChars(env, bundle_js, NULL);
-    bool ok = js_calc_init(js_str);
-    (*env)->ReleaseStringUTFChars(env, bundle_js, js_str);
-
-    return ok ? JNI_TRUE : JNI_FALSE;
-}
-
-JNIEXPORT jstring JNICALL
-Java_com_dualdex_calculator_DamageCalculator_nativeCalculate(JNIEnv* env, jobject thiz, jstring input_json) {
-    (void)thiz;
-    if (!input_json) return NULL;
-
-    const char* json_str = (*env)->GetStringUTFChars(env, input_json, NULL);
-    char* result_str = js_calc_calculate(json_str);
-    (*env)->ReleaseStringUTFChars(env, input_json, json_str);
-
-    if (!result_str) return NULL;
-
-    jstring j_out = (*env)->NewStringUTF(env, result_str);
-    free(result_str);
-    return j_out;
-}
-
-JNIEXPORT void JNICALL
-Java_com_dualdex_calculator_DamageCalculator_nativeCleanup(JNIEnv* env, jobject thiz) {
-    (void)env;
-    (void)thiz;
-    js_calc_cleanup();
-}
-
-/* The Gen 4-5 bundle runs in its own ruleset context; the calls above address the default one. */
-JNIEXPORT jboolean JNICALL
-Java_com_dualdex_calculator_DamageCalculator_nativeInitGen45(JNIEnv* env, jobject thiz, jstring bundle_js) {
-    (void)thiz;
-    if (!bundle_js) return JNI_FALSE;
     const char* js_str = (*env)->GetStringUTFChars(env, bundle_js, NULL);
     if (!js_str) return JNI_FALSE;
-    bool ok = js_calc_init_ruleset(JS_CALC_RULESET_GEN45, js_str);
+    bool ok = js_calc_init_ruleset((JsCalcRuleset)ruleset, js_str);
     (*env)->ReleaseStringUTFChars(env, bundle_js, js_str);
+
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_dualdex_calculator_DamageCalculator_nativeCalculateGen45(JNIEnv* env, jobject thiz, jstring input_json) {
+Java_com_dualdex_calculator_DamageCalculator_nativeCalculateRuleset(JNIEnv* env, jobject thiz, jint ruleset, jstring input_json) {
     (void)thiz;
     if (!input_json) return NULL;
+
     const char* json_str = (*env)->GetStringUTFChars(env, input_json, NULL);
     if (!json_str) return NULL;
-    char* result_str = js_calc_calculate_ruleset(JS_CALC_RULESET_GEN45, json_str);
+    char* result_str = js_calc_calculate_ruleset((JsCalcRuleset)ruleset, json_str);
     (*env)->ReleaseStringUTFChars(env, input_json, json_str);
+
     if (!result_str) return NULL;
+
     jstring j_out = (*env)->NewStringUTF(env, result_str);
     free(result_str);
     return j_out;
 }
 
 JNIEXPORT void JNICALL
-Java_com_dualdex_calculator_DamageCalculator_nativeCleanupGen45(JNIEnv* env, jobject thiz) {
+Java_com_dualdex_calculator_DamageCalculator_nativeCleanupRuleset(JNIEnv* env, jobject thiz, jint ruleset) {
     (void)env;
     (void)thiz;
-    js_calc_cleanup_ruleset(JS_CALC_RULESET_GEN45);
+    js_calc_cleanup_ruleset((JsCalcRuleset)ruleset);
 }
 
 /* Smart fast-forward: raw bounds-checked read of emulated GBA memory (IWRAM/EWRAM). */

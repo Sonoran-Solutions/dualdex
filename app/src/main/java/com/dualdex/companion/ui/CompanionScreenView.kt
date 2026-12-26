@@ -30,6 +30,7 @@ import androidx.core.content.ContextCompat
 import com.dualdex.R
 import com.dualdex.adaptive.ChromeDensity
 import com.dualdex.adaptive.DisplayLayoutPolicy
+import com.dualdex.champions.ui.ChampionsCompanionScreenView
 import com.dualdex.companion.CompanionNavigation
 import com.dualdex.companion.CompanionTab
 import com.dualdex.companion.CompanionViewModel
@@ -146,6 +147,7 @@ class CompanionScreenView(
     private val battleView: BattleConsoleScreenView get() = battleViewHolder.value
     private val docsViewHolder = lazy { DocsScreenView(context, viewModel) }
     private val docsView: DocsScreenView get() = docsViewHolder.value
+    private val championsView by lazy { ChampionsCompanionScreenView(context, viewModel.championsSession) }
     private val cheatsView: CheatsScreenView by lazy { CheatsScreenView(context, viewModel) }
     private val savesView: SaveStateScreenView by lazy {
         SaveStateScreenView(context, viewModel, onImportSaveRequested, onExportSaveRequested, onChooseSavesFolderRequested)
@@ -409,6 +411,7 @@ class CompanionScreenView(
             CompanionTab.DOCS -> docsView.apply { refreshUI() }
             CompanionTab.CHEATS -> if (showCheatNotice) hardcoreCheatsNotice else cheatsView.apply { refreshUI() }
             CompanionTab.SAVES -> savesView.apply { refreshUI() }
+            CompanionTab.CHAMPIONS -> championsView
             CompanionTab.SETTINGS -> settingsView
             CompanionTab.MORE -> if (showAchievements) {
                 achievementsViewHolder.value.apply { render(retroAchievements.state.value) }

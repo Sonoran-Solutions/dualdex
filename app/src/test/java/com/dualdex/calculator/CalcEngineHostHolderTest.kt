@@ -13,20 +13,26 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 class CalcEngineHostHolderTest {
-    /** Stands in for the one native QuickJS context, which every host would share. */
+    /** Tracks the one slot the host keeps resident. */
     private class NativeContext {
         val loaded = AtomicReference<String?>(null)
         val misuse: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
         fun host(beforeInit: () -> Unit = {}) = CalcEngineHost(
             loadBundle = { it.name },
-            init = { bundle ->
+            init = { id, bundle ->
+                if (CalcEngine.valueOf(bundle).nativeId != id) misuse += "init $bundle in $id"
                 beforeInit()
                 if (!loaded.compareAndSet(null, bundle)) misuse += "init $bundle over ${loaded.get()}"
                 true
             },
-            evaluate = { request -> "${loaded.get()}:$request" },
-            cleanup = { loaded.set(null) }
+            evaluate = { id, request ->
+                if (loaded.get()?.let { CalcEngine.valueOf(it).nativeId } != id) misuse += "evaluate $id"
+                "${loaded.get()}:$request"
+            },
+            cleanup = { id ->
+                if (loaded.getAndSet(null)?.let { CalcEngine.valueOf(it).nativeId } != id) misuse += "cleanup $id"
+            }
         )
     }
 
@@ -65,7 +71,7 @@ class CalcEngineHostHolderTest {
     @Test
     fun aHostThatCannotLoadIsNotPublishedAndTheNextAttemptStartsOver() {
         val holder = CalcEngineHostHolder()
-        val broken = CalcEngineHost(loadBundle = { "" }, init = { false }, evaluate = { it }, cleanup = {})
+        val broken = CalcEngineHost(loadBundle = { "" }, init = { _, _ -> false }, evaluate = { _, request -> request }, cleanup = {})
         assertFalse(holder.initialize { broken })
         assertNull(holder.current)
         assertTrue(holder.initialize { NativeContext().host() })

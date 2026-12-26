@@ -30,6 +30,7 @@ class CompanionNavigationTest {
             CompanionTab.SAVES to CompanionTab.MORE,
             CompanionTab.DOCS to CompanionTab.MORE,
             CompanionTab.CHEATS to CompanionTab.MORE,
+            CompanionTab.CHAMPIONS to CompanionTab.MORE,
             CompanionTab.SETTINGS to CompanionTab.MORE
         )
 

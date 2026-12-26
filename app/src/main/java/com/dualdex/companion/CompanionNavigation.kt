@@ -26,6 +26,7 @@ object CompanionNavigation {
         CompanionTab.SAVES,
         CompanionTab.DOCS,
         CompanionTab.CHEATS,
+        CompanionTab.CHAMPIONS,
         CompanionTab.SETTINGS -> CompanionTab.MORE
     }
 

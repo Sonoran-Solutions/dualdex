@@ -415,15 +415,15 @@ class Gen12CalcIntegrationTest {
         var failNext = false
         val host = CalcEngineHost(
             loadBundle = { it.name },
-            init = { log += "init $it"; !failNext },
-            evaluate = { "ok:$it" },
-            cleanup = { log += "cleanup" }
+            init = { id, bundle -> log += "init $id $bundle"; !failNext },
+            evaluate = { _, request -> "ok:$request" },
+            cleanup = { log += "cleanup $it" }
         )
         assertTrue(host.ensure(CalcEngine.DEFAULT))
         assertEquals("ok:a", host.calculate(CalcEngine.DEFAULT, "a"))
         assertEquals("ok:b", host.calculate(CalcEngine.GEN12, "b"))
         assertEquals("ok:c", host.calculate(CalcEngine.GEN12, "c"))
-        assertEquals(listOf("init DEFAULT", "cleanup", "init GEN12"), log)
+        assertEquals(listOf("init 0 DEFAULT", "cleanup 0", "init 1 GEN12"), log)
         failNext = true
         assertNull(host.calculate(CalcEngine.DEFAULT, "d"))
         failNext = false

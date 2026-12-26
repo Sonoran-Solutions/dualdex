@@ -363,7 +363,8 @@ class AdaptiveRootContainer(
                     touchSafeInsets = touchSafeInsetsInView,
                     scale = controlsScale,
                     utilityOnly = utilityOnlyMode,
-                    rewindAvailable = rewindAvailable
+                    rewindAvailable = rewindAvailable,
+                    ergonomics = ergonomics
                 )
             ).touchZones(controls)
         }

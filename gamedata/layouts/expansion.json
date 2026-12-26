@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "expansion",
+  "base": "vanilla_gen3",
+  "storageLayout": "PKMN_STORAGE_EXPANSION",
+  "evidence": [
+    "Heart & Soul 2.0.5 (pokeemerald-expansion) struct BoxPokemon / PokemonSubstruct3: docs/HNS_2_0_5_COMPATIBILITY_EVIDENCE.md.",
+    "The bits above species (teraType) and above each move (evolutionTracker) are excluded by the 11-bit widths.",
+    "Shiny odds come from SaveBlock3 challengeSettings and are one of {8, 16, 32, 64, 128}, so only shinyValue < 8 and >= 128 are certain."
+  ],
+  "shiny": {"below": 8, "notFrom": 128},
+  "fields": {
+    "abilityNum": {"block": "misc", "offset": 8, "shift": 29, "bits": 2},
+    "gigantamaxFactor": {"block": "misc", "offset": 4, "shift": 31, "bits": 1, "note": "The bit vanilla reads as the ability slot."},
+    "hiddenNatureModifier": {"block": "record", "offset": 18, "shift": 3, "bits": 5, "note": "XORs pid % 25 into the stat-effective mint nature."},
+    "shinyModifier": {"block": "record", "offset": 30, "shift": 14, "bits": 1, "note": "Inverts the shiny verdict."}
+  }
+}

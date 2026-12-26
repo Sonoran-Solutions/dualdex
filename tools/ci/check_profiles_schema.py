@@ -112,6 +112,7 @@ def _non_inheritable_gamedata_fields() -> frozenset[str]:
 
 
 def resolve_gamedata_fields(configs: dict[str, dict], cfg_id: str) -> dict[str, object]:
+    # `pointers` and `quirks` are left out: only party addresses and hasEvs/hasIvs are compared.
     non_inheritable = _non_inheritable_gamedata_fields()
     cfg = configs[cfg_id]
     base_id = cfg.get("base")
@@ -412,6 +413,10 @@ def verify_repository(root: Path) -> tuple[list[str], int]:
                 errors.append(f"{pid}: gameId={gid} has no matching gamedata/gen3/*.json config")
                 continue
             gd_doc = gd_by_game_id[gid]
+            # The app profile stays the trust gate; gamedata only mirrors which builds it names.
+            gd_hashes = gd_doc.get("signature", {}).get("sha256", [])
+            if sorted(doc.get("sha256Hashes") or []) != sorted(gd_hashes):
+                errors.append(f"{pid}: sha256Hashes differ from gamedata/{gd_doc['id']} signature.sha256")
             resolved = resolve_gamedata_fields(gd_configs, gd_doc["id"])
             expected_player = extract_gamedata_party_address(resolved, "player")
             expected_enemy = extract_gamedata_party_address(resolved, "enemy")

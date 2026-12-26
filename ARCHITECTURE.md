@@ -101,6 +101,7 @@ Unlike RetroArch or large multi-system emulators, DualDex uses a custom, lightwe
 - **Video Pipeline**: OpenGL ES 2.0 textured quad with nearest-neighbor and sharp bilinear filtering, rendering with $0.84375\times$ horizontal scale to maintain exact GBA $3:2$ pixel aspect ratio on 16:9 top screens.
 
 ### Gen 3 Memory Parser (`pokemon_reader.c`)
+- **Declarative Profiles**: Addresses, pointer chains, record bit layouts, text tables, save-data offsets and per-build quirks are generated from `gamedata/` into C tables; the reader has no per-game branches. See [ADDING_A_ROM.md](ADDING_A_ROM.md).
 - **Structure**: Parses the 100-byte Gen 3 Pokémon data structure from EWRAM (`0x02024284` for FireRed, `0x020244EC` for Emerald).
 - **Decryption**: Decrypts the 48-byte personality block using a 32-bit XOR key (`PID ^ OTID`).
 - **Substructure Unscrambling**: Computes `PID % 24` to determine the permutation of the 4 twelve-byte substructures:

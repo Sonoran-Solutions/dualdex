@@ -1,5 +1,8 @@
 # ROM compatibility onboarding pipeline
 
+> [ADDING_A_ROM.md](../ADDING_A_ROM.md) is the short walkthrough of the profile schema, the
+> diagnostic tool and state-dump fixtures. This page covers the evidence behind the values.
+
 How a new Gen III ROM hack gets from "a file someone asked about" to a reviewed memory config.
 Everything here is host-only and ROM-free in CI; real ROMs, saves and RAM dumps stay private and
 never enter the repository (AGENTS.md section 4). No step below is a support verdict.
@@ -52,7 +55,7 @@ ROM data only. Live RAM layout verification follows steps 2–6.
 ## 2. Inherit a base config
 
 Add `gamedata/gen3/<hack>.json` with `"base": "<base id>"` and put **only the fields the hack
-changes** under `fields` (tagged addresses such as `{"ewram": "0x24284"}`; see the header comment in
+changes**, under `signature`, `pointers`, `saveData`, `quirks` and `fields` (tagged addresses such as `{"ewram": "0x24284"}`; see the header comment in
 `tools/gamedata/generate_gamedata.py` for the schema). `evidence` is mandatory and must say where each
 value came from. Inspect the merged result with
 `python3 tools/gamedata/generate_gamedata.py --resolve <hack>`.
@@ -87,13 +90,14 @@ outputs.
 python3 tools/gamedata/generate_gamedata.py --write   # then --check must pass
 ```
 
-Never hand-edit `native/src/gamedata_configs_gen.h`; `./ci.sh test` checks it byte-for-byte.
+Never hand-edit `native/src/gamedata_configs_gen.h`, `pokemon_layouts_gen.h` or
+`pokemon_text_tables_gen.h`; `./ci.sh test` checks them byte-for-byte.
 
 ## 5. Add a ROM-free fixture and run the focused gate
 
-Synthesize EWRAM/IWRAM images from the captured *layout* (offsets and structure, no ROM or save
-bytes) in `native/tests/`, following `test_memory_fixture.c`, and assert the reader decodes the party
-the config describes. Then:
+Check the captured RAM against the profile with `tools/gamedata/profile_doctor.py`, then add a JSON
+state dump under `gamedata/fixtures/` (synthetic, no ROM or save bytes) that pins the exact decoded
+output; see [ADDING_A_ROM.md](../ADDING_A_ROM.md). Then:
 
 ```bash
 ./ci.sh fixture-test        # focused; ./ci.sh all once per review candidate

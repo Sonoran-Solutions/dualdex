@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "emerald_legacy",
   "base": "emerald",
   "cSymbol": "CONFIG_EMERALD_LEGACY",
@@ -13,11 +13,23 @@
     "EWRAM party/battle/cursor addresses match Emerald; IWRAM globals shift +0x1E0 cleanly.",
     "HandleInputChooseTarget remains 0 and moveSelectionVerified stays false."
   ],
+  "signature": {
+    "sha256": ["9ca1c7be17fa26a52f4a8f24517e21438684b49a916d1f85ad8c8cd955520f68"]
+  },
+  "pointers": {
+    "saveBlock1": {"at": {"gba": "0x03005F6C"}, "base": {"gba": "0x02025A14"}, "window": 128, "size": "0x3D98"},
+    "pokemonStorage": {
+      "at": {"gba": "0x03005F74"},
+      "base": {"gba": "0x0202982C"},
+      "window": 128,
+      "size": "0x83D0"
+    }
+  },
+  "quirks": {
+    "live_battler_family": "LIVE_BATTLER_FAMILY_VANILLA_GEN3",
+    "live_battler_wild_single": true
+  },
   "fields": {
-    "pokemon_storage_ptr_gba_address": {"gba": "0x03005F74"},
-    "pokemon_storage_base_gba_address": {"gba": "0x0202982C"},
-    "pokemon_storage_aslr_range": 128,
-    "pokemon_storage_size": "0x83D0",
     "pc_box_current_offset": 0,
     "pc_box_mons_offset": 4,
     "pc_box_count": 14,
@@ -39,10 +51,6 @@
     "side_statuses_offset": {"ewram": "0x2428E"},
     "side_statuses_stride": 2,
     "statuses3_offset": {"ewram": "0x242AC"},
-    "save_block1_ptr_gba_address": {"gba": "0x03005F6C"},
-    "save_block1_base_gba_address": {"gba": "0x02025A14"},
-    "save_block1_aslr_range": 128,
-    "save_block1_size": "0x3D98",
     "save_block1_pos_offset": "0x00",
     "save_block1_location_offset": "0x04",
     "save_block1_escape_warp_offset": "0x24"

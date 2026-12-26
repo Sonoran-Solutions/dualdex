@@ -1,15 +1,15 @@
 /*
  * GENERATED FILE - do not edit by hand.
  *
- * Source of truth: the gamedata/gen3/ JSON configs (schemaVersion 1)
+ * Source of truth: the gamedata/gen3/ JSON configs (schemaVersion 2)
  * Generator:       tools/gamedata/generate_gamedata.py
  * Regenerate:      python3 tools/gamedata/generate_gamedata.py --write
  * Drift check:     python3 tools/gamedata/generate_gamedata.py --check
  *
- * Defines one `static const GameMemoryConfig` per supported game. Included exactly once,
- * by native/src/pokemon_reader.c, whose pokemon_get_game_config() maps GbaGameId to these
- * objects and returns NULL for GAME_UNKNOWN. Undeclared members stay zero, which every
- * reader treats as "this layout does not declare the field" (fail closed).
+ * Defines one `static const GameMemoryConfig` per supported game, GAME_CONFIGS[] (indexed by
+ * GbaGameId, NULL for GAME_UNKNOWN) and ROM_TITLE_RULES[]. Included exactly once, by
+ * native/src/pokemon_reader.c. Undeclared members stay zero, which every reader treats as
+ * "this layout does not declare the field" (fail closed).
  */
 #ifndef DUALDEX_GAMEDATA_CONFIGS_GEN_H
 #define DUALDEX_GAMEDATA_CONFIGS_GEN_H
@@ -30,6 +30,7 @@
  *   - PR #70 layout audit: docs/VANILLA_CALCULATOR_EVIDENCE.md section 7; tools/calc-goldens/audit_vanilla_layout.py.
  *   - Live-battle & battle-UI 2-boot probe + ROM Thumb cross-check (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-emerald.json): gMain 0x030022C0 (+0x439 bit 1), gBattleMons 0x02024084, gBattleTypeFlags 0x02022FEC, gBattlersCount 0x0202406C, gBattlerPartyIndexes 0x0202406E, gBattlerPositions 0x02024076, gAbsentBattlerFlags 0x02024210, gBattleOutcome 0x0202433A, gSideStatuses 0x0202428E, gStatuses3 0x020242AC, gBattleWeather 0x020243CC, gBattleMainFunc 0x03005D04, gBattlerControllerFuncs 0x03005D60, gActionSelectionCursor 0x020244AC, gMoveSelectionCursor 0x020244B0.
  *   - SaveBlock1 2-boot probe + SetSaveBlocksPointers (0x08076C14/0x08076D0C): gSaveBlock1Ptr 0x03005D8C -> [0x02025A00, 0x02025A80) (ASLR 128, size 0x3D88, pos 0x00, location 0x04, escapeWarp 0x24).
+ *   - Save data: pret include/global.h (SaveBlock1/SaveBlock2, ItemSlot arrays), include/constants/flags.h (badge and National Dex flags), src/event_data.c (National Dex var/magic) and the symbols branches (gSaveBlock2Ptr).
  *
  * Notes:
  *   Policy audit: PARTY_DISCOVERY_AUTHORITATIVE_STATIC. While SaveBlock1 is allocated on the heap,
@@ -41,6 +42,35 @@
  *   probed across 2 jittered boots with ROM Thumb literal verification: gMain.inBattle, battle globals,
  *   and battle-UI menu/cursor symbols are pinned; HandleInputChooseTarget remains undeclared (0).
  */
+static const SaveDataLayout SAVE_DATA_EMERALD = {
+    .key_offset = 0xAC,
+    .money_offset = 0x490,
+    .flags_offset = 0x1270,
+    .first_badge_flag = 0x867,
+    .pockets[BAG_POCKET_ITEMS].offset = 0x560,
+    .pockets[BAG_POCKET_ITEMS].capacity = 30,
+    .pockets[BAG_POCKET_KEY_ITEMS].offset = 0x5D8,
+    .pockets[BAG_POCKET_KEY_ITEMS].capacity = 30,
+    .pockets[BAG_POCKET_POKE_BALLS].offset = 0x650,
+    .pockets[BAG_POCKET_POKE_BALLS].capacity = 16,
+    .pockets[BAG_POCKET_TMS_HMS].offset = 0x690,
+    .pockets[BAG_POCKET_TMS_HMS].capacity = 64,
+    .pockets[BAG_POCKET_BERRIES].offset = 0x790,
+    .pockets[BAG_POCKET_BERRIES].capacity = 46,
+    .pokedex.sb1_seen1_off = 0x988,
+    .pokedex.sb1_seen2_off = 0x3B24,
+    .pokedex.sb1_nat_flag_byte_off = 0x1382,
+    .pokedex.sb1_nat_flag_mask = 0x40,
+    .pokedex.sb1_nat_var_off = 0x1428,
+    .pokedex.nat_var_val = 0x302,
+    .pokedex.sb2_owned_off = 0x28,
+    .pokedex.sb2_seen_off = 0x5C,
+    .pokedex.sb2_nat_magic_off = 0x1A,
+    .pokedex.nat_magic_val = 0xDA,
+    .pokedex.dex_bytes = 52,
+    .pokedex.max_dex_entries = 386,
+};
+
 static const GameMemoryConfig CONFIG_EMERALD = {
     .game_id = GAME_EMERALD,
     .game_name = "Pokemon Emerald",
@@ -81,6 +111,9 @@ static const GameMemoryConfig CONFIG_EMERALD = {
     .save_block1_pos_offset = 0x0,
     .save_block1_location_offset = 0x4,
     .save_block1_escape_warp_offset = 0x24,
+    .save_block2_ptr_gba_address = 0x03005D90,
+    .save_block2_size = 3884,
+    .save_data = &SAVE_DATA_EMERALD,
     .pokemon_storage_ptr_gba_address = 0x03005D94,
     .pokemon_storage_base_gba_address = 0x02029808,
     .pokemon_storage_aslr_range = 128,
@@ -93,6 +126,8 @@ static const GameMemoryConfig CONFIG_EMERALD = {
     .pc_box_species_info_gba_address = 0x083203CC,
     .pc_box_species_dex_gba_address = 0x0831DC82,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .live_battler_family = LIVE_BATTLER_FAMILY_VANILLA_GEN3,
+    .live_battler_wild_single = true,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -110,6 +145,7 @@ static const GameMemoryConfig CONFIG_EMERALD = {
  *   - Live-battle 2-boot probe on FireRed Rev 1 + ROM Thumb literal verification (docs/VANILLA_BATTLE_UI_EVIDENCE.md, tools/rom-evidence/evidence/vanilla-firered-rev1.json): gMain 0x030030F0 (+0x439 bit 1), gBattleMons 0x02023BE4, gBattleTypeFlags 0x02022B4C, gBattlersCount 0x02023BCC, gBattlerPartyIndexes 0x02023BCE, gBattlerPositions 0x02023BD6, gAbsentBattlerFlags 0x02023D70, gSideStatuses 0x02023DDE, gStatuses3 0x02023DFC, gBattleOutcome 0x02023E8A, gBattleWeather 0x02023F1C.
  *   - SaveBlock1 2-boot probe + SetSaveBlocksPointers (0x0804C0A0/0x0804C184) + pret/pokefirered rev0/rev1 symbol equivalence: gSaveBlock1Ptr 0x03005008 -> [0x0202552C, 0x020255AC) (ASLR 128, size 0x3D68, pos 0x00, location 0x04, escapeWarp 0x24).
  *   - FireRed Rev 0 vs Rev 1 Battle UI callback proof (pret/pokefirered pokefirered.sym vs pokefirered_rev1.sym + Route 1 2-boot wild-battle live probe on FireRed Rev 1): normal battles use battle_controller_player.c (Oak's Lab tutorial uses OakOldMan at 0x080E7651/0x080E799D), and all 5 player/main Battle UI callbacks shift by an exact +0x14 between Rev 0 (0x08014041, 0x080155C9, 0x0802E439, 0x0802EA11, 0x08030611) and Rev 1 (0x08014055, 0x080155DD, 0x0802E44D, 0x0802EA25, 0x08030625).
+ *   - Save data: pret include/global.h (SaveBlock1/SaveBlock2, ItemSlot arrays), include/constants/flags.h (badge and National Dex flags), src/event_data.c (National Dex var/magic) and the symbols branches (gSaveBlock2Ptr).
  *
  * Notes:
  *   Root of the FireRed-engine family (LeafGreen, Ghost Grey, Radical Red, Unbound inherit from it).
@@ -121,6 +157,35 @@ static const GameMemoryConfig CONFIG_EMERALD = {
  *   with battle_ui_rev1_rom_shift = 0x14 gated on GBA header revision byte 0x080000BC (0 or 1);
  *   Battle UI fields are non-inheritable so children (Ghost Grey, CFRU hacks) stay strictly isolated.
  */
+static const SaveDataLayout SAVE_DATA_FIRERED = {
+    .key_offset = 0xF20,
+    .money_offset = 0x290,
+    .flags_offset = 0xEE0,
+    .first_badge_flag = 0x820,
+    .pockets[BAG_POCKET_ITEMS].offset = 0x310,
+    .pockets[BAG_POCKET_ITEMS].capacity = 42,
+    .pockets[BAG_POCKET_KEY_ITEMS].offset = 0x3B8,
+    .pockets[BAG_POCKET_KEY_ITEMS].capacity = 30,
+    .pockets[BAG_POCKET_POKE_BALLS].offset = 0x430,
+    .pockets[BAG_POCKET_POKE_BALLS].capacity = 13,
+    .pockets[BAG_POCKET_TMS_HMS].offset = 0x464,
+    .pockets[BAG_POCKET_TMS_HMS].capacity = 58,
+    .pockets[BAG_POCKET_BERRIES].offset = 0x54C,
+    .pockets[BAG_POCKET_BERRIES].capacity = 43,
+    .pokedex.sb1_seen1_off = 0x5F8,
+    .pokedex.sb1_seen2_off = 0x3A18,
+    .pokedex.sb1_nat_flag_byte_off = 0xFE8,
+    .pokedex.sb1_nat_flag_mask = 0x1,
+    .pokedex.sb1_nat_var_off = 0x109C,
+    .pokedex.nat_var_val = 0x6258,
+    .pokedex.sb2_owned_off = 0x28,
+    .pokedex.sb2_seen_off = 0x5C,
+    .pokedex.sb2_nat_magic_off = 0x1B,
+    .pokedex.nat_magic_val = 0xB9,
+    .pokedex.dex_bytes = 52,
+    .pokedex.max_dex_entries = 386,
+};
+
 static const GameMemoryConfig CONFIG_FIRERED = {
     .game_id = GAME_FIRERED,
     .game_name = "Pokemon FireRed",
@@ -163,6 +228,9 @@ static const GameMemoryConfig CONFIG_FIRERED = {
     .save_block1_pos_offset = 0x0,
     .save_block1_location_offset = 0x4,
     .save_block1_escape_warp_offset = 0x24,
+    .save_block2_ptr_gba_address = 0x0300500C,
+    .save_block2_size = 3876,
+    .save_data = &SAVE_DATA_FIRERED,
     .pokemon_storage_ptr_gba_address = 0x03005010,
     .pokemon_storage_base_gba_address = 0x02029314,
     .pokemon_storage_aslr_range = 128,
@@ -176,6 +244,9 @@ static const GameMemoryConfig CONFIG_FIRERED = {
     .pc_box_species_dex_gba_address = 0x08251FEE,
     .pc_box_rev1_rom_shift = 112,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .live_battler_family = LIVE_BATTLER_FAMILY_VANILLA_GEN3,
+    .live_battler_trainer_single = true,
+    .save_block1_player_party_offset = 0x38,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -247,6 +318,8 @@ static const GameMemoryConfig CONFIG_LEAFGREEN = {
     .pc_box_species_dex_gba_address = 0x0825203A,
     .pc_box_rev1_rom_shift = 0,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .live_battler_family = LIVE_BATTLER_FAMILY_VANILLA_GEN3,
+    .live_battler_trainer_single = true,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -312,6 +385,8 @@ static const GameMemoryConfig CONFIG_RUBY = {
     .pc_box_species_info_gba_address = 0x081FEC30,
     .pc_box_species_dex_gba_address = 0x081FC52E,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .live_battler_family = LIVE_BATTLER_FAMILY_VANILLA_GEN3,
+    .live_battler_wild_single = true,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -376,6 +451,8 @@ static const GameMemoryConfig CONFIG_SAPPHIRE = {
     .pc_box_species_info_gba_address = 0x081FEBC0,
     .pc_box_species_dex_gba_address = 0x081FC4BE,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .live_battler_family = LIVE_BATTLER_FAMILY_VANILLA_GEN3,
+    .live_battler_wild_single = true,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -495,6 +572,19 @@ static const GameMemoryConfig CONFIG_RADICAL_RED = {
     .pc_box_segment3_gba_address = 0x02024638,
     .storage_layout = PKMN_STORAGE_CFRU_UNVERIFIED,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .battle_state_model = BATTLE_STATE_CFRU_CAPTURED,
+    .battle_type_flags_wild_single = 0x4,
+    .battle_type_flags_trainer_single = 0xC,
+    .live_battler_family = LIVE_BATTLER_FAMILY_CFRU,
+    .live_battler_wild_single = true,
+    .live_battler_trainer_single = true,
+    // Capstone: 0x090755B0 reads *gNewBS + 0x71 + battler.
+    .new_bs_ability_override_offset = 0x71,
+    // Capstone: 0x090855A8.
+    .new_bs_gem_used_offset = 0xE7,
+    .new_bs_gem_used_mask = 0x2,
+    // Capstone: 0x0908D7BC.
+    .new_bs_dynamax_timer_offset = 0x1A6,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -812,6 +902,19 @@ static const GameMemoryConfig CONFIG_UNBOUND = {
     .pc_box_segment3_gba_address = 0x02024638,
     .storage_layout = PKMN_STORAGE_CFRU,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .battle_state_model = BATTLE_STATE_CFRU_CAPTURED,
+    .battle_type_flags_wild_single = 0x4,
+    .battle_type_flags_two_opponents = 0x20000D,
+    .battle_outcome_is_diagnostic = true,
+    .live_battler_family = LIVE_BATTLER_FAMILY_CFRU,
+    .live_battler_wild_single = true,
+    // Capstone: 0x089C2B4C reads *gNewBS + 0x7C + battler.
+    .new_bs_ability_override_offset = 0x7C,
+    // Capstone: 0x089D23C0.
+    .new_bs_gem_used_offset = 0x105,
+    .new_bs_gem_used_mask = 0x80,
+    // Capstone: 0x089D9EDC.
+    .new_bs_dynamax_timer_offset = 0x1EA,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -916,6 +1019,9 @@ static const GameMemoryConfig CONFIG_ROWE_2_1_9_1 = {
     .pc_box_mon_stride = 52,
     .storage_layout = PKMN_STORAGE_ROWE_76,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .live_battler_family = LIVE_BATTLER_FAMILY_ROWE,
+    .live_battler_wild_single = true,
+    .live_battler_trainer_single = true,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -984,6 +1090,8 @@ static const GameMemoryConfig CONFIG_EMERALD_LEGACY = {
     .pc_box_species_info_gba_address = 0x08348AF4,
     .pc_box_species_dex_gba_address = 0x08346290,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .live_battler_family = LIVE_BATTLER_FAMILY_VANILLA_GEN3,
+    .live_battler_wild_single = true,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -1052,6 +1160,8 @@ static const GameMemoryConfig CONFIG_EMERALD_KAIZO = {
     .pc_box_species_info_gba_address = 0x083203CC,
     .pc_box_species_dex_gba_address = 0x0831DC82,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .live_battler_family = LIVE_BATTLER_FAMILY_VANILLA_GEN3,
+    .live_battler_wild_single = true,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -1132,6 +1242,9 @@ static const GameMemoryConfig CONFIG_EMERALD_IMPERIUM = {
     .pc_box_mon_stride = 80,
     .storage_layout = PKMN_STORAGE_EXPANSION,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .live_battler_family = LIVE_BATTLER_FAMILY_EXPANSION,
+    .live_battler_wild_single = true,
+    .live_battler_trainer_single = true,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -1212,6 +1325,9 @@ static const GameMemoryConfig CONFIG_EMERALD_SEAGLASS = {
     .pc_box_mon_stride = 80,
     .storage_layout = PKMN_STORAGE_EXPANSION,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .live_battler_family = LIVE_BATTLER_FAMILY_EXPANSION,
+    .live_battler_wild_single = true,
+    .live_battler_trainer_single = true,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -1292,6 +1408,8 @@ static const GameMemoryConfig CONFIG_POKEMON_LAZARUS = {
     .pc_box_mon_stride = 80,
     .storage_layout = PKMN_STORAGE_EXPANSION,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .live_battler_family = LIVE_BATTLER_FAMILY_EXPANSION,
+    .live_battler_wild_single = true,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -1382,6 +1500,17 @@ static const GameMemoryConfig CONFIG_GS_CHRONICLES = {
     .pc_box_segment3_gba_address = 0x02024638,
     .storage_layout = PKMN_STORAGE_CFRU_UNVERIFIED,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .battle_state_model = BATTLE_STATE_CFRU_CAPTURED,
+    .battle_type_flags_wild_single = 0x4,
+    .live_battler_family = LIVE_BATTLER_FAMILY_CFRU,
+    .live_battler_wild_single = true,
+    // Capstone: 0x09C7E4FC reads *gNewBS + 0x7C + battler.
+    .new_bs_ability_override_offset = 0x7C,
+    // Capstone: 0x09C8D09C.
+    .new_bs_gem_used_offset = 0x105,
+    .new_bs_gem_used_mask = 0x80,
+    // Capstone: 0x09C948B4.
+    .new_bs_dynamax_timer_offset = 0x1EA,
     .has_evs = true,
     .has_ivs = true,
 };
@@ -1463,8 +1592,55 @@ static const GameMemoryConfig CONFIG_POKEMON_ODYSSEY = {
     .pc_box_rev1_rom_shift = 0,
     .storage_layout = PKMN_STORAGE_CFRU_UNVERIFIED,
     .player_party_policy = PARTY_DISCOVERY_AUTHORITATIVE_STATIC,
+    .battle_state_model = BATTLE_STATE_CFRU_CAPTURED,
+    .battle_type_flags_wild_single = 0x4,
+    .live_battler_family = LIVE_BATTLER_FAMILY_CFRU_NO_EXT,
+    .live_battler_wild_single = true,
     .has_evs = true,
     .has_ivs = true,
+};
+
+/* Indexed by GbaGameId; GAME_UNKNOWN stays NULL. */
+static const GameMemoryConfig* const GAME_CONFIGS[] = {
+    [GAME_EMERALD] = &CONFIG_EMERALD,
+    [GAME_FIRERED] = &CONFIG_FIRERED,
+    [GAME_LEAFGREEN] = &CONFIG_LEAFGREEN,
+    [GAME_RUBY] = &CONFIG_RUBY,
+    [GAME_SAPPHIRE] = &CONFIG_SAPPHIRE,
+    [GAME_GHOST_GREY] = &CONFIG_GHOST_GREY,
+    [GAME_RADICAL_RED] = &CONFIG_RADICAL_RED,
+    [GAME_HEART_AND_SOUL] = &CONFIG_HEART_AND_SOUL,
+    [GAME_UNBOUND] = &CONFIG_UNBOUND,
+    [GAME_ROWE_2_1_9_1] = &CONFIG_ROWE_2_1_9_1,
+    [GAME_EMERALD_LEGACY] = &CONFIG_EMERALD_LEGACY,
+    [GAME_EMERALD_KAIZO] = &CONFIG_EMERALD_KAIZO,
+    [GAME_EMERALD_IMPERIUM] = &CONFIG_EMERALD_IMPERIUM,
+    [GAME_EMERALD_SEAGLASS] = &CONFIG_EMERALD_SEAGLASS,
+    [GAME_POKEMON_LAZARUS] = &CONFIG_POKEMON_LAZARUS,
+    [GAME_GS_CHRONICLES] = &CONFIG_GS_CHRONICLES,
+    [GAME_POKEMON_ODYSSEY] = &CONFIG_POKEMON_ODYSSEY,
+};
+
+/* First match wins: hack keywords, then retail title prefixes. */
+typedef struct {
+    GbaGameId game_id;
+    bool prefix;       // match only at the start of the title
+    const char* text;
+} RomTitleRule;
+
+static const RomTitleRule ROM_TITLE_RULES[] = {
+    {GAME_GHOST_GREY, false, "GHOST"},
+    {GAME_GHOST_GREY, false, "GREY"},
+    {GAME_RADICAL_RED, false, "RADICAL"},
+    {GAME_HEART_AND_SOUL, false, "HEARTSOUL"},
+    {GAME_HEART_AND_SOUL, false, "HNS"},
+    {GAME_HEART_AND_SOUL, false, "HEART"},
+    {GAME_UNBOUND, false, "UNBOUND"},
+    {GAME_EMERALD, true, "POKEMON EMER"},
+    {GAME_FIRERED, true, "POKEMON FIRE"},
+    {GAME_LEAFGREEN, true, "POKEMON LEAF"},
+    {GAME_RUBY, true, "POKEMON RUBY"},
+    {GAME_SAPPHIRE, true, "POKEMON SAPP"},
 };
 
 #endif /* DUALDEX_GAMEDATA_CONFIGS_GEN_H */

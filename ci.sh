@@ -14,7 +14,7 @@
 #                    # + Unbound species-table integrity (ROM-free)
 #                    # + H&S census source-reader tests + Kotlin unit tests
 #                    # (which include the committed issue #84 census artifact check)
-#   ./ci.sh fixture-test # gamedata config generator check/tests + ROM-free production replay
+#   ./ci.sh fixture-test # gamedata generator check/tests, app profile cross-check, state dumps + ROM-free production replay
 #                    # + isolated ROWE raw decoder + identity adapter
 #   ./ci.sh rowe-test # host-only raw decoder + identity adapter synthetic tests
 #   ./ci.sh rowe-sanitize # same focused suite with ASan + UBSan (compiler required)
@@ -67,10 +67,11 @@ init_submodules() {
 # Host-only snapshots through the production memory map and readers. No emulator,
 # ROM, upstream checkout, Android SDK, or QuickJS required for the focused target.
 fixture_test() {
-  # The reader's GameMemoryConfig initializers are generated from gamedata/gen3/*.json; the
-  # committed header must match byte-for-byte before it is compiled into the replay below.
-  echo "== gamedata/gen3 configs: generated header is current + generator tests =="
+  # The reader's memory configs, record layouts and text tables are generated from gamedata/; the
+  # committed headers must match byte-for-byte before they are compiled into the replay below.
+  echo "== gamedata: generated headers are current + app profile cross-check + tests =="
   python3 tools/gamedata/generate_gamedata.py --check
+  python3 tools/ci/check_profiles_schema.py
   python3 -m unittest discover -s tools/gamedata -p 'test_*.py' -v
   echo "== ROM-free native memory fixture replay =="
   local cc
@@ -90,6 +91,17 @@ fixture_test() {
     native/tests/test_memory_fixture.c \
     -o native/build/test_memory_fixture
   ./native/build/test_memory_fixture
+  echo "== JSON state dumps replayed through the production decoder (gamedata/fixtures) =="
+  "$cc" -O2 -std=c11 -Wall -Wextra -Werror \
+    -I native/include -I native/tests \
+    native/src/pokemon_reader.c \
+    native/src/rowe_raw_decoder.c \
+    native/src/pokemon_text.c \
+    native/src/gba_memory_map.c \
+    native/tests/memory_fixture.c \
+    native/tests/state_dump_replay.c \
+    -o native/build/state_dump_replay
+  python3 tools/gamedata/state_dump.py --check
   rowe_raw_test
 }
 

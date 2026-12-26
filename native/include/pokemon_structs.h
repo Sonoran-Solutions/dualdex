@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#include "pokemon_text.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -165,6 +167,54 @@ typedef enum {
     PKMN_STORAGE_CFRU_UNVERIFIED = 3,
     PKMN_STORAGE_ROWE_76      = 4  // R.O.W.E. v2.1.9.1 packed 76-byte unencrypted player party
 } PokemonStorageLayout;
+
+/** Where a bitfield of the 100/80-byte record lives: the raw record or a decrypted substructure. */
+typedef enum {
+    PKMN_BLOCK_RECORD = 0,
+    PKMN_BLOCK_GROWTH = 1,
+    PKMN_BLOCK_ATTACKS = 2,
+    PKMN_BLOCK_EVS = 3,
+    PKMN_BLOCK_MISC = 4
+} PokemonRecordBlock;
+
+/** Little-endian bitfield. `bits == 0` means the layout does not have the field. */
+typedef struct {
+    uint8_t block;   // PokemonRecordBlock
+    uint8_t offset;  // byte offset inside the block
+    uint8_t shift;   // first bit, counted from the least significant bit at `offset`
+    uint8_t bits;    // width; shift + bits <= 32
+} PokemonFieldSpec;
+
+/** How the ability slot is obtained from the record. */
+typedef enum {
+    PKMN_ABILITY_UNKNOWN = 0,                 // not established: report no slot
+    PKMN_ABILITY_FIELD = 1,                   // `ability_num` is the slot
+    PKMN_ABILITY_HIDDEN_FLAG_OR_PID_PARITY = 2 // `ability_num` set = hidden (2), otherwise PID & 1
+} PokemonAbilityRule;
+
+/**
+ * Field layout of one Gen III 100-byte party / 80-byte box record.
+ *
+ * Generated from gamedata/layouts/<id>.json into native/src/pokemon_layouts_gen.h. The container
+ * (header, checksum, four 12-byte substructures permuted by PID % 24, party stats at 0x50) is
+ * fixed; a build with another container needs its own decoder, as PKMN_STORAGE_ROWE_76 has.
+ */
+typedef struct {
+    const PokemonTextEncoding* text;
+    bool plaintext_when_checksum_zero;  // CFRU: checksum 0 selects unencrypted, fixed GAEM order
+    uint16_t species_count;             // species IDs must be in 1..species_count-1
+    PokemonAbilityRule ability_rule;
+    // shinyValue < shiny_below is shiny; >= not_shiny_from is not; in between is UNKNOWN because the
+    // odds are not in the record. 0/0 means the rule is not established.
+    uint16_t shiny_below;
+    uint16_t not_shiny_from;
+    PokemonFieldSpec species, held_item, experience, pp_bonuses, friendship;
+    PokemonFieldSpec moves[4], pp[4];
+    PokemonFieldSpec evs[6];            // HP, Attack, Defense, Speed, Sp. Atk, Sp. Def
+    PokemonFieldSpec ivs[6];            // same order
+    PokemonFieldSpec is_egg, ability_num, gigantamax_factor;
+    PokemonFieldSpec hidden_nature_modifier, shiny_modifier;
+} PokemonRecordLayout;
 
 /**
  * Tri-state shiny verdict.

@@ -1,6 +1,7 @@
 package com.dualdex.pokemon.hns
 
 import com.dualdex.pokemon.DeclaredAbility
+import com.dualdex.pokemon.EvolutionRule
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.MoveInfo
@@ -247,6 +248,10 @@ object HeartAndSoul205DataPack : GameDataPack {
 
     /** Natural Gift's type while its user holds [itemId], or null when that item is not in the table. */
     fun naturalGiftType(itemId: Int): PokemonType? = naturalGiftTypes[itemId]
+
+    /** See generate_hns_evolutions.py; null for IDs this build does not define. */
+    override fun getEvolutions(romSpeciesId: Int): List<EvolutionRule>? =
+        if (romSpeciesId in speciesMap) Hns205Evolutions.get(romSpeciesId) else null
 
     /**
      * Authoritative name -> entry lookups for this exact build.

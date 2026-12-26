@@ -324,7 +324,7 @@ hns_generator_test() {
   echo "== H&S runtime-layout and release-phase evidence tests =="
   (cd tools/hns-layout && python3 -m unittest test_hns_live_layout -v)
   echo "== H&S data-pack generator tests =="
-  (cd tools/hns-data-pack && python3 -m unittest test_generate_hns_data_pack -v)
+  (cd tools/hns-data-pack && python3 -m unittest test_generate_hns_data_pack test_generate_hns_evolutions -v)
   echo "== H&S type-system generator tests =="
   (cd tools/hns-type-system && python3 -m unittest test_generate_hns_type_system -v)
   echo "== H&S item-catalogue generator tests =="
@@ -725,6 +725,11 @@ source_check() {
   # Fling powers, Natural Gift powers/types and type-changing item operands.
   echo "== item-move operand verification (pinned upstream) =="
   python3 tools/hns-calc-census/generate_hns_item_move_operands.py \
+    --upstream-dir "$upstream" --cpp-bin "$cpp_bin" --check
+
+  # The Evolution Readiness Advisor's H&S rules come from the same preprocessed gSpeciesInfo.
+  echo "== H&S evolution table verification (pinned upstream) =="
+  python3 tools/hns-data-pack/generate_hns_evolutions.py \
     --upstream-dir "$upstream" --cpp-bin "$cpp_bin" --check
 
   # 1f. The move-effect / ordinary-move map must regenerate byte-for-byte from the

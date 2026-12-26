@@ -129,6 +129,14 @@ interface GameDataPack {
      * [DeclaredAbility.Absent] when the setting does not affect [id].
      */
     fun getLegendaryModeAbility(id: Int): DeclaredAbility = DeclaredAbility.Absent
+
+    /**
+     * Evolutions this build's source tables declare for a raw ROM species ID.
+     *
+     * `null` means the pack has no evolution data for the species, an empty list means the table
+     * says it does not evolve. Callers must not substitute another game's evolutions for `null`.
+     */
+    fun getEvolutions(romSpeciesId: Int): List<EvolutionRule>? = null
 }
 
 private const val GEN3_MOVE_MAX_ID = 354
@@ -249,6 +257,9 @@ object Gen3VanillaDataPack : GameDataPack {
     override fun hasVerifiedBaseStats(romSpeciesId: Int): Boolean = false
 
     override fun isMoveAuthoritative(id: Int): Boolean = id in authoritativeMoveIds
+
+    override fun getEvolutions(romSpeciesId: Int): List<EvolutionRule>? =
+        if (getSpeciesByRomSpeciesId(romSpeciesId) != null) Gen3Evolutions.get(romSpeciesId) else null
 }
 
 /**
@@ -369,6 +380,10 @@ class ProfileOverlayDataPack(
 
     override fun getLegendaryModeAbility(id: Int): DeclaredAbility =
         if (id in convertedSpecies) DeclaredAbility.Absent else basePack.getLegendaryModeAbility(id)
+
+    /** As with abilities, a replaced species does not inherit the base pack's evolutions. */
+    override fun getEvolutions(romSpeciesId: Int): List<EvolutionRule>? =
+        if (romSpeciesId in convertedSpecies) null else basePack.getEvolutions(romSpeciesId)
 }
 
 /** No ROM-specific identities may escape when an exact pack's hash is unproven or no pack describes the game. */

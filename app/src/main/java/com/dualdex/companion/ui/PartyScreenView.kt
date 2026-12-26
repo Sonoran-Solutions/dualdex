@@ -117,7 +117,7 @@ class PartyScreenView(
     private val nuzlockeEncountersList: LinearLayout
     private val nuzlockeGraveyardHeader: TextView
     private val nuzlockeGraveyardList: LinearLayout
-    private val teamSynergy = TeamSynergyView(context)
+    private val teamSynergyCard = TeamSynergyCard(context)
     private val detailContainer: LinearLayout
     private var detailHolder: DetailHolder? = null
     private var lastDetailEmptyKey: String? = null
@@ -336,7 +336,7 @@ class PartyScreenView(
             bottomMargin = pad
         })
 
-        scrollContent.addView(teamSynergy, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        scrollContent.addView(teamSynergyCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = pad
         })
 
@@ -409,7 +409,7 @@ class PartyScreenView(
         val activeLeadIdx = resolveActiveLeadIndex(party)
         updateSlots(render, party, selected, activeLeadIdx)
         updateNuzlockeStrip(render)
-        teamSynergy.bind(party, viewModel.activeProfile.value, render.visual.pack, viewModel.challengeSettings.value)
+        teamSynergyCard.bind(party, render.visual, viewModel.challengeSettings.value)
         updateDetail(render, party, selected, activeLeadIdx)
     }
 

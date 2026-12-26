@@ -4,9 +4,11 @@ import com.dualdex.pokemon.BagItemSlot
 import com.dualdex.pokemon.BagPocketType
 import com.dualdex.pokemon.BagSnapshot
 import com.dualdex.pokemon.Gen3VanillaDataPack
-import com.dualdex.pokemon.PokedexLogic
+import com.dualdex.pokemon.PokedexFilter
 import com.dualdex.pokemon.PokedexSnapshot
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.search.CompanionSearchEngine
+import com.dualdex.search.SpeciesSearchFilter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -46,17 +48,28 @@ class PokedexAndBagFilterTest {
     }
 
     @Test
-    fun statusAndTypeFiltersKeepMaskedSpeciesOut() {
+    fun fuzzySearchRespectsStatusAndSpoilerSafeTypeFilters() {
         val snapshot = live(1, 4, caught = setOf(1))
-        val entries = PokedexLogic.buildEntries(kanto, pack, snapshot, spoilerSafe = true)
-        fun ids(status: PokedexStatusFilter, type: PokemonType? = null, liveActive: Boolean = true) =
-            PokedexScreenFilter.apply(entries, status, type, liveActive).map { it.dexNum }
-        assertEquals(listOf(1), ids(PokedexStatusFilter.CAUGHT))
-        assertEquals(listOf(1, 4), ids(PokedexStatusFilter.SEEN))
-        assertEquals(149, ids(PokedexStatusFilter.UNSEEN).size)
-        assertEquals(listOf(4), ids(PokedexStatusFilter.ALL, PokemonType.FIRE))
-        assertEquals(emptyList<Int>(), ids(PokedexStatusFilter.UNSEEN, PokemonType.FIRE))
-        assertEquals(emptyList<Int>(), ids(PokedexStatusFilter.SEEN, liveActive = false))
+        fun ids(
+            status: PokedexFilter = PokedexFilter.ALL,
+            types: Set<PokemonType> = emptySet(),
+            query: String = "",
+            live: PokedexSnapshot? = snapshot
+        ) = CompanionSearchEngine.searchSpecies(
+            pack, SpeciesSearchFilter(query = query, types = types, status = status), live, kanto
+        ).map { it.dexNum }
+
+        val fire = setOf(PokemonType.FIRE)
+        val grassPoison = setOf(PokemonType.GRASS, PokemonType.POISON)
+        assertEquals(listOf(1), ids(PokedexFilter.CAUGHT))
+        assertEquals(listOf(1, 4), ids(PokedexFilter.SEEN))
+        assertEquals(149, ids(PokedexFilter.UNSEEN).size)
+        assertEquals(listOf(4), ids(types = fire))
+        assertEquals(listOf(1), ids(PokedexFilter.CAUGHT, grassPoison, query = "bulbasuar"))
+        assertTrue(ids(PokedexFilter.UNSEEN, fire, query = "#6").isEmpty())
+        assertTrue(ids(PokedexFilter.SEEN, live = null).isEmpty())
+        assertTrue(ids(PokedexFilter.UNSEEN, live = null).isEmpty())
+        assertEquals(listOf(6), ids(types = fire, query = "charzard", live = null))
     }
 
     private val bag = BagSnapshot(

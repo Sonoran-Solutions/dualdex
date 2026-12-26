@@ -29,8 +29,9 @@ import com.dualdex.pokemon.TypeChart
  *   setting tx_Mode_Legendary_Abilities is ON (default ON, [src/new_game.c:147],
  *   challenge menu item LEGEN. ABILITIES [src/challenge_menu.c:462], TAB_MODE is
  *   always unlocked [src/challenge_menu.c:183]); tx_Random_Abilities rerolls
- *   abilities entirely [src/pokemon.c:5585]. DualDex reads neither setting, so
- *   these declarations are not evidence of a live Pokemon's ability.
+ *   abilities entirely [src/pokemon.c:5585]. This pack holds no runtime state, so
+ *   a declaration alone is not evidence of a live Pokemon's ability; callers must
+ *   combine it with the observed challenge settings and [getLegendaryModeAbility].
  *
  * DO NOT EDIT DIRECTLY. Regenerate using:
  *   python3 tools/hns-data-pack/generate_hns_data_pack.py
@@ -42,6 +43,114 @@ object HeartAndSoul205DataPack : GameDataPack {
     override val hasStellarType: Boolean = true
     override val hasPhysicalSpecialSplit: Boolean = true
     override val allowGlobalFallback: Boolean = false
+
+    /**
+     * Size of the build's own National Dex (enum NationalDexOrder, include/constants/pokedex.h).
+     * Separate regional forms are numbered after the last base species.
+     */
+    override val nationalDexMax: Int = 1080
+
+    /** Species IDs equal National Dex numbers up to this one. */
+    private const val DEX_IDENTITY_MAX = 905
+
+    /** Species ID for each National Dex number after [DEX_IDENTITY_MAX], in dex order. */
+    private val laterDexSpeciesIds = intArrayOf(
+        1289, 1290, 1291, 1292, 1293, 1294, 1295, 1296, 1297, 1298, 1299, 1301, 1302, 1303, 1304, 1305,
+        1306, 1307, 1308, 1309, 1311, 1312, 1313, 1314, 1315, 1316, 1320, 1321, 1322, 1323, 1324, 1325,
+        1326, 1327, 1328, 1329, 1330, 1331, 1332, 1333, 1334, 1335, 1336, 1337, 1338, 1339, 1340, 1341,
+        1342, 1343, 1344, 1345, 1346, 1347, 1348, 1349, 1350, 1351, 1352, 1354, 1355, 1356, 1357, 1358,
+        1359, 1360, 1361, 1362, 1363, 1364, 1365, 1366, 1367, 1370, 1371, 1372, 1373, 1375, 1376, 1377,
+        1378, 1379, 1380, 1381, 1382, 1383, 1384, 1385, 1386, 1387, 1388, 1389, 1390, 1391, 1393, 1394,
+        1395, 1396, 1397, 1398, 1399, 1400, 1401, 1406, 1407, 1408, 1409, 1411, 1413, 1414, 1415, 1416,
+        1425, 1426, 1427, 1428, 1429, 1430, 1431, 1434, 956, 957, 958, 959, 960, 961, 962, 963,
+        964, 965, 966, 967, 968, 969, 970, 971, 972, 973, 974, 975, 976, 977, 978, 985,
+        979, 980, 981, 982, 983, 984, 986, 987, 988, 989, 990, 991, 992, 993, 994, 995,
+        996, 997, 998, 999, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1402, 1405,
+    )
+
+    /** Species ID -> ability ID from sLegendaryCustomAbilities [src/pokemon.c:5535]. */
+    private val legendaryAbilityIds = mapOf(
+        144 to 41, // Articuno: WATER VEIL
+        145 to 31, // Zapdos: LIGHTNING ROD
+        146 to 49, // Moltres: FLAME BODY
+        150 to 28, // Mewtwo: SYNCHRONIZE
+        243 to 10, // Raikou: VOLT ABSORB
+        244 to 18, // Entei: FLASH FIRE
+        245 to 11, // Suicune: WATER ABSORB
+        249 to 63, // Lugia: MARVEL SCALE
+        250 to 32, // Ho-Oh: SERENE GRACE
+    )
+
+    /** Berry item ID -> Natural Gift type from gNaturalGiftTable [src/battle_util.c:6176]. */
+    private val naturalGiftTypes = mapOf(
+        514 to PokemonType.FIRE, // ITEM_CHERI_BERRY, power 80
+        515 to PokemonType.WATER, // ITEM_CHESTO_BERRY, power 80
+        516 to PokemonType.ELECTRIC, // ITEM_PECHA_BERRY, power 80
+        517 to PokemonType.GRASS, // ITEM_RAWST_BERRY, power 80
+        518 to PokemonType.ICE, // ITEM_ASPEAR_BERRY, power 80
+        519 to PokemonType.FIGHTING, // ITEM_LEPPA_BERRY, power 80
+        520 to PokemonType.POISON, // ITEM_ORAN_BERRY, power 80
+        521 to PokemonType.GROUND, // ITEM_PERSIM_BERRY, power 80
+        522 to PokemonType.FLYING, // ITEM_LUM_BERRY, power 80
+        523 to PokemonType.PSYCHIC, // ITEM_SITRUS_BERRY, power 80
+        524 to PokemonType.BUG, // ITEM_FIGY_BERRY, power 80
+        525 to PokemonType.ROCK, // ITEM_WIKI_BERRY, power 80
+        526 to PokemonType.GHOST, // ITEM_MAGO_BERRY, power 80
+        527 to PokemonType.DRAGON, // ITEM_AGUAV_BERRY, power 80
+        528 to PokemonType.DARK, // ITEM_IAPAPA_BERRY, power 80
+        529 to PokemonType.STEEL, // ITEM_RAZZ_BERRY, power 80
+        530 to PokemonType.FIRE, // ITEM_BLUK_BERRY, power 90
+        531 to PokemonType.WATER, // ITEM_NANAB_BERRY, power 90
+        532 to PokemonType.ELECTRIC, // ITEM_WEPEAR_BERRY, power 90
+        533 to PokemonType.GRASS, // ITEM_PINAP_BERRY, power 90
+        534 to PokemonType.ICE, // ITEM_POMEG_BERRY, power 90
+        535 to PokemonType.FIGHTING, // ITEM_KELPSY_BERRY, power 90
+        536 to PokemonType.POISON, // ITEM_QUALOT_BERRY, power 90
+        537 to PokemonType.GROUND, // ITEM_HONDEW_BERRY, power 90
+        538 to PokemonType.FLYING, // ITEM_GREPA_BERRY, power 90
+        539 to PokemonType.PSYCHIC, // ITEM_TAMATO_BERRY, power 90
+        540 to PokemonType.BUG, // ITEM_CORNN_BERRY, power 90
+        541 to PokemonType.ROCK, // ITEM_MAGOST_BERRY, power 90
+        542 to PokemonType.GHOST, // ITEM_RABUTA_BERRY, power 90
+        543 to PokemonType.DRAGON, // ITEM_NOMEL_BERRY, power 90
+        544 to PokemonType.DARK, // ITEM_SPELON_BERRY, power 90
+        545 to PokemonType.STEEL, // ITEM_PAMTRE_BERRY, power 90
+        546 to PokemonType.FIRE, // ITEM_WATMEL_BERRY, power 100
+        547 to PokemonType.WATER, // ITEM_DURIN_BERRY, power 100
+        548 to PokemonType.ELECTRIC, // ITEM_BELUE_BERRY, power 100
+        549 to PokemonType.NORMAL, // ITEM_CHILAN_BERRY, power 80
+        550 to PokemonType.FIRE, // ITEM_OCCA_BERRY, power 80
+        551 to PokemonType.WATER, // ITEM_PASSHO_BERRY, power 80
+        552 to PokemonType.ELECTRIC, // ITEM_WACAN_BERRY, power 80
+        553 to PokemonType.GRASS, // ITEM_RINDO_BERRY, power 80
+        554 to PokemonType.ICE, // ITEM_YACHE_BERRY, power 80
+        555 to PokemonType.FIGHTING, // ITEM_CHOPLE_BERRY, power 80
+        556 to PokemonType.POISON, // ITEM_KEBIA_BERRY, power 80
+        557 to PokemonType.GROUND, // ITEM_SHUCA_BERRY, power 80
+        558 to PokemonType.FLYING, // ITEM_COBA_BERRY, power 80
+        559 to PokemonType.PSYCHIC, // ITEM_PAYAPA_BERRY, power 80
+        560 to PokemonType.BUG, // ITEM_TANGA_BERRY, power 80
+        561 to PokemonType.ROCK, // ITEM_CHARTI_BERRY, power 80
+        562 to PokemonType.GHOST, // ITEM_KASIB_BERRY, power 80
+        563 to PokemonType.DRAGON, // ITEM_HABAN_BERRY, power 80
+        564 to PokemonType.DARK, // ITEM_COLBUR_BERRY, power 80
+        565 to PokemonType.STEEL, // ITEM_BABIRI_BERRY, power 80
+        566 to PokemonType.FAIRY, // ITEM_ROSELI_BERRY, power 80
+        567 to PokemonType.GRASS, // ITEM_LIECHI_BERRY, power 100
+        568 to PokemonType.ICE, // ITEM_GANLON_BERRY, power 100
+        569 to PokemonType.FIGHTING, // ITEM_SALAC_BERRY, power 100
+        570 to PokemonType.POISON, // ITEM_PETAYA_BERRY, power 100
+        571 to PokemonType.GROUND, // ITEM_APICOT_BERRY, power 100
+        572 to PokemonType.FLYING, // ITEM_LANSAT_BERRY, power 100
+        573 to PokemonType.PSYCHIC, // ITEM_STARF_BERRY, power 100
+        574 to PokemonType.BUG, // ITEM_ENIGMA_BERRY, power 100
+        575 to PokemonType.ROCK, // ITEM_MICLE_BERRY, power 100
+        576 to PokemonType.GHOST, // ITEM_CUSTAP_BERRY, power 100
+        577 to PokemonType.DRAGON, // ITEM_JABOCA_BERRY, power 100
+        578 to PokemonType.DARK, // ITEM_ROWAP_BERRY, power 100
+        579 to PokemonType.FAIRY, // ITEM_KEE_BERRY, power 100
+        580 to PokemonType.DARK, // ITEM_MARANGA_BERRY, power 100
+    )
 
     private val speciesMap = HashMap<Int, SpeciesInfo>()
     private val movesMap = HashMap<Int, MoveInfo>()
@@ -79,6 +188,12 @@ object HeartAndSoul205DataPack : GameDataPack {
 
     override fun getSpecies(id: Int): SpeciesInfo? = speciesMap[id]
     override fun getMove(id: Int): MoveInfo? = movesMap[id]
+    override fun romSpeciesIdForNationalDex(nationalDex: Int): Int? = when (nationalDex) {
+        in 1..DEX_IDENTITY_MAX -> nationalDex
+        else -> laterDexSpeciesIds.getOrNull(nationalDex - DEX_IDENTITY_MAX - 1)
+    }
+    override fun getSpeciesByNationalDex(nationalDex: Int): SpeciesInfo? =
+        romSpeciesIdForNationalDex(nationalDex)?.let(speciesMap::get)
     override fun getEffectiveness(attackType: PokemonType, defType: PokemonType): Double {
         return TypeChart.getEffectiveness(attackType, defType, steelResistsGhostDark = false).toDouble()
     }
@@ -125,6 +240,13 @@ object HeartAndSoul205DataPack : GameDataPack {
                 ?: DeclaredAbility.Absent
         }
     }
+
+    /** Slot 0 only, and only while abilities are not randomized [src/pokemon.c:5548-5565]. */
+    override fun getLegendaryModeAbility(id: Int): DeclaredAbility =
+        legendaryAbilityIds[id]?.let(::getAbility) ?: DeclaredAbility.Absent
+
+    /** Natural Gift's type while its user holds [itemId], or null when that item is not in the table. */
+    fun naturalGiftType(itemId: Int): PokemonType? = naturalGiftTypes[itemId]
 
     /**
      * Authoritative name -> entry lookups for this exact build.

@@ -948,6 +948,9 @@ object SpeciesDatabase {
         register(898, "Calyrex", PokemonType.PSYCHIC, PokemonType.GRASS, 100, 80, 80, 80, 80, 80)
     }
 
+    /** Highest National Dex number in the shared database. */
+    val nationalDexMax: Int by lazy { speciesMap.keys.max() }
+
     fun isKnown(speciesId: Int): Boolean {
         return speciesMap.containsKey(speciesId)
     }

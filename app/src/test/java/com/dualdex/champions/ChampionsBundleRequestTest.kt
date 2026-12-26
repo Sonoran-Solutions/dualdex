@@ -41,7 +41,7 @@ class ChampionsBundleRequestTest {
         val attacker = json.getJSONObject("attacker")
         assertEquals(32, attacker.getJSONObject("sps").getInt("atk"))
         assertEquals("Life Orb", attacker.getString("item"))
-        assertEquals(setOf("atk", "def", "spa", "spd", "spe"), attacker.getJSONObject("boosts").keySet())
+        assertEquals(setOf("atk", "def", "spa", "spd", "spe"), attacker.getJSONObject("boosts").keys().asSequence().toSet())
         for (key in listOf("evs", "ivs", "level", "teraType", "megaForm", "status")) assertFalse(key, attacker.has(key))
         assertTrue(json.getJSONObject("move").getBoolean("hitsSingleTarget"))
         val field = json.getJSONObject("field")

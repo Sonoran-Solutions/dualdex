@@ -42,6 +42,7 @@ import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
+import com.dualdex.system.SystemId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -185,9 +186,9 @@ class NextWaveGbaHacksTest {
     @Test
     fun `adding the hacks changes no detection result for the existing profiles`() {
         val existing = profiles - nextWave.toSet()
-        val gba = existing.filter { it.systemId == "gba" }
-        val gameBoy = existing.filter { it.systemId == "gb" || it.systemId == "gbc" }
-        val nds = existing.filter { it.systemId == "nds" }
+        val gba = existing.filter { it.system == SystemId.GBA }
+        val gameBoy = existing.filter { it.system == SystemId.GB || it.system == SystemId.GBC }
+        val nds = existing.filter { it.system == SystemId.NDS }
         assertEquals(17, gba.size)
         assertEquals(9, gameBoy.size)
         assertEquals(13, nds.size)

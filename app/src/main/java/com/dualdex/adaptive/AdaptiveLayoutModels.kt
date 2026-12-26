@@ -48,7 +48,11 @@ data class InsetsPx(val left: Int = 0, val top: Int = 0, val right: Int = 0, val
 }
 
 /** Monitor role is resolved by display selection before layout (SD-1). */
-enum class ExternalMonitorRole { COMPANION, GAME }
+enum class ExternalMonitorRole {
+    COMPANION, GAME;
+
+    fun toggled() = if (this == COMPANION) GAME else COMPANION
+}
 
 sealed interface DisplayTopology {
     object SingleWindow : DisplayTopology

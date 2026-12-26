@@ -637,4 +637,47 @@ class ProfileSchemaValidatorTest {
         }
         else -> throw AssertionError("Unexpected numeric field value: $raw")
     }
+
+    private fun iconTableJson(key: String = validShaA, edit: (org.json.JSONObject) -> Unit = {}): String {
+        val table = org.json.JSONObject()
+            .put("iconPointerTable", 0x083D37A0L).put("paletteIndexTable", 0x083D3E81L)
+            .put("paletteTable", 0x083D4038L).put("speciesCount", 440)
+        edit(table)
+        return org.json.JSONObject(baseValidJson()).put("iconTables", org.json.JSONObject().put(key, table)).toString()
+    }
+
+    @Test
+    fun iconTablesAreOptionalAndParsePerHash() {
+        assertTrue(ProfileLoader.parseValidatedProfile(baseValidJson()).iconTables.isEmpty())
+        val parsed = ProfileLoader.parseValidatedProfile(
+            iconTableJson { it.put("lz77", true).put("frameCount", 1).put("unownFormBase", 413) }
+        )
+        assertEquals(
+            mapOf(
+                validShaA to com.dualdex.pokemon.VanillaMonIconSpec(
+                    0x083D37A0L, 0x083D3E81L, 0x083D4038L, 440,
+                    frameCount = 1, iconDataLz77 = true, unownFormBaseId = 413
+                )
+            ),
+            parsed.iconTables
+        )
+    }
+
+    @Test
+    fun invalidIconTablesAreRejected() {
+        val bad = mapOf(
+            "unknown hash" to iconTableJson(key = validShaB),
+            "unaligned" to iconTableJson { it.put("iconPointerTable", 0x083D37A2L) },
+            "not ROM" to iconTableJson { it.put("paletteTable", 0x02000000L) },
+            "missing address" to iconTableJson { it.remove("paletteIndexTable") },
+            "missing count" to iconTableJson { it.remove("speciesCount") },
+            "count" to iconTableJson { it.put("speciesCount", 0) },
+            "frames" to iconTableJson { it.put("frameCount", 3) },
+            "flag type" to iconTableJson { it.put("lz77", "yes") },
+            "not an object" to org.json.JSONObject(baseValidJson()).put("iconTables", 1).toString()
+        )
+        for ((name, json) in bad) {
+            assertFalse(name, ProfileSchemaValidator.validateRawProfileJson(json).isValid)
+        }
+    }
 }

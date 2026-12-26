@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import com.dualdex.emulator.AudioDriver
 import com.dualdex.emulator.CoreOwner
+import com.dualdex.emulator.PauseTicket
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.RomSaveIntegrityTest
 import com.dualdex.emulator.RomSessionManager
@@ -13,6 +14,11 @@ import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.SwitchResult
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.ConcurrentLinkedDeque
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -382,5 +388,144 @@ class EmulationSessionLifecycleTest {
         } finally {
             base.deleteRecursively()
         }
+    }
+
+    // --- the pause of a ROM switch outlives the activity it began under ---
+
+    /** The part of MainActivity that starts and stops the frame loop, bound to a retained [holder]. */
+    private class LoopHost(private val holder: EmulationSessionHolder) {
+        @Volatile var loopRunning = false
+        private var resumed = false
+
+        fun create() = apply {
+            holder.onStopLoop = { loopRunning = false }
+            holder.onRestartLoop = { if (resumed) startIfAllowed() }
+        }
+
+        fun resume() = apply { resumed = true; startIfAllowed() }
+
+        fun destroy() {
+            resumed = false
+            holder.onStopLoop = null
+            holder.onRestartLoop = null
+            loopRunning = false
+        }
+
+        private fun startIfAllowed() { holder.pauseGate.startUnlessPaused { loopRunning = true } }
+    }
+
+    /** A real holder and ROM switch, with a main thread that runs posted work only on [drain]. */
+    private class RecreationRig(base: File) {
+        val saves: SaveStateManager
+        val holder = EmulationSessionHolder()
+        val mainQueue = ConcurrentLinkedDeque<() -> Unit>()
+        private val rom = File(base, "game.gba").apply { writeBytes(ByteArray(1024) { 0x22 }) }
+        private val manager: RomSessionManager
+
+        init {
+            val bridge = RomSaveIntegrityTest.TestCoreBridge()
+            saves = SaveStateManager(customBaseDir = base, coreBridge = bridge)
+            manager = RomSessionManager(
+                viewModel = holder.companionViewModel, saveStateManager = saves, coreBridge = bridge,
+                customRomCacheDir = File(base, "rom_cache").apply { mkdirs() }
+            )
+            holder.loadedGameGeneration = { saves.loadedGameGeneration }
+            holder.postToMain = { mainQueue.addLast(it) }
+        }
+
+        /** [beforePublication] runs once the new game is in the core but not yet published. */
+        fun switch(beforePublication: () -> Unit = {}): SwitchResult = runBlocking {
+            val vm = holder.companionViewModel
+            val previous = saves.romSessionGeneration
+            var pause: PauseTicket? = null
+            manager.switchRomFile(
+                rom, emptyList(), "Game",
+                onEmulationPause = { pause = vm.pauseEmulation() },
+                onEmulationResume = { vm.resumeEmulation(pause) },
+                isSessionAlive = {
+                    if (saves.romSessionGeneration != previous) beforePublication()
+                    true
+                }
+            )
+        }
+
+        fun drain() { while (mainQueue.isNotEmpty()) mainQueue.removeFirst()() }
+    }
+
+    private fun withRecreationRig(block: (RecreationRig) -> Unit) {
+        val base = Files.createTempDirectory("dualdex_recreation_").toFile()
+        try {
+            val rig = RecreationRig(base)
+            try { block(rig) } finally { clearThroughStore(rig.holder) }
+        } finally {
+            base.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun activityRecreatedDuringASwitchStartsNothingUntilTheSwitchReleasesItsPause() = withRecreationRig { rig ->
+        val old = LoopHost(rig.holder).create().resume()
+        assertTrue(rig.switch() is SwitchResult.Success)
+        rig.drain()
+        assertTrue(old.loopRunning)
+
+        val held = CountDownLatch(1)
+        val publish = CountDownLatch(1)
+        val result = AtomicReference<SwitchResult>()
+        val switching = thread {
+            result.set(rig.switch(beforePublication = { held.countDown(); publish.await(5, TimeUnit.SECONDS) }))
+        }
+        assertTrue(held.await(5, TimeUnit.SECONDS))
+        assertFalse(old.loopRunning)
+
+        old.destroy()
+        val new = LoopHost(rig.holder).create().resume()
+        assertFalse("started a game that is not published yet", new.loopRunning)
+
+        publish.countDown()
+        switching.join(5_000)
+        assertTrue(result.get() is SwitchResult.Success)
+        rig.drain()
+        assertTrue("the switch's pause outlived the switch", new.loopRunning)
+        assertFalse(old.loopRunning)
+    }
+
+    @Test
+    fun resumeQueuedBeforeARecreationRestartsTheNewActivity() = withRecreationRig { rig ->
+        val old = LoopHost(rig.holder).create().resume()
+        assertTrue(rig.switch() is SwitchResult.Success)
+        old.destroy()
+        val new = LoopHost(rig.holder).create().resume()
+        assertFalse(new.loopRunning)
+
+        rig.drain()
+        assertTrue(new.loopRunning)
+        assertFalse(old.loopRunning)
+    }
+
+    @Test
+    fun switchPausingAndResumingWithNoActivityBoundStillCounts() = withRecreationRig { rig ->
+        LoopHost(rig.holder).create().resume().destroy()
+        // The whole switch runs between the two activities.
+        assertTrue(rig.switch(beforePublication = { assertTrue(rig.holder.pauseGate.isPaused) }) is SwitchResult.Success)
+        rig.drain()
+        assertFalse("the pause was never given back", rig.holder.pauseGate.isPaused)
+        assertTrue(LoopHost(rig.holder).create().resume().loopRunning)
+    }
+
+    @Test
+    fun permanentDestructionVoidsPausesAndNeverRestartsTheLoop() = withRecreationRig { rig ->
+        val host = LoopHost(rig.holder).create().resume()
+        assertTrue(rig.switch() is SwitchResult.Success) // its resume is still queued
+        clearThroughStore(rig.holder)
+
+        rig.drain()
+        assertTrue(rig.holder.pauseGate.isPaused)
+        assertFalse(rig.holder.pauseGate.startUnlessPaused { host.loopRunning = true })
+        assertFalse(host.loopRunning)
+        assertNull(rig.holder.onStopLoop)
+        assertNull(rig.holder.onReleaseInputs)
+        assertNull(rig.holder.onRestartLoop)
+        assertFalse("a new session starts unpaused", EmulationSessionHolder().pauseGate.isPaused)
     }
 }

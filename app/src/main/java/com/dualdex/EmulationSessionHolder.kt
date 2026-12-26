@@ -1,12 +1,15 @@
 package com.dualdex
 
 import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
 import androidx.lifecycle.ViewModel
 import com.dualdex.adaptive.LastInputSource
 import com.dualdex.companion.BattleAutoOpenCoordinator
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.AudioDriver
 import com.dualdex.emulator.CoreOwner
+import com.dualdex.emulator.EmulationPauseGate
 import com.dualdex.emulator.InputManager
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.RomIdentity
@@ -240,6 +243,43 @@ class EmulationSessionHolder : ViewModel() {
     var onRefreshHomeScreen: (() -> Unit)? = null
     var onScanLibrary: (() -> Unit)? = null
 
+    /** Names the game in the core; bound to the process-wide save manager, never to an Activity. */
+    @Volatile internal var loadedGameGeneration: () -> Long? = { null }
+
+    /**
+     * Pause state of the frame loop. Retained, so an activity recreated while a ROM switch or a
+     * Close Game holds a pause cannot start the loop before that pause is given back.
+     */
+    internal val pauseGate = EmulationPauseGate { loadedGameGeneration() }
+
+    /**
+     * Hooks into the live activity's frame loop, bound and cleared like the UI hooks above.
+     * [onStopLoop] may run on any thread; the other two run on the main thread only.
+     */
+    @Volatile internal var onStopLoop: (() -> Unit)? = null
+    internal var onReleaseInputs: (() -> Unit)? = null
+    internal var onRestartLoop: (() -> Unit)? = null
+
+    /** Runs work on the main thread, at once if already there. Replaced by JVM tests. */
+    internal var postToMain: (() -> Unit) -> Unit = { work ->
+        val main = Looper.getMainLooper()
+        if (Looper.myLooper() == main) work() else Handler(main).post(work)
+    }
+
+    init {
+        // Bound for the whole session, not per activity: a pause taken or given back while no
+        // activity is bound must still count, and a resume queued by a destroyed activity must
+        // restart the loop of the live one.
+        companionViewModel.pauseEmulation = {
+            val ticket = pauseGate.pause { onStopLoop?.invoke() }
+            postToMain { onReleaseInputs?.invoke() }
+            ticket
+        }
+        companionViewModel.resumeEmulation = { ticket ->
+            pauseGate.resume(ticket, post = { postToMain(it) }) { onRestartLoop?.invoke() }
+        }
+    }
+
     override fun onCleared() {
         isCleared = true
         sessionScope.cancel()
@@ -248,6 +288,10 @@ class EmulationSessionHolder : ViewModel() {
         // AndroidX clears the holder before the activity's own onDestroy body runs, so this is
         // still bound to the live surface: stop the stepping loop before the core goes away.
         companionViewModel.pauseEmulation()
+        pauseGate.close()
+        onStopLoop = null
+        onReleaseInputs = null
+        onRestartLoop = null
         // Stop draining audio before the core that feeds it can be freed below, and for good:
         // a switch still in flight must never reopen a track on the dead session.
         audioDriver.shutdown()

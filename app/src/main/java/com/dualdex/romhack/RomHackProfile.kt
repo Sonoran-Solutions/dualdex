@@ -1,5 +1,7 @@
 package com.dualdex.romhack
 
+import com.dualdex.pokemon.RomIconTableSpec
+
 data class SpeciesOverride(
     val name: String,
     val type1: String,
@@ -65,6 +67,12 @@ data class RomHackProfile(
     val partySwitchVerified: Boolean = false,
     val partyActionMenuVerified: Boolean = false,
     val gameDataPackId: String? = null,
+    /**
+     * Optional party mini-icon tables by lowercase ROM SHA-256; each key must be one of
+     * [sha256Hashes]. Addresses belong to one exact build, so they are never shared between hashes.
+     * Omitted means procedural Poké Balls. Resolved by `RuntimeIconTables`.
+     */
+    val iconTables: Map<String, RomIconTableSpec> = emptyMap(),
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION
 ) {
     fun isSupportedVanillaGen3(): Boolean =

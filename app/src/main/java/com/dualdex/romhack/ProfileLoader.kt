@@ -2,6 +2,7 @@ package com.dualdex.romhack
 
 import android.content.Context
 import android.util.Log
+import com.dualdex.pokemon.VanillaMonIconSpec
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -331,8 +332,27 @@ object ProfileLoader {
             partySwitchVerified = json.optBoolean("partySwitchVerified", false),
             partyActionMenuVerified = json.optBoolean("partyActionMenuVerified", false),
             gameDataPackId = if (json.has("gameDataPackId") && !json.isNull("gameDataPackId")) json.getString("gameDataPackId") else null,
+            iconTables = parseIconTables(json.optJSONObject("iconTables")),
             schemaVersion = schemaVersion
         )
+    }
+
+    private fun parseIconTables(tables: JSONObject?): Map<String, VanillaMonIconSpec> {
+        if (tables == null) return emptyMap()
+        return tables.keys().asSequence().associateWith { sha256 ->
+            val table = tables.getJSONObject(sha256)
+            VanillaMonIconSpec(
+                iconPtrTableGba = table.getLong("iconPointerTable"),
+                paletteIndexTableGba = table.getLong("paletteIndexTable"),
+                paletteTableGba = table.getLong("paletteTable"),
+                speciesCount = table.getInt("speciesCount"),
+                paletteCount = table.optInt("paletteCount", 6),
+                paletteTableUsesSpritePaletteStruct = table.optBoolean("paletteTableHasPointers", true),
+                frameCount = table.optInt("frameCount", 2),
+                iconDataLz77 = table.optBoolean("lz77", false),
+                unownFormBaseId = if (table.has("unownFormBase")) table.getInt("unownFormBase") else null
+            )
+        }
     }
 
     private fun parseSchemaVersion(json: JSONObject, requireSchemaVersion: Boolean): Int {

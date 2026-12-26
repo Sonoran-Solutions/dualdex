@@ -117,7 +117,17 @@ open class SaveStateManager(
     private val legacyCatalog by lazy { customLegacyCatalog ?: LegacySaveCatalog(context) }
     val saveShareStore by lazy { customShareStore ?: SaveShareStore(context) }
 
-    private var romSessionGeneration: Long = 0L
+    /**
+     * Names the game the core holds. Advances, under [globalSaveLock], in the same transaction that
+     * loads a game, so reopening the very same ROM is a new session too, and again when [closeGame]
+     * unloads it, so a closed session is never current. Never 0 once a game loaded.
+     */
+    @Volatile var romSessionGeneration: Long = 0L
+        private set
+
+    /** [romSessionGeneration] of the game in the core, or null while none is loaded. */
+    internal val loadedGameGeneration: Long?
+        get() = if (activeIdentity != null) romSessionGeneration else null
     private var undoCapturedGeneration: Long? = null
     private var undoCapturedRomSha256: String? = null
     private val inMemoryPreservedResumeByRomKey = mutableMapOf<String, String>()
@@ -128,7 +138,7 @@ open class SaveStateManager(
     private var failedAutoResumePreservationGeneration: Long? = null
     private val shareExportSeqByRom = ConcurrentHashMap<String, AtomicLong>()
 
-    var activeIdentity: RomIdentity? = null
+    @Volatile var activeIdentity: RomIdentity? = null
         set(value) {
             field = value
             if (value == null || !value.isValid ||
@@ -155,7 +165,8 @@ open class SaveStateManager(
     private fun nativeLoadState(path: String): Boolean = coreCoordinator.loadState(path)
     private fun nativeResetCore() { coreCoordinator.resetCore() }
 
-    fun setActiveGame(identity: RomIdentity, profileName: String? = null, profileId: String? = null) {
+    /** Records the game just loaded into the core and returns its new [romSessionGeneration]. */
+    fun setActiveGame(identity: RomIdentity, profileName: String? = null, profileId: String? = null): Long =
         synchronized(globalSaveLock) {
             romSessionGeneration++
             undoCapturedGeneration = null
@@ -170,8 +181,8 @@ open class SaveStateManager(
                 recordMetadata(identity, profileId)
                 restoreDurablePreservedAutoResumeLocked(identity)
             }
+            romSessionGeneration
         }
-    }
 
     internal fun canonicalBaseDirPath(): File =
         File(customBaseDir ?: context?.filesDir ?: File("build/test_saves"), "saves_v2")
@@ -911,29 +922,53 @@ open class SaveStateManager(
     /**
      * Close Game, in this order: [pauseEmulation] (caller stops the frame loop and polling), write
      * the battery save and the resume state (unless a skipped boot-resume state is preserved), and
-     * only if both succeeded unload the ROM. On any failure nothing is unloaded and
-     * [resumeEmulation] restarts the game. On success emulation stays paused; the caller clears
-     * its session.
+     * only if both succeeded unload the ROM. If a save fails or throws nothing is unloaded and
+     * [resumeEmulation] restarts the game. Once the core has let go of the ROM the game is over,
+     * even if the unload then throws: emulation stays paused and [onUnloading] tells the caller to
+     * clear its session. It runs under the save and core locks, so it must not take other locks.
+     *
+     * [expectedSession] is the [romSessionGeneration] the user asked to close. A request for a game
+     * that is no longer loaded, because it was closed already or another game or the same ROM again
+     * was loaded meanwhile, is refused before it touches anything: neither callback runs, and a
+     * newer game is not saved or unloaded. The checks, the callbacks, the saves, and the unload
+     * share one [globalSaveLock] hold, so no ROM switch or other close can come between them.
      */
     fun closeGame(
         identity: RomIdentity,
         pauseEmulation: () -> Unit = {},
-        resumeEmulation: () -> Unit = {}
-    ): Boolean {
+        resumeEmulation: () -> Unit = {},
+        expectedSession: Long = romSessionGeneration,
+        onUnloading: () -> Unit = {}
+    ): Boolean = synchronized(globalSaveLock) {
+        if (expectedSession != romSessionGeneration) {
+            Log.w(TAG, "Refusing closeGame: session $expectedSession is no longer the loaded one")
+            return false
+        }
+        if (refuse("closeGame", identity)) return false
         pauseEmulation()
-        val closed = synchronized(globalSaveLock) {
-            !refuse("closeGame", identity) &&
-                !hasFailedAutoResumePreservationLocked(identity) &&
+        var unloaded = false
+        try {
+            return !hasFailedAutoResumePreservationLocked(identity) &&
                 flushBatterySave(identity) is SaveWriteResult.Success &&
                 (hasPreservedAutoResume(identity) || saveAutoResume(identity)) &&
                 coreCoordinator.executeExclusive {
-                    coreCoordinator.unloadRom()
-                    activeIdentity = null
+                    try {
+                        coreCoordinator.unloadRom()
+                    } finally {
+                        // Ask the core: a throwing unload has usually dropped the ROM already.
+                        if (coreCoordinator.loadedRomSnapshotLocked().status == LoadedRomStatus.UNLOADED) {
+                            unloaded = true
+                            activeIdentity = null
+                            romSessionGeneration++
+                            onUnloading()
+                        }
+                    }
                     true
                 }
+        } finally {
+            // Also when the core lock timed out: an unreturned pause would hold the game for good.
+            if (!unloaded) resumeEmulation()
         }
-        if (!closed) resumeEmulation()
-        return closed
     }
 
     // ---------------------------------------------------------

@@ -84,7 +84,7 @@ object ControllerInputRouter {
         held: Int, cadence: TurboCadence, coordinator: LibretroCoreCoordinator, frame: Long
     ) {
         if (held or turboHeld == 0) return
-        if (coordinator.raHardcorePolicy.isHardcoreActive) {
+        if (!coordinator.raHardcorePolicy.mayUseTouchTurbo) {
             stopTurboLocked()
             return
         }
@@ -145,7 +145,7 @@ object ControllerInputRouter {
     internal fun revokeAutomatedMaskAndSync(coordinator: LibretroCoreCoordinator): Int = synchronized(lock) {
         val matches = automatedCoordinator == null || automatedCoordinator === coordinator
         val hadAutomated = matches && automatedMask != 0
-        val endsTurbo = turboHeld != 0 && coordinator.raHardcorePolicy.isHardcoreActive
+        val endsTurbo = turboHeld != 0 && !coordinator.raHardcorePolicy.mayUseTouchTurbo
         if (endsTurbo) stopTurboLocked()
         val needsNativeSync = hadAutomated || endsTurbo || dirtyAutomatedAny || coordinator in dirtyAutomatedCores
         if (matches) {

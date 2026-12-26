@@ -15,22 +15,24 @@ data class RaHardcorePolicy(val isHardcoreActive: Boolean = false) {
     val mayUseInteractiveBattleControls: Boolean get() = !isHardcoreActive
     val mayAutoResumeState: Boolean get() = mayLoadSaveState
     val mayUseRewind: Boolean get() = mayLoadSaveState
+    val mayUseTouchTurbo: Boolean get() = !isHardcoreActive
 
     /** The assists this policy refuses right now, in display order. */
     val lockedAssists: List<RaHardcoreAssist> get() = RaHardcoreAssist.values().filterNot { it.capability.get(this) }
 
     companion object {
         const val SUMMARY =
-            "Hardcore disables cheats, loading save states, auto-resume, rewind, and touch battle controls. " +
-                "Fast-forward and the turbo buttons stay available."
+            "Hardcore disables cheats, loading save states, auto-resume, rewind, touch battle controls, and on-screen touch turbo. " +
+                "Fast-forward and physical turbo buttons stay available."
     }
 }
 
-/** One player-facing assist per [RaHardcorePolicy] capability. Turbo and fast-forward are not gated. */
+/** One player-facing assist per [RaHardcorePolicy] capability. Fast-forward and physical turbo buttons are not gated. */
 enum class RaHardcoreAssist(val label: String, val capability: KProperty1<RaHardcorePolicy, Boolean>) {
     CHEATS("Cheats", RaHardcorePolicy::mayUseCheats),
     LOAD_STATE("Load State", RaHardcorePolicy::mayLoadSaveState),
     AUTO_RESUME("Auto-Resume", RaHardcorePolicy::mayAutoResumeState),
     REWIND("Rewind", RaHardcorePolicy::mayUseRewind),
-    TOUCH_BATTLE("Touch Battle Controls", RaHardcorePolicy::mayUseInteractiveBattleControls)
+    TOUCH_BATTLE("Touch Battle Controls", RaHardcorePolicy::mayUseInteractiveBattleControls),
+    TOUCH_TURBO("Touch Turbo", RaHardcorePolicy::mayUseTouchTurbo)
 }

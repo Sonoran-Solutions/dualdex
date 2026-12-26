@@ -110,7 +110,7 @@ class DiagnosticsInspectorModelTest {
         assertEquals("Tier A (up to Verified)", model.value("Calculator", "Tier"))
         assertEquals("2 displays", model.value("Displays", "Topology"))
         assertEquals(
-            "Cheats, Load State, Auto-Resume, Rewind, Touch Battle Controls",
+            "Cheats, Load State, Auto-Resume, Rewind, Touch Battle Controls, Touch Turbo",
             model.value("RetroAchievements", "Locked assists")
         )
 

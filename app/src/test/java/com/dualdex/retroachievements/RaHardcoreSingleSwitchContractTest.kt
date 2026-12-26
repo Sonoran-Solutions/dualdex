@@ -28,7 +28,7 @@ class RaHardcoreSingleSwitchContractTest {
         assertEquals(
             setOf(
                 "mayUseCheats", "mayLoadSaveState", "mayAutoResumeState", "mayUseRewind",
-                "mayUseInteractiveBattleControls"
+                "mayUseInteractiveBattleControls", "mayUseTouchTurbo"
             ),
             capabilities.keys
         )

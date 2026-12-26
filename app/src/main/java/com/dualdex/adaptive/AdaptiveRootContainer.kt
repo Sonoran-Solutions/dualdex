@@ -347,7 +347,7 @@ class AdaptiveRootContainer(
     private fun refreshQuickPill(): Unit = quickPill.setSession(
         hasRom = activeRom() != null,
         speed = emulatorView?.getSpeedMultiplier() ?: 1,
-        raHardcoreActive = viewModel.coreCoordinator.raHardcorePolicy.isHardcoreActive,
+        raHardcoreActive = !viewModel.coreCoordinator.raHardcorePolicy.mayLoadSaveState,
         rewindEnabled = settings.isRewindEnabled
     )
 

@@ -41,7 +41,7 @@ class RaScreenModelTest {
         assertEquals("HARDCORE ACTIVE", RaScreenModel.modeTitle(state))
         val detail = RaScreenModel.modeDetail(state)
         val locked = detail.substringBefore('.')
-        for (assist in listOf("Cheats", "Load State", "Rewind", "Touch Battle Controls")) assertTrue(assist in locked)
+        for (assist in listOf("Cheats", "Load State", "Rewind", "Touch Battle Controls", "Touch Turbo")) assertTrue(assist in locked)
         assertFalse(locked.contains("turbo", ignoreCase = true))
         assertTrue(detail.contains("turbo buttons stay available"))
     }

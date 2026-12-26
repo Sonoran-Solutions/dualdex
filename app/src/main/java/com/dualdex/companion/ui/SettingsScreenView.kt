@@ -568,7 +568,7 @@ class SettingsScreenView(
                 button.contentDescription = "Turbo $label, ${if (on) "on" else "off"}"
             }
             cadence.setSelectedIndex(cadences.indexOf(turbo.cadence))
-            val locked = turbo.effective(viewModel.coreCoordinator.raHardcorePolicy.isHardcoreActive) != turbo
+            val locked = turbo.effective(!viewModel.coreCoordinator.raHardcorePolicy.mayUseTouchTurbo) != turbo
             turboStatus.text = if (locked) "Paused by RetroAchievements Hardcore mode — turbo buttons act as normal buttons."
                 else "Applies to on-screen buttons only."
             turboStatus.setTextColor(if (locked) DualDexTheme.Color.warning else DualDexTheme.Color.textSecondary)

@@ -34,6 +34,17 @@ class GuideEngineTest {
     private val emerald get() = ctx(GuideCatalog.EMERALD_PROFILE_ID, GuideCatalog.EMERALD_GAME_ID)
     private val hns get() = ctx(GuideCatalog.HNS_PROFILE_ID, GuideCatalog.HNS_GAME_ID)
 
+    private val catalogs = mapOf(
+        ("vanilla_firered" to 2) to GuideCatalog.fireRed,
+        ("vanilla_leafgreen" to 3) to GuideCatalog.leafGreen,
+        ("vanilla_emerald" to 1) to GuideCatalog.emerald,
+        ("vanilla_ruby" to 4) to GuideCatalog.ruby,
+        ("vanilla_sapphire" to 5) to GuideCatalog.sapphire,
+        ("emerald_legacy" to 11) to GuideCatalog.emeraldLegacy,
+        ("emerald_kaizo" to 12) to GuideCatalog.emeraldKaizo,
+        ("heart_and_soul" to 8) to GuideCatalog.heartAndSoul
+    )
+
     // --- Reveal state -------------------------------------------------------------------------
 
     @Test
@@ -106,6 +117,13 @@ class GuideEngineTest {
         // Profile id paired with the wrong game id also fails closed.
         assertTrue(supportedCatalogFor(GuideCatalog.FIRERED_PROFILE_ID, 6, true).isEmpty())
         assertTrue(supportedCatalogFor(GuideCatalog.HNS_PROFILE_ID, 6, true).isEmpty())
+        // Every supported id works with its own game id and no other game's.
+        catalogs.forEach { (profile, _) ->
+            (0..20).filter { it != profile.second }.forEach { wrongId ->
+                assertTrue("${profile.first} with $wrongId", supportedCatalogFor(profile.first, wrongId, true).isEmpty())
+            }
+            assertTrue(supportedCatalogFor(profile.first, profile.second, false).isEmpty())
+        }
 
         val state = GuideRevealState()
         val ghostGrey = ctx(profileId = "ghost_grey", gameId = 6)
@@ -118,7 +136,7 @@ class GuideEngineTest {
 
     @Test
     fun catalogsAreDisjointAndWellFormed() {
-        val catalogs = listOf(GuideCatalog.fireRed, GuideCatalog.emerald, GuideCatalog.heartAndSoul)
+        val catalogs = catalogs.values
         catalogs.forEach { catalog ->
             assertEquals(catalog.size, catalog.map { it.id }.toSet().size)
             GuidePage.values().forEach { page -> assertTrue(catalog.any { it.page == page }) }

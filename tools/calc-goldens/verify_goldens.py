@@ -12,6 +12,9 @@ Each fixture records game/profile identity, exact ROM SHA-256s, pinned oracle
 commits, the exact engine request, and the expected 16-roll damage vector, so a
 reviewer can reproduce every number without running the app.
 
+``vanilla_gen3_authority_goldens.json`` holds the badge boost and Doubles references that only the
+Kotlin authority tests read (``VanillaGen3BadgeBoostTest``, ``VanillaGen3DoublesAuthorityTest``).
+
 Usage:
     python3 tools/calc-goldens/verify_goldens.py            # verify (CI)
     python3 tools/calc-goldens/verify_goldens.py --emit     # regenerate
@@ -30,10 +33,15 @@ import gen3_reference  # noqa: E402
 
 FIXTURE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "vanilla_gen3_goldens.json")
+# Badge and Doubles authority references live apart from FIXTURE_PATH: the committed live-ROM evidence
+# in tools/vanilla-runtime-probe pins that file's SHA-256, so it must not change for unrelated vectors.
+AUTHORITY_PATH = os.path.join(os.path.dirname(FIXTURE_PATH), "vanilla_gen3_authority_goldens.json")
+MOVE_TARGETS_PATH = os.path.join(os.path.dirname(FIXTURE_PATH), "gen3_move_targets.json")
 
 # Pinned decompilation revisions the oracle arithmetic was read from.
 POKEEMERALD_COMMIT = "5eff78649e7170a877b961ef0b3da13b81a16038"
 POKEFIRERED_COMMIT = "c75f352304d529f6ba92d4f74b9cf8b5c3810788"
+POKERUBY_COMMIT = "5784633ce4ef7ade1a7f2d2d0c288e3d5e6cdd7f"
 
 # Genuine SHA-256 digests of the exact supported dumps, authenticated by the
 # No-Intro DAT-o-MATIC dump records whose SHA-1 values are the ones pret's own
@@ -393,6 +401,156 @@ def build_cartridge_references():
     return references
 
 
+def _expected(result):
+    return {key: result[key] for key in ("damage", "minDamage", "maxDamage", "moveType",
+                                         "moveCategory", "movePower")}
+
+
+def _long_stats(stats):
+    return {"attack": stats["atk"], "defense": stats["def"], "speed": stats["spe"],
+            "spAttack": stats["spa"], "spDefense": stats["spd"]}
+
+
+GAME_IDS = {"vanilla_emerald": 1, "vanilla_firered": 2, "vanilla_leafgreen": 3,
+            "vanilla_ruby": 4, "vanilla_sapphire": 5}
+
+
+def build_badge_references():
+    """Source-exact badge boosts, asserted by ``VanillaGen3BadgeBoostTest``.
+
+    ``boostedRawStats`` is the player battler after every boost the game grants in that battle.
+    ``preBoostIsExact`` says whether feeding that value to a calculator which doubles Attack
+    *afterwards* still gives the cartridge's result; it is false only for Huge/Pure Power truncation.
+    """
+    machamp = participant("Machamp")
+    huge_exact = participant("Machamp", ability="Huge Power")
+    huge_inexact = participant("Machamp", ability="Huge Power", evs={**EVS_ZERO, "atk": 44})
+    cases = [
+        # (id, game, mask, trainer battle, player's role, player's battler, move)
+        *[(f"badge_{game.removeprefix('vanilla_')}_attack_trainer", game, 0x01, True, "attacker",
+           machamp, "Rock Slide") for game in GAME_IDS],
+        *[(f"badge_{game.removeprefix('vanilla_')}_attack_wild", game, 0x01, False, "attacker",
+           machamp, "Rock Slide") for game in GAME_IDS],
+        ("badge_emerald_special_attack", "vanilla_emerald", 0x40, True, "attacker", machamp, "Crunch"),
+        ("badge_firered_defense", "vanilla_firered", 0x10, True, "defender",
+         participant("Snorlax"), "Rock Slide"),
+        ("badge_ruby_defense_wild_unboosted", "vanilla_ruby", 0x10, False, "defender",
+         participant("Snorlax"), "Rock Slide"),
+        ("badge_leafgreen_special_defense", "vanilla_leafgreen", 0x40, True, "defender",
+         participant("Snorlax"), "Crunch"),
+        ("badge_sapphire_all_badges", "vanilla_sapphire", 0xFF, True, "attacker", machamp, "Rock Slide"),
+        ("badge_sapphire_all_badges_wild_speed_only", "vanilla_sapphire", 0xFF, False, "attacker",
+         machamp, "Rock Slide"),
+        ("badge_emerald_observed_badgeless", "vanilla_emerald", 0x00, True, "attacker", machamp,
+         "Rock Slide"),
+        ("badge_emerald_irrelevant_badges", "vanilla_emerald", 0xAA, True, "attacker", machamp,
+         "Rock Slide"),
+        ("badge_emerald_attack_critical", "vanilla_emerald", 0x01, True, "attacker", machamp,
+         "Rock Slide", True),
+        ("badge_emerald_attack_choice_band", "vanilla_emerald", 0x01, True, "attacker",
+         participant("Machamp", item="Choice Band"), "Rock Slide"),
+        ("badge_emerald_huge_power_same_truncation", "vanilla_emerald", 0x01, True, "attacker",
+         huge_exact, "Rock Slide"),
+        ("badge_emerald_huge_power_truncates_differently", "vanilla_emerald", 0x01, True, "attacker",
+         huge_inexact, "Rock Slide"),
+    ]
+
+    references = []
+    for case_id, game, mask, trainer, role, player, move, *crit in cases:
+        attacker, defender = ((player, participant("Snorlax")) if role == "attacker"
+                              else (participant("Machamp"), player))
+        raw = {
+            "attacker": attacker,
+            "defender": defender,
+            "move": {"name": move, "isCrit": bool(crit)},
+            "field": {"gameType": "Singles", "weather": None, "defenderSide": None},
+        }
+        physical = gen3_reference.category_for_type(gen3_reference.MOVES[move][0]) == "Physical"
+        used_stat = {("attacker", True): "atk", ("attacker", False): "spa",
+                     ("defender", True): "def", ("defender", False): "spd"}[role, physical]
+        boost = gen3_reference.badge_boosts_stat(game, mask, used_stat, trainer)
+        stats = gen3_reference.raw_stats(player["species"], player["level"], player["ivs"], player["evs"])
+        boosted = {
+            stat: gen3_reference.badge_boosted(value)
+            if stat != "hp" and gen3_reference.badge_boosts_stat(game, mask, stat, trainer) else value
+            for stat, value in stats.items()
+        }
+        doubles_attack = physical and role == "attacker" and player["ability"] == "Huge Power"
+        result = gen3_reference.calculate(
+            raw,
+            attacker_badge_boost=boost and role == "attacker",
+            defender_badge_boost=boost and role == "defender",
+        )
+        references.append({
+            "id": case_id,
+            "game": game,
+            "gameId": GAME_IDS[game],
+            "badgeMask": mask,
+            "battleKind": "TRAINER" if trainer else "WILD",
+            "playerRole": role,
+            "attackDoubledByAbility": doubles_attack,
+            "rawStats": _long_stats(stats),
+            "boostedRawStats": _long_stats(boosted),
+            "preBoostIsExact": not (
+                doubles_attack and boost
+                and boosted["atk"] * 2 != gen3_reference.badge_boosted(stats["atk"] * 2)),
+            "request": serialise_request(raw),
+            "expected": _expected(result),
+        })
+    return references
+
+
+def build_doubles_authority_references():
+    """Source-exact Doubles vectors, each in both alive-defender states.
+
+    Asserted by ``VanillaGen3DoublesAuthorityTest``. ``cartridgeReferences`` above stays the evidence
+    for the two production gates; this wider matrix covers the moves that must *not* be halved, the
+    combined screen and spread, and critical hits.
+    """
+    reflect = {"isReflect": True}
+    light_screen = {"isLightScreen": True}
+    # (id, move, defender side, critical, weather)
+    cases = [
+        ("rock_slide", "Rock Slide", None, False, None),
+        ("rock_slide_reflect", "Rock Slide", reflect, False, None),
+        ("rock_slide_critical", "Rock Slide", None, True, None),
+        ("rock_slide_reflect_critical", "Rock Slide", reflect, True, None),
+        ("surf", "Surf", None, False, None),
+        ("surf_light_screen", "Surf", light_screen, False, None),
+        ("surf_light_screen_rain", "Surf", light_screen, False, "Rain"),
+        ("surf_ignores_reflect", "Surf", reflect, False, None),
+        ("thunderbolt_light_screen", "Thunderbolt", light_screen, False, None),
+        ("strength_reflect", "Strength", reflect, False, None),
+        ("strength", "Strength", None, False, None),
+        ("earthquake", "Earthquake", None, False, None),
+        ("earthquake_reflect", "Earthquake", reflect, False, None),
+        ("explosion", "Explosion", None, False, None),
+    ]
+    references = []
+    for case_id, move, side, critical, weather in cases:
+        for alive in (2, 1):
+            raw = {
+                "attacker": participant("Machamp"),
+                "defender": participant("Snorlax"),
+                "move": {"name": move, "isCrit": critical},
+                "field": {"gameType": "Doubles", "weather": weather, "defenderSide": side},
+            }
+            result = gen3_reference.doubles_rolls(raw, alive)
+            references.append({
+                "id": f"doubles_{case_id}_{alive}_alive",
+                "move": move,
+                "aliveDefenderSideCount": alive,
+                "screenActive": result["hasScreen"],
+                "isCritical": critical,
+                "isSpread": result["isSpread"],
+                "preRollDamage": result["preRollDamage"],
+                "reducedPreRollDamage": result["reducedPreRollDamage"],
+                "request": serialise_request(raw),
+                "expected": _expected(result),
+            })
+    return references
+
+
 def build_document():
     fixtures = []
     for raw in build_fixtures():
@@ -451,12 +609,118 @@ def build_document():
     }
 
 
+def build_authority_document():
+    return {
+        "schema": "dualdex.vanilla_gen3_authority_goldens.v1",
+        "ruleset": "VANILLA_GEN3",
+        "mechanicsGeneration": 3,
+        "provenance": {
+            "oracle": "tools/calc-goldens/gen3_reference.py",
+            "sources": [
+                {"project": "pret/pokeemerald", "commit": POKEEMERALD_COMMIT},
+                {"project": "pret/pokefirered", "commit": POKEFIRERED_COMMIT},
+                {"project": "pret/pokeruby", "commit": POKERUBY_COMMIT},
+            ],
+        },
+        "badgeBoostReferences": build_badge_references(),
+        "doublesAuthorityReferences": build_doubles_authority_references(),
+    }
+
+
 def _bundled_hashes(profile_id):
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     path = os.path.join(repo_root, "app", "src", "main", "assets", "profiles",
                         f"{profile_id}.json")
     with open(path, encoding="utf-8") as handle:
         return json.load(handle).get("sha256Hashes", [])
+
+
+AUTHORITY_SECTIONS = ("badgeBoostReferences", "doublesAuthorityReferences")
+
+
+def _compare_authority_document(document, expected_doc):
+    """Every top-level field and every reference of the committed document must be the generator's."""
+    errors = [f"authority {key} != the generator's"
+              for key in sorted((set(document) | set(expected_doc)) - set(AUTHORITY_SECTIONS))
+              if key not in document or key not in expected_doc or document[key] != expected_doc[key]]
+    for section in AUTHORITY_SECTIONS:
+        # Checked on the lists: building the dictionaries below would silently drop a duplicate.
+        for origin, source in (("committed", document), ("generated", expected_doc)):
+            ids = [ref["id"] for ref in source.get(section, [])]
+            duplicates = sorted({ref_id for ref_id in ids if ids.count(ref_id) > 1})
+            if duplicates:
+                errors.append(f"{section}: duplicate {origin} reference ids {duplicates}")
+        committed = {ref["id"]: ref for ref in document.get(section, [])}
+        expected = {ref["id"]: ref for ref in expected_doc[section]}
+        if set(committed) != set(expected):
+            errors.append(f"{section} ids differ: {sorted(set(expected) ^ set(committed))}")
+        errors += [f"{section}/{ref_id}: committed reference != source-exact oracle"
+                   for ref_id in set(committed) & set(expected)
+                   if committed[ref_id] != expected[ref_id]]
+    return errors
+
+
+def _check_authority_comparison_detects_drift(expected_doc):
+    """Mutation check: a changed, missing or extra field and a duplicated id must each be reported."""
+    mutations = {"an undeclared field": {**expected_doc, "undeclared": None}}
+    for key in expected_doc:
+        mutations[f"missing {key}"] = {k: v for k, v in expected_doc.items() if k != key}
+        if key not in AUTHORITY_SECTIONS:
+            mutations[f"changed {key}"] = {**expected_doc, key: "drifted"}
+    for section in AUTHORITY_SECTIONS:
+        references = expected_doc[section]
+        # The stale copy comes first, so a dictionary would keep only the correct one.
+        stale = {**references[0], "expected": None}
+        mutations[f"duplicate id in {section}"] = {**expected_doc, section: [stale, *references]}
+    return [f"the authority comparison does not detect {name}"
+            for name, document in mutations.items()
+            if not _compare_authority_document(document, expected_doc)]
+
+
+def _verify_authority_references(expected_doc, cartridge_references):
+    """Exact comparison of the authority document, plus the facts that make it worth having."""
+    with open(AUTHORITY_PATH, encoding="utf-8") as handle:
+        document = json.load(handle)
+    errors = _compare_authority_document(document, expected_doc)
+    errors += _check_authority_comparison_detects_drift(expected_doc)
+
+    badges = {ref["id"]: ref["expected"]["damage"] for ref in expected_doc["badgeBoostReferences"]}
+    unboosted = badges["badge_emerald_observed_badgeless"]
+    for game in ("emerald", "firered", "leafgreen", "ruby", "sapphire"):
+        if badges[f"badge_{game}_attack_trainer"] == unboosted:
+            errors.append(f"{game}: the Attack badge does not change a trainer battle's vector")
+        wild_boosted = badges[f"badge_{game}_attack_wild"] != unboosted
+        if wild_boosted != (game not in ("ruby", "sapphire")):
+            errors.append(f"{game}: wrong wild-battle badge rule")
+
+    # The two Doubles entry points must agree wherever both are defined, and a plain Doubles hit must
+    # equal the Singles oracle.
+    doubles = {ref["id"]: ref["expected"]["damage"]
+               for ref in expected_doc["doublesAuthorityReferences"]}
+    legacy = {ref["id"]: ref["expected"]["damage"] for ref in cartridge_references}
+    for name, gate in (("strength_reflect", "reflect"), ("rock_slide", "spread")):
+        for alive, state in ((2, "both_defenders"), (1, "one_defender")):
+            if doubles[f"doubles_{name}_{alive}_alive"] != legacy[f"cartridge_doubles_{gate}_{state}_present"]:
+                errors.append(f"doubles_{name}_{alive}_alive disagrees with cartridgeReferences")
+    for ref in expected_doc["doublesAuthorityReferences"]:
+        if ref["reducedPreRollDamage"] != ref["preRollDamage"]:
+            continue
+        singles = json.loads(ref["request"])
+        singles["field"] = {"gameType": "Singles", "weather": singles["field"].get("weather")}
+        if gen3_reference.calculate(singles)["damage"] != ref["expected"]["damage"]:
+            errors.append(f"{ref['id']}: an unreduced Doubles hit must equal the Singles vector")
+    if any(doubles[f"doubles_{move}_2_alive"] != doubles[f"doubles_{move}_1_alive"]
+           for move in ("earthquake", "explosion", "strength")):
+        errors.append("a move that is not MOVE_TARGET_BOTH must not depend on the alive count")
+
+    # The oracle's hand-entered power and spread columns against the generated pinned table.
+    with open(MOVE_TARGETS_PATH, encoding="utf-8") as handle:
+        pinned = {move["name"]: move for move in json.load(handle)["moves"]}
+    for name, (_, power, spread) in gen3_reference.MOVES.items():
+        move = pinned.get(name.upper())
+        if move is None or move["power"] != power or (move["target"] == "MOVE_TARGET_BOTH") != spread:
+            errors.append(f"oracle move {name} ({power}, spread={spread}) != pinned table {move}")
+    return errors
 
 
 def verify():
@@ -563,6 +827,9 @@ def verify():
         errors.append(
             "the spread reference must NOT reduce the pre-roll damage with a single defender")
 
+    authority_doc = build_authority_document()
+    errors += _verify_authority_references(authority_doc, expected_doc["cartridgeReferences"])
+
     if errors:
         print("VANILLA GEN III GOLDEN VERIFICATION FAILED:")
         for error in errors:
@@ -572,22 +839,27 @@ def verify():
     print(f"vanilla Gen III goldens verified: {len(expected)} fixtures, "
           f"all expected rolls match the independent oracle; "
           f"{len(expected_refs)} source-exact Doubles branch references verified (screen and "
-          f"spread, both target-presence states, all refused by production); profile hashes match "
+          f"spread, both target-presence states, all refused by production); "
+          f"{len(authority_doc['badgeBoostReferences'])} badge boost and "
+          f"{len(authority_doc['doublesAuthorityReferences'])} Doubles authority references verified; "
+          f"profile hashes match "
           f"the bundled FireRed/Emerald profiles")
     return 0
 
 
 def emit():
-    with open(FIXTURE_PATH, "w", encoding="utf-8") as handle:
-        json.dump(build_document(), handle, indent=2)
-        handle.write("\n")
-    print(f"wrote {FIXTURE_PATH}")
+    for path, document in ((FIXTURE_PATH, build_document()),
+                           (AUTHORITY_PATH, build_authority_document())):
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(document, handle, indent=2)
+            handle.write("\n")
+        print(f"wrote {path}")
     return 0
 
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--emit", action="store_true", help="regenerate the fixture file")
+    parser.add_argument("--emit", action="store_true", help="regenerate both fixture files")
     args = parser.parse_args(argv)
     return emit() if args.emit else verify()
 

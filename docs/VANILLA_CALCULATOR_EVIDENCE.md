@@ -115,7 +115,8 @@ battle state (see §8).
   `pret/pokefirered src/pokemon.c:2440-2447`). `@smogon/calc`'s ADV pipeline does not model it, and
   the request shape cannot express it, so every verified vanilla headline carries
   `CalcResultPresentation.BADGE_BOOST_NOTE` ("unbadged; badge boost is not applied"). The golden
-  matrix is asserted in that unbadged state.
+  matrix is asserted in that unbadged state. §2.4 records the exact boost and the authority that can
+  apply it once badges are read.
 * **Omitted ability is the engine's species default.** `@smogon/calc` substitutes the species'
   first Gen III ability when no ability is supplied (for example Machamp's default is Guts). A
   fixture whose result depends on the ability therefore states it explicitly (see the burn+Guts
@@ -235,6 +236,24 @@ spread state legitimately agrees, because both the cartridge and the pipeline ha
 committed pair must differ, and any agreement in a state that must diverge fails the suite as the
 signal that the gate — not the fixture — should be revisited.
 
+#### 2.2.3 The Kotlin authority, not yet wired
+
+`VanillaGen3DoublesAuthority` (`Gen3DoublesSpreadMoves.kt`) is the same arithmetic in Kotlin, taking
+`aliveDefenderSideCount` (`CountAliveMonsInBattle(BATTLE_ALIVE_DEF_SIDE)`) as an explicit operand. An
+unknown count returns null. It is held to the 28 `doublesAuthorityReferences` in
+`vanilla_gen3_authority_goldens.json`, which come from `gen3_reference.doubles_rolls()` and cover, at one and at
+two alive defenders: spread moves, screens, both together, critical hits, rain, and moves that must
+never be halved (Earthquake, Explosion).
+
+* The two-defender screen is `2 * (damage / 3)`. `floor(damage * 2 / 3)` is one higher whenever
+  `damage % 3 == 2` (62 gives 40, not 41).
+* A critical hit skips the screen but not the spread reduction.
+* `MOVE_TARGET_FOES_AND_ALLY` moves are never halved, at any count.
+
+Both steps act on the damage *before* `+2`, critical, STAB, type and the roll, so they cannot be applied
+to a finished roll. Opening the two Doubles gates needs a hook at that point in `entry.js` plus a live
+alive-count reader. Until then the gates stay closed.
+
 ### 2.3 "Cartridge-exact" means values and constants, not the whole operation order
 
 `VANILLA_GEN3` runs `@smogon/calc` 0.11.0's ADV pipeline, so where this document calls a branch
@@ -256,6 +275,50 @@ are exact, reproducible vectors for the shipped pipeline's order, which is why t
 VERIFIED evidence rather than a per-step claim about the cartridge. Re-implementing the cartridge's
 exact screen order in the bundle is a larger change than this evidence slice, and the corrected
 hashes do not imply it.
+
+### 2.4 Badge boost authority
+
+`VanillaBadgeBoosts` (`VanillaGen3CalcInputs.kt`) is the exact boost for the five retail games. The
+boost is `(110 * stat) / 100`, truncated, on the player's side only. `gBattleMons` does not already
+contain it.
+
+| | Attack (bit 0) | Speed (bit 2) | Defense (bit 4) | Sp. Atk + Sp. Def (bit 6) | First flag |
+|---|---|---|---|---|---|
+| FireRed / LeafGreen | Boulder | Thunder | Soul | Volcano | `0x820` |
+| Emerald | Stone | Dynamo | Balance | Mind | `0x867` |
+| Ruby / Sapphire | Stone | Dynamo | Balance | Mind | `0x807` |
+
+Sources: `pret/pokeemerald src/pokemon.c:3161-3168` and `:3407`; `pret/pokefirered src/pokemon.c:2381`
+and `:2440-2447`; `pret/pokeruby @ 5784633ce4ef7ade1a7f2d2d0c288e3d5e6cdd7f
+src/calculate_base_damage.c:82-92` and `:146-149`.
+
+Three details decide whether a boosted stat is exact:
+
+* **Ruby and Sapphire boost damage stats only in trainer battles.** Their `BADGE_BOOST` macro also
+  requires `BATTLE_TYPE_TRAINER`. The live reader currently admits only wild singles for these two
+  games, where Attack, Defense, Sp. Atk and Sp. Def are never boosted.
+* **Order against Huge Power and Pure Power.** The cartridge doubles Attack first and boosts second; a
+  calculator given a pre-boosted stat does the reverse. They differ when the stat's last digit is 5-9,
+  so `resolveForPlayer` returns null in that case.
+* **Speed is separate.** It is applied in the turn-order code after weather and stages, with its own
+  exemptions. The boosted `speed` is exact only for a battler with neither, and no damage formula in
+  this generation reads it.
+
+`resolveForPlayer(rawStats, observedBadgeMask, gameId, battleKind, attackDoubledByAbility)` returns the
+stats to put on the request, or null when `VANILLA_LIVE_BADGE_BOOST_UNREAD` must stay: badges not read,
+an invalid mask, a link/e-Reader/Frontier/secret-base or unknown battle, or any other game. An observed
+badgeless save is mask `0` and is exact. Emerald Legacy and Emerald Kaizo stay closed: Legacy adds
+sandstorm and hail defensive boosts at the same step, and Kaizo has no pinned source.
+
+`badgeBoostReferences` in `vanilla_gen3_authority_goldens.json` holds 22 source-exact vectors. That
+file is separate from `vanilla_gen3_goldens.json` because the live-ROM records in
+`tools/vanilla-runtime-probe/evidence/` pin the latter's SHA-256. The shipped
+`calc_bundle.js` was run once by hand (Node, not CI) with each reference's pre-boosted `rawStats`: it
+reproduced all 21 vectors marked `preBoostIsExact` and diverged on the one Huge Power case that is not.
+
+**Not wired yet.** `CalcRequestBoundary` still adds the limitation unconditionally. Integration needs a
+badge mask read in the same observation as the battlers; `pokemon_read_trainer_card` supplies one for
+FireRed and Emerald only, so LeafGreen, Ruby and Sapphire have no badge reader today.
 
 ---
 
@@ -713,7 +776,8 @@ both independently established party controls pass.
   twice over: no vanilla title declares the full battle-lifecycle gate, and the battle-state reads
   that would consume it are unauthorized (§7.3). Restoring that read surface is a separate slice and
   must not be inferred from this correction.
-* Badge boosts are unmodelled and disclosed on every verified headline (§2.1).
+* Badge boosts are disclosed on every verified headline (§2.1). The exact authority exists but no live
+  badge mask reaches it (§2.4).
 * The matrix covers the ordinary single-hit damage path; exotic move mechanics (multi-hit, fixed
   damage, HP-scaled power, etc.) remain outside the vanilla `VERIFIED` surface and are not asserted
   here.

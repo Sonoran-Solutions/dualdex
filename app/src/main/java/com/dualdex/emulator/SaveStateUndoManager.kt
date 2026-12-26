@@ -12,12 +12,12 @@ import com.dualdex.emulator.storage.UserFacingErrorMapper
  */
 class SaveStateUndoManager(private val saves: SaveStateManager) {
 
-    private val isHardcore: Boolean get() = saves.coreCoordinator.raHardcorePolicy.isHardcoreActive
+    private val mayLoadSaveState: Boolean get() = saves.coreCoordinator.raHardcorePolicy.mayLoadSaveState
 
-    fun isAvailable(identity: RomIdentity): Boolean = !isHardcore && saves.hasUndoLoad(identity)
+    fun isAvailable(identity: RomIdentity): Boolean = mayLoadSaveState && saves.hasUndoLoad(identity)
 
     fun undoLastLoad(identity: RomIdentity): SaveOpOutcome {
-        if (isHardcore) {
+        if (!mayLoadSaveState) {
             return SaveOpOutcome(
                 false,
                 UserFacingErrorMapper.invalidOrIncompatibleSaveState("previous state", hardcoreBlocked = true)

@@ -241,7 +241,7 @@ open class SaveStateManager(
             failedAutoResumePreservationGeneration = null
             if (identity.isValid) {
                 // A ROM can load straight into Hardcore, before this identity was known to the listener.
-                if (coreCoordinator.raHardcorePolicy.isHardcoreActive) eraseUndoSnapshot(identity)
+                if (!coreCoordinator.raHardcorePolicy.mayLoadSaveState) eraseUndoSnapshot(identity)
                 migrateOldBranchDirIfPresent(identity)
                 recordMetadata(identity, profileId)
                 restoreDurablePreservedAutoResumeLocked(identity)

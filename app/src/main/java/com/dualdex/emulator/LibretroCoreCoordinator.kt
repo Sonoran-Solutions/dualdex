@@ -23,6 +23,7 @@ import com.dualdex.pokemon.nds.NdsGen5Progress
 import com.dualdex.pokemon.nds.NdsGen5Variant
 import com.dualdex.pokemon.nds.NdsPartySnapshot
 import com.dualdex.romhack.RuntimeRomTrust
+import com.dualdex.retroachievements.RaCoreSession
 import com.dualdex.retroachievements.RaHardcorePolicy
 import com.dualdex.retroachievements.RaRom
 import com.dualdex.system.SystemDescriptor
@@ -236,11 +237,14 @@ open class LibretroCoreCoordinator(
     }
 
     @Volatile private var raHardcoreArmed = false
+    /** Written under the core lock before [raHardcoreChanges] and [raRom] announce the change. */
+    @Volatile internal var raSession = RaCoreSession()
+        private set
     private val _raRom = MutableStateFlow<RaRom?>(null)
     internal val raRom = _raRom.asStateFlow()
     private val _raHardcore = MutableStateFlow(RaHardcorePolicy())
     val raHardcoreChanges = _raHardcore.asStateFlow()
-    val raHardcorePolicy: RaHardcorePolicy get() = _raHardcore.value
+    val raHardcorePolicy: RaHardcorePolicy get() = raSession.policy
 
     /** Arm the next ROM before its atomic load, battery restore, and optional state restore. */
     internal fun armRaHardcore(armed: Boolean) {
@@ -285,10 +289,11 @@ open class LibretroCoreCoordinator(
         hardcoreActivationListeners.remove(listener)
     }
 
-    /** The only writer of [raHardcorePolicy], so no activation can be missed. */
-    private fun publishRaPolicy(policy: RaHardcorePolicy) {
-        val activated = policy.isHardcoreActive && !raHardcorePolicy.isHardcoreActive
-        _raHardcore.value = policy
+    /** Publish the ROM and policy together before notifying policy observers and activation listeners. */
+    private fun publishRaSession(session: RaCoreSession) {
+        val activated = session.policy.isHardcoreActive && !raHardcorePolicy.isHardcoreActive
+        raSession = session
+        _raHardcore.value = session.policy
         if (!activated) return
         val listeners = synchronized(hardcoreActivationListeners) { hardcoreActivationListeners.toList() }
         for (listener in listeners) {
@@ -301,7 +306,7 @@ open class LibretroCoreCoordinator(
         val changed = raHardcorePolicy.isHardcoreActive != active
         val policy = RaHardcorePolicy(active)
         if (changed) {
-            publishRaPolicy(policy)
+            publishRaSession(raSession.copy(policy = policy))
             if (active) {
                 // Cancel any outstanding injected press and reconcile the native button mask
                 // before a reset starts a protected run.
@@ -327,7 +332,7 @@ open class LibretroCoreCoordinator(
         val rom = md5?.takeIf { it.length == 32 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
             ?.let { RaRom(it, stateGeneration, activeSystem ?: SystemId.GBA) }
         val policy = RaHardcorePolicy(raHardcoreArmed && rom != null)
-        publishRaPolicy(policy)
+        publishRaSession(RaCoreSession(rom, policy))
         rewindBuffer.enforceHardcorePolicy(policy)
         if (!policy.mayUseRewind) {
             rewindFrameCounter = 0L

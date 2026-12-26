@@ -285,6 +285,8 @@ static const int TAUROS_EFF_ATK_BADGE[6] = {150, 135, 115, 90, 90, 130};
 /* Spc badge floor(90*9/8) = 101 on spa and spd; Spe badge floor(130*9/8) = 146. */
 static const int TAUROS_EFF_SPC_SPE_BADGE[6] = {150, 120, 115, 101, 101, 146};
 static const int SNORLAX_EFF_DEF_BADGE[6] = {235, 130, 95, 85, 85, 50};
+/* A status-screen Attack of 200 replaces the computed 120 as the raw stat. */
+static const int TAUROS_RAW_ATK_200[6] = {150, 200, 115, 90, 90, 130};
 static const int TAUROS_EFF_LIVE_ATK[6] = {150, 200, 115, 90, 90, 130};
 /* Paralysis: Spe floor(130/4) = 32; damage is unchanged (Speed is not a damage input). */
 static const int TAUROS_EFF_PAR[6] = {150, 120, 115, 90, 90, 32};
@@ -337,6 +339,13 @@ static const gen12_fixture FIXTURES[] = {
     {"gen1_live_stats_crit_keeps_raw_stats",
      GEN1_TAUROS_VS_SNORLAX(",\"liveStats\":{\"atk\":200}", "", BODY_SLAM_CRIT), 1, ROLLS_153,
      TAUROS_RAW, NULL, TAUROS_EFF_LIVE_ATK, NULL, -1, NULL},
+    /* (4) a status-screen stat, unlike a live one, is the base that burn halves: 120 -> 60 */
+    {"gen1_raw_stats_atk_non_crit",
+     GEN1_TAUROS_VS_SNORLAX(",\"rawStats\":{\"atk\":200}", "", BODY_SLAM), 1, ROLLS_135,
+     TAUROS_RAW_ATK_200, NULL, TAUROS_RAW_ATK_200, NULL, -1, NULL},
+    {"gen1_raw_stats_atk_burned",
+     GEN1_TAUROS_VS_SNORLAX(",\"rawStats\":{\"atk\":120},\"status\":\"brn\"", "", BODY_SLAM), 1, ROLLS_42,
+     TAUROS_RAW, NULL, TAUROS_RAW, NULL, -1, NULL},
     /* (5) burn and paralysis */
     {"gen1_burn_halves_atk_non_crit",
      GEN1_TAUROS_VS_SNORLAX(",\"status\":\"brn\"", "", BODY_SLAM), 1, ROLLS_42,

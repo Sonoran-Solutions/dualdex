@@ -4,9 +4,12 @@
  *     `len` bounds the guest window) and address-space tags;
  *   - fail-closed memory-map capture (capacity overflow never publishes a partial map);
  *   - system/core identity, memory capabilities, and the GBA-only mGBA EWRAM size workaround;
- *   - video frame geometry validation, ingestion and copy bounds.
+ *   - physical GB/GBC WRAM bank reads and their system/bank/window gating;
+ *   - video frame geometry validation, ingestion and copy bounds;
+ *   - whole sessions against a fake in-process core: a Game Boy ROM misnamed `.bin`, serialize-size
+ *     bookkeeping before a battery load, RTC size, and frame withdrawal on unload.
  *
- * Nothing here dlopens a core or loads a ROM; every buffer is synthetic.
+ * Nothing here dlopens a real core or loads a real ROM; every buffer is synthetic.
  */
 #include "gba_memory_map.h"
 #include "libretro.h"
@@ -16,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static int g_failures = 0;
 static int g_checks = 0;
@@ -265,14 +269,16 @@ static void test_identity_and_capabilities(void) {
     CHECK(c.system_id == DUALDEX_SYSTEM_UNKNOWN && !c.supports_gba_address_map, "out-of-range system is UNKNOWN");
 
     static uint8_t ram[16];
-    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_MGBA, ram, 0x8000) == 0x40000, "GBA+mGBA 32K -> 256K");
-    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_MGBA, ram, 0x40000) == 0x40000, "GBA+mGBA 256K kept");
-    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_OTHER, ram, 0x8000) == 0x8000, "GBA+other not clamped");
-    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GB, DUALDEX_CORE_MGBA, ram, 0x8000) == 0, "GB refused (no 8x OOB)");
-    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBC, DUALDEX_CORE_MGBA, ram, 0x8000) == 0, "GBC refused");
-    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_NDS, DUALDEX_CORE_OTHER, ram, 0x400000) == 0, "NDS refused");
-    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_UNKNOWN, DUALDEX_CORE_MGBA, ram, 0x8000) == 0, "UNKNOWN refused");
-    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_MGBA, NULL, 0x8000) == 0, "NULL ptr refused");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_MGBA, ram, 0x8000, ram) == 0x40000, "GBA+mGBA 32K -> 256K");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_MGBA, ram, 0x40000, ram) == 0x40000, "GBA+mGBA 256K kept");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_MGBA, ram, 0x8000, NULL) == 0, "GBA+mGBA without mapped EWRAM refused");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_MGBA, ram, 0x8000, ram + 1) == 0, "a different mapped block refused");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_OTHER, ram, 0x8000, NULL) == 0x8000, "GBA+other not clamped");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GB, DUALDEX_CORE_MGBA, ram, 0x8000, ram) == 0, "GB refused (no 8x OOB)");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBC, DUALDEX_CORE_MGBA, ram, 0x8000, ram) == 0, "GBC refused");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_NDS, DUALDEX_CORE_OTHER, ram, 0x400000, ram) == 0, "NDS refused");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_UNKNOWN, DUALDEX_CORE_MGBA, ram, 0x8000, ram) == 0, "UNKNOWN refused");
+    CHECK(libretro_host_effective_ewram_size(DUALDEX_SYSTEM_GBA, DUALDEX_CORE_MGBA, NULL, 0x8000, NULL) == 0, "NULL ptr refused");
 
     // Active-system tracking and the no-core EWRAM path.
     CHECK(libretro_host_get_active_system() == DUALDEX_SYSTEM_UNKNOWN, "initially UNKNOWN");
@@ -384,12 +390,337 @@ static void test_video_frames(void) {
     free(big);
 }
 
+// ---------------------------------------------------------------------------
+// 6. Physical GB/GBC WRAM reads
+// ---------------------------------------------------------------------------
+static bool wram_byte_is(uint32_t address, uint8_t expected) {
+    uint8_t b = (uint8_t)~expected;
+    return libretro_host_read_gb_wram(address, &b, 1) && b == expected;
+}
+
+static void test_gb_wram_reads(void) {
+    static uint8_t wram[0x8000];
+    static uint8_t hram[0x7F];
+    for (unsigned bank = 0; bank < 8; bank++) memset(wram + bank * 0x1000, 0x10 + (int)bank, 0x1000);
+    hram[0] = 0x55;
+
+    struct retro_memory_descriptor d[4];
+    memset(d, 0, sizeof(d));
+    d[0].ptr = wram; d[0].start = 0xC000; d[0].len = 0x1000;
+    d[1].ptr = wram; d[1].start = 0xD000; d[1].len = 0x1000; d[1].offset = 0x1000;
+    d[2].ptr = hram; d[2].start = 0xFF80; d[2].len = sizeof(hram);
+    d[3].ptr = wram + 0x2000; d[3].start = 0x10000; d[3].len = 0x6000;
+    struct retro_memory_map cgb = { d, 4 };
+    struct retro_memory_map dmg = { d, 3 };
+    uint8_t two[2] = {0xAA, 0xBB};
+    uint8_t b = 0;
+
+    libretro_host_set_active_system(DUALDEX_SYSTEM_GBC);
+    CHECK(libretro_host_capture_memory_map(&cgb), "CGB map published");
+    CHECK(wram_byte_is(0xC000, 0x10) && wram_byte_is(0xCFFF, 0x10), "CGB bank 0");
+    CHECK(wram_byte_is(0xD000, 0x11) && wram_byte_is(0xDFFF, 0x11), "CGB physical bank 1");
+    for (unsigned bank = 2; bank < 8; bank++) {
+        uint32_t base = 0x10000u + (bank - 2u) * 0x1000u;
+        CHECK(wram_byte_is(base, (uint8_t)(0x10 + bank)) && wram_byte_is(base + 0xFFFu, (uint8_t)(0x10 + bank)),
+              "CGB linear bank 2..7");
+    }
+    static uint8_t bank_copy[0x1001];
+    CHECK(libretro_host_read_gb_wram(0x15000u, bank_copy, 0x1000) && bank_copy[0xFFF] == 0x17, "whole last bank");
+    CHECK(!libretro_host_read_gb_wram(0x15000u, bank_copy, 0x1001), "past the last bank rejected");
+    CHECK(!libretro_host_read_gb_wram(0xCFFFu, two, 2), "bank 0/1 crossing rejected");
+    CHECK(!libretro_host_read_gb_wram(0x10FFFu, two, 2), "bank 2/3 crossing rejected inside one region");
+    CHECK(!libretro_host_read_gb_wram(0xC000u, two, SIZE_MAX), "huge length rejected");
+    CHECK(!libretro_host_read_gb_wram(0xC000u, two, 0), "zero length rejected");
+    CHECK(!libretro_host_read_gb_wram(0xC000u, NULL, 1), "NULL output rejected");
+    const uint32_t outside[] = { 0x0000u, 0xBFFFu, 0xE000u, 0xFF80u, 0xFFFFu, 0x16000u, 0x02000000u, 0xFFFFFFFFu };
+    for (size_t i = 0; i < sizeof(outside) / sizeof(outside[0]); i++) {
+        CHECK(!libretro_host_read_gb_wram(outside[i], two, 1), "non-WRAM address rejected");
+    }
+    CHECK(two[0] == 0xAA && two[1] == 0xBB, "rejected WRAM reads leave output untouched");
+    CHECK(libretro_host_read_gb_address(0xFF80u, &b, 1) && b == 0x55, "HRAM readable as a GB address");
+    CHECK(libretro_host_read_gb_address(0xD000u, &b, 1) && b == 0x11, "WRAM readable as a GB address");
+    CHECK(!libretro_host_read_gb_address(0x8000u, &b, 1), "unmapped VRAM rejected");
+    CHECK(!libretro_host_read_gb_address(0xE000u, &b, 1), "unmapped echo RAM rejected");
+
+    // The GB map stays published while the system changes: only the gate may stop these reads.
+    const DualDexSystemId foreign[] = { DUALDEX_SYSTEM_GBA, DUALDEX_SYSTEM_NDS, DUALDEX_SYSTEM_UNKNOWN };
+    for (size_t i = 0; i < sizeof(foreign) / sizeof(foreign[0]); i++) {
+        libretro_host_set_active_system(foreign[i]);
+        CHECK(!libretro_host_read_gb_wram(0xC000u, &b, 1), "WRAM refused outside GB/GBC");
+        CHECK(!libretro_host_read_gb_address(0xFF80u, &b, 1), "GB address refused outside GB/GBC");
+    }
+    libretro_host_set_active_system(DUALDEX_SYSTEM_GB);
+    CHECK(!libretro_host_read_gb_wram(0x10000u, &b, 1), "CGB banks refused on a GB session even if mapped");
+    CHECK(!libretro_host_read_gb_address(0x10000u, &b, 1), "CGB banks refused as GB addresses too");
+
+    CHECK(libretro_host_capture_memory_map(&dmg), "DMG map published");
+    CHECK(wram_byte_is(0xC000, 0x10) && wram_byte_is(0xDFFF, 0x11), "DMG banks 0 and 1");
+
+    // A CGB core that publishes 0xD000 as the live SVBK window must not pass for bank 1.
+    struct retro_memory_descriptor window[2];
+    memset(window, 0, sizeof(window));
+    window[0].ptr = wram; window[0].start = 0xC000; window[0].len = 0x1000;
+    window[1].ptr = wram + 0x3000; window[1].start = 0xD000; window[1].len = 0x1000;
+    struct retro_memory_map switched = { window, 2 };
+    libretro_host_set_active_system(DUALDEX_SYSTEM_GBC);
+    CHECK(libretro_host_capture_memory_map(&switched), "switched-window map published");
+    CHECK(wram_byte_is(0xC000, 0x10), "bank 0 unaffected");
+    CHECK(!libretro_host_read_gb_wram(0xD000u, &b, 1), "switched window rejected as bank 1");
+
+    libretro_host_clear_memory_regions();
+    CHECK(!libretro_host_read_gb_wram(0xC000u, &b, 1), "no map: rejected");
+    libretro_host_set_active_system(DUALDEX_SYSTEM_UNKNOWN);
+
+    CHECK(!libretro_host_load_rom_for_system("/nonexistent.gbc", DUALDEX_SYSTEM_GBC), "no core: load refused");
+    CHECK(libretro_host_get_rtc_size() == 0, "no core: RTC size 0");
+}
+
+// ---------------------------------------------------------------------------
+// 7. Sessions against a fake core
+// ---------------------------------------------------------------------------
+// Like the packaged mGBA, the fake picks its hardware from the ROM's contents (first byte), always
+// reports 32 KiB of system RAM, and runs its deferred setup (parse battery + RTC, publish the memory
+// map) on the first retro_run or serialize-size call and again on retro_reset.
+static struct {
+    retro_environment_t env;
+    retro_video_refresh_t video;
+    bool gba, rtc, setup_done;
+    unsigned resets;
+    uint8_t parsed_rtc;             // first RTC byte the last setup saw
+    uint8_t ewram[0x40000];
+    uint8_t wram[0x8000];           // exact size, so ASan sees any read past it
+    uint8_t save[0x8000 + 48];
+} fake;
+
+static void fake_setup(void) {
+    struct retro_memory_descriptor d[2];
+    memset(d, 0, sizeof(d));
+    if (fake.gba) {
+        d[0].ptr = fake.save; d[0].start = 0x03000000; d[0].len = 0x8000; d[0].select = 0xFF000000;
+        d[1].ptr = fake.ewram; d[1].start = 0x02000000; d[1].len = 0x40000; d[1].select = 0xFF000000;
+    } else {
+        d[0].ptr = fake.wram; d[0].start = 0xC000; d[0].len = 0x1000;
+        d[1].ptr = fake.wram; d[1].start = 0xD000; d[1].len = 0x1000; d[1].offset = 0x1000;
+    }
+    struct retro_memory_map map = { d, 2 };
+    fake.parsed_rtc = fake.save[0x8000];
+    fake.setup_done = true;
+    fake.env(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
+}
+
+static void fake_deferred_setup(void) { if (!fake.setup_done) fake_setup(); }
+
+static void fake_noop(void) {}
+static unsigned fake_api_version(void) { return 1; }
+static void fake_set_environment(retro_environment_t cb) { fake.env = cb; }
+static void fake_set_video(retro_video_refresh_t cb) { fake.video = cb; }
+static void fake_set_audio(retro_audio_sample_t cb) { (void)cb; }
+static void fake_set_audio_batch(retro_audio_sample_batch_t cb) { (void)cb; }
+static void fake_set_poll(retro_input_poll_t cb) { (void)cb; }
+static void fake_set_input(retro_input_state_t cb) { (void)cb; }
+static void fake_set_port(unsigned port, unsigned device) { (void)port; (void)device; }
+static void fake_reset(void) { fake.resets++; fake_setup(); }
+static void fake_run(void) {
+    static const uint16_t pixels[240 * 160];
+    fake_deferred_setup();
+    unsigned w = fake.gba ? 240 : 160, h = fake.gba ? 160 : 144;
+    fake.video(pixels, w, h, w * 2u);
+}
+static size_t fake_serialize_size(void) { fake_deferred_setup(); return 16; }
+static bool fake_serialize(void* out, size_t size) { memset(out, 0x5C, size); return true; }
+static bool fake_unserialize(const void* in, size_t size) { (void)in; return size == 16; }
+static bool fake_load_game(const struct retro_game_info* game) {
+    const uint8_t kind = *(const uint8_t*)game->data;
+    fake.gba = kind == 'A';
+    fake.rtc = kind == 'R';
+    fake.setup_done = false;
+    fake.resets = 0;
+    fake.parsed_rtc = 0;
+    memset(fake.save, 0, sizeof(fake.save));
+    return true;
+}
+static void fake_system_info(struct retro_system_info* info) { info->library_name = "mGBA"; }
+static void fake_av_info(struct retro_system_av_info* info) {
+    info->geometry.base_width = fake.gba ? 240 : 160;
+    info->geometry.base_height = fake.gba ? 160 : 144;
+}
+static void* fake_memory_data(unsigned id) {
+    switch (id) {
+        case RETRO_MEMORY_SYSTEM_RAM: return fake.gba ? fake.ewram : fake.wram;
+        case RETRO_MEMORY_SAVE_RAM: return fake.save;
+        case RETRO_MEMORY_RTC: return fake.rtc ? fake.save + 0x8000 : NULL;
+        default: return NULL;
+    }
+}
+static size_t fake_memory_size(unsigned id) {
+    if (id == RETRO_MEMORY_RTC) return fake.rtc ? 48 : 0;
+    return id == RETRO_MEMORY_SYSTEM_RAM || id == RETRO_MEMORY_SAVE_RAM ? 0x8000 : 0;
+}
+
+// Hidden definitions satisfy only libretro_host.c's references inside this executable; libc and any
+// sanitizer runtime keep their own.
+#define HIDDEN __attribute__((visibility("hidden")))
+HIDDEN void* dlopen(const char* path, int flags);
+HIDDEN void* dlsym(void* handle, const char* name);
+HIDDEN int dlclose(void* handle);
+HIDDEN char* dlerror(void);
+
+void* dlopen(const char* path, int flags) {
+    (void)flags;
+    return strcmp(path, "fake") == 0 ? &fake : NULL;
+}
+int dlclose(void* handle) { (void)handle; return 0; }
+char* dlerror(void) { return NULL; }
+
+void* dlsym(void* handle, const char* name) {
+    (void)handle;
+    typedef void (*Fn)(void);
+    static const struct { const char* name; Fn fn; } symbols[] = {
+        { "retro_init", fake_noop }, { "retro_deinit", fake_noop },
+        { "retro_api_version", (Fn)fake_api_version },
+        { "retro_set_environment", (Fn)fake_set_environment },
+        { "retro_set_video_refresh", (Fn)fake_set_video },
+        { "retro_set_audio_sample", (Fn)fake_set_audio },
+        { "retro_set_audio_sample_batch", (Fn)fake_set_audio_batch },
+        { "retro_set_input_poll", (Fn)fake_set_poll }, { "retro_set_input_state", (Fn)fake_set_input },
+        { "retro_set_controller_port_device", (Fn)fake_set_port },
+        { "retro_reset", fake_reset }, { "retro_run", fake_run },
+        { "retro_serialize_size", (Fn)fake_serialize_size }, { "retro_serialize", (Fn)fake_serialize },
+        { "retro_unserialize", (Fn)fake_unserialize }, { "retro_load_game", (Fn)fake_load_game },
+        { "retro_unload_game", fake_noop }, { "retro_get_system_info", (Fn)fake_system_info },
+        { "retro_get_system_av_info", (Fn)fake_av_info }, { "retro_get_memory_data", (Fn)fake_memory_data },
+        { "retro_get_memory_size", (Fn)fake_memory_size },
+    };
+    for (size_t i = 0; i < sizeof(symbols) / sizeof(symbols[0]); i++) {
+        void* p;
+        if (strcmp(name, symbols[i].name) != 0) continue;
+        memcpy(&p, &symbols[i].fn, sizeof(p));
+        return p;
+    }
+    return NULL;
+}
+
+static char g_tmp_dir[] = "/tmp/dualdex_fake_core_XXXXXX";
+
+static const char* tmp_file(const char* name, const void* data, size_t size) {
+    static char path[128];
+    snprintf(path, sizeof(path), "%s/%s", g_tmp_dir, name);
+    FILE* f = fopen(path, "wb");
+    CHECK(f && fwrite(data, 1, size, f) == size, "temp file written");
+    if (f) fclose(f);
+    return path;
+}
+
+// kind: 'A' GBA, 'G' Game Boy, 'R' Game Boy with MBC3 RTC.
+static void load_fake(char kind, DualDexSystemId system) {
+    CHECK(libretro_host_load_rom_for_system(tmp_file("rom.bin", &kind, 1), system), "fake ROM loads");
+}
+
+static void test_misidentified_gb_rom(void) {
+    size_t size = 123;
+    uint8_t b = 0x7E;
+
+    // The frontend calls every `.bin` GBA; the core sees a Game Boy cartridge.
+    load_fake('G', DUALDEX_SYSTEM_GBA);
+    CHECK(libretro_host_get_active_system() == DUALDEX_SYSTEM_GBA, "frontend's opinion");
+    for (int frame = 0; frame < 2; frame++) {  // before and after the core publishes its map
+        CHECK(libretro_host_get_confirmed_system() == DUALDEX_SYSTEM_UNKNOWN, "GB core contradicts GBA");
+        CHECK(libretro_host_get_ewram(&size) == NULL && size == 0, "32 KiB GB WRAM never becomes GBA EWRAM");
+        CHECK(!libretro_host_read_gba_address(0x020244E9u, &b, 1) && b == 0x7E, "no GBA address read");
+        libretro_host_step_frame();
+    }
+    libretro_host_reset();
+    CHECK(libretro_host_get_ewram(&size) == NULL && size == 0, "still refused after a reset");
+
+    // The opposite mistake, and both correct identifications.
+    load_fake('A', DUALDEX_SYSTEM_GB);
+    CHECK(libretro_host_get_confirmed_system() == DUALDEX_SYSTEM_UNKNOWN, "GBA core contradicts GB");
+    libretro_host_step_frame();
+    CHECK(libretro_host_get_confirmed_system() == DUALDEX_SYSTEM_UNKNOWN, "GBA map contradicts GB");
+    CHECK(libretro_host_get_ewram(NULL) == NULL, "a GB session has no EWRAM");
+
+    load_fake('G', DUALDEX_SYSTEM_GB);
+    CHECK(libretro_host_get_confirmed_system() == DUALDEX_SYSTEM_GB, "GB confirmed by geometry");
+    libretro_host_step_frame();
+    CHECK(libretro_host_get_confirmed_system() == DUALDEX_SYSTEM_GB, "GB confirmed by map");
+
+    load_fake('A', DUALDEX_SYSTEM_GBA);
+    CHECK(libretro_host_get_confirmed_system() == DUALDEX_SYSTEM_GBA, "GBA confirmed by geometry");
+    CHECK(libretro_host_get_ewram(&size) == NULL && size == 0, "no EWRAM before the core maps it");
+    libretro_host_step_frame();
+    CHECK(libretro_host_get_confirmed_system() == DUALDEX_SYSTEM_GBA, "GBA confirmed by map");
+    uint8_t* ewram = libretro_host_get_ewram(&size);
+    CHECK(ewram == fake.ewram && size == 0x40000, "real GBA session keeps its 256 KiB");
+}
+
+static void test_serialize_size_bookkeeping(void) {
+    static uint8_t save[0x8000 + 48];
+    save[0x8000] = 0x2A;
+    uint8_t state[16];
+    size_t written = 0;
+    // Each path asks for the serialize size, so the core parses its blank RTC block; the battery
+    // loaded afterwards must be parsed again, which takes a reset.
+    for (int path = 0; path < 6; path++) {
+        load_fake('R', DUALDEX_SYSTEM_GBC);
+        CHECK(libretro_host_get_save_ram_size() == 0x8000 && libretro_host_get_rtc_size() == 48, "SRAM and RTC sizes are separate");
+        memset(state, 0x5C, sizeof(state));
+        switch (path) {
+            case 0: break;  // nothing touched the core
+            case 1: CHECK(libretro_host_get_save_state_size() == 16, "state size"); break;
+            case 2: CHECK(libretro_host_save_state(tmp_file("a.state", "", 0)), "save state"); break;
+            case 3: CHECK(libretro_host_load_state(tmp_file("a.state", state, sizeof(state))), "load state"); break;
+            case 4: CHECK(libretro_host_serialize_state_bytes(state, sizeof(state), &written) && written == 16, "serialize"); break;
+            case 5: CHECK(libretro_host_unserialize_state_bytes(state, sizeof(state)), "unserialize"); break;
+        }
+        CHECK(libretro_host_load_save_ram(tmp_file("battery.sav", save, sizeof(save))), "battery loads");
+        CHECK(fake.resets == (path == 0 ? 0u : 1u), "reset exactly when the core had already parsed its RTC");
+        libretro_host_step_frame();
+        CHECK(fake.parsed_rtc == 0x2A, "core parsed the loaded RTC");
+    }
+}
+
+static void test_unload_withdraws_frame(void) {
+    static uint8_t pixels[240 * 160 * 2];
+    EmulatorVideoFrame f;
+    unsigned w = 7, h = 7;
+    load_fake('A', DUALDEX_SYSTEM_GBA);
+    libretro_host_step_frame();
+    expect_frame(240, 160, 480, RETRO_PIXEL_FORMAT_RGB565, "GBA frame published");
+
+    load_fake('G', DUALDEX_SYSTEM_GB);
+    CHECK(!libretro_host_get_video_frame(&f), "previous session's frame withdrawn before the first GB frame");
+    CHECK(!libretro_host_copy_video_frame(pixels, sizeof(pixels), &w, &h, NULL, NULL) && w == 7 && h == 7, "nothing to copy");
+    libretro_host_step_frame();
+    expect_frame(160, 144, 320, RETRO_PIXEL_FORMAT_RGB565, "GB frame published");
+
+    CHECK(libretro_host_unload_rom(), "unload");
+    CHECK(!libretro_host_get_video_frame(&f), "no frame after unload");
+}
+
+static void test_fake_core_sessions(void) {
+    if (!mkdtemp(g_tmp_dir)) {
+        CHECK(false, "temp directory");
+        return;
+    }
+    CHECK(libretro_host_init("fake"), "fake core initializes");
+    CHECK(libretro_host_get_active_core() == DUALDEX_CORE_MGBA, "identified as mGBA");
+    test_misidentified_gb_rom();
+    test_serialize_size_bookkeeping();
+    test_unload_withdraws_frame();
+    libretro_host_cleanup();
+    const char* names[] = { "rom.bin", "a.state", "battery.sav" };
+    for (size_t i = 0; i < 3; i++) (void)remove(tmp_file(names[i], "", 0));
+    CHECK(rmdir(g_tmp_dir) == 0, "temp directory removed");
+}
+
 int main(void) {
     test_gb_wram_bank1_offset();
     test_resolve_boundaries_and_tags();
     test_capture_fail_closed();
     test_identity_and_capabilities();
     test_video_frames();
+    test_gb_wram_reads();
+    test_fake_core_sessions();
     printf("native memory safety: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

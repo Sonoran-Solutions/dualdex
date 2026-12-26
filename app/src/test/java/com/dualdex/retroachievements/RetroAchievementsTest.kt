@@ -1672,9 +1672,9 @@ class RetroAchievementsTest {
                 record()
                 delegate.setHardcore(enabled)
             }
-            override fun loadGame(md5: String) {
+            override fun loadGame(md5: String, consoleId: Int) {
                 record()
-                delegate.loadGame(md5)
+                delegate.loadGame(md5, consoleId)
             }
             override fun idle() {
                 record()
@@ -1861,6 +1861,7 @@ class RetroAchievementsTest {
         var gameStatus = 0
         var hardcoreEnabled = false
         var loadedMd5: String? = null
+        var loadedConsoleId: Int? = null
         override fun login(username: ByteArray, secret: ByteArray, useToken: Boolean) = true
         override fun logout() {
             loginStatus = 0
@@ -1870,8 +1871,9 @@ class RetroAchievementsTest {
         override fun setHardcore(enabled: Boolean) {
             hardcoreEnabled = enabled && !rejectHardcore
         }
-        override fun loadGame(md5: String) {
+        override fun loadGame(md5: String, consoleId: Int) {
             loadedMd5 = md5
+            loadedConsoleId = consoleId
             if (gameStatus == 0) gameStatus = 1
         }
         override fun idle() = Unit

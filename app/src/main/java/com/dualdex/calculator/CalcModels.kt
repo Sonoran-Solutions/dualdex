@@ -55,7 +55,9 @@ data class CalcPokemonInput(
     val itemProvenance: CalcItemProvenance = CalcItemProvenance.MANUAL,
     /** True when an observed item ID was outside the exact H&S item domain. */
     val itemOutOfDomain: Boolean = false,
-    val unbound: CalcUnboundParticipant? = null
+    val unbound: CalcUnboundParticipant? = null,
+    /** Gen 1/2 only; see [CalcGen12Participant] for how DVs and Stat Exp are carried. */
+    val gen12: CalcGen12Participant? = null
 )
 
 data class StatBlock(
@@ -539,7 +541,8 @@ data class DamageCalculationRequest(
     val hnsLiveBattleState: CalcHnsLiveBattleState? = null,
     val vanillaLiveBattleState: CalcVanillaLiveBattleState? = null,
     val unboundOperands: CalcUnboundOperands? = null,
-    val expansionTierBOperands: CalcExpansionTierBOperands? = null
+    val expansionTierBOperands: CalcExpansionTierBOperands? = null,
+    val gen12Operands: CalcGen12Operands? = null
 )
 
 /**
@@ -558,13 +561,17 @@ fun DamageCalculationRequest.carriesLiveEvidence(
 ): Boolean =
     attacker.carriesLiveEvidence() || defender.carriesLiveEvidence() ||
         hnsRuntimeRules != null || hnsLiveBattleState != null || vanillaLiveBattleState != null ||
+        gen12Operands?.let { it.attacker.carriesLiveEvidence() || it.defender.carriesLiveEvidence() } == true ||
         preparationLimitations.any { it.describesLiveRead } ||
         (challengeSettings != null && challengeSettings.status != HnsChallengeSettingsStatus.UNAVAILABLE)
 
 private fun CalcPokemonInput.carriesLiveEvidence(): Boolean =
     origin != CalcInputOrigin.MANUAL || partySlot != null || abilityId != null || itemId != null ||
         itemProvenance != CalcItemProvenance.MANUAL || itemOutOfDomain ||
-        unknownFields.isNotEmpty() || unbound != null
+        unknownFields.isNotEmpty() || unbound != null ||
+        gen12?.finalStats != null || gen12?.badges != null || gen12?.blockers?.any { it.describesLiveRead } == true
+
+private fun CalcGen12Side.carriesLiveEvidence(): Boolean = finalStats != null || badges != null
 
 data class DamageCalculationResponse(
     val success: Boolean,

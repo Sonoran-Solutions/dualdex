@@ -24,6 +24,7 @@ import com.dualdex.nuzlocke.areaKeyOf
 import com.dualdex.pokemon.MoveDatabase
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.gen12.Gen12LiveBattle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -166,6 +167,7 @@ class BattleGlanceHudView(
             viewModel.activeEnemyResolution,
             viewModel.playerStatStages,
             viewModel.enemyStatStages,
+            viewModel.gen12Battle,
             viewModel.activeProfile,
             viewModel.runtimeRomTrust,
             viewModel.activeRomTitle,
@@ -229,7 +231,11 @@ class BattleGlanceHudView(
         val playerStages = viewModel.playerStatStages.value
         val enemyStages = viewModel.enemyStatStages.value
 
-        val attacker = if (inBattle) party.getOrNull(activePlayerIdx)?.takeIf { !it.isEmpty && it.isValid && !it.isEgg } else null
+        // A Game Boy party record holds unmodified stats; the battle struct holds the real ones.
+        val gen12Battle = viewModel.gen12Battle.value
+        val attacker = if (inBattle) {
+            (gen12Battle?.player ?: party.getOrNull(activePlayerIdx))?.takeIf { !it.isEmpty && it.isValid && !it.isEgg }
+        } else null
         val defender = BattleGlanceHudModel.resolveActiveEnemy(
             isInBattle = inBattle,
             enemyParty = viewModel.enemyParty.value,
@@ -256,7 +262,8 @@ class BattleGlanceHudView(
                     activeBattle = inBattle
                     // coverageSession stays null: the Battle tab owns H&S coverage observations,
                     // and a second view must not count the same matchup twice.
-                )
+                ),
+                gen12Battle = gen12Battle
             )
         } else {
             clearMoveCalculations()
@@ -280,7 +287,8 @@ class BattleGlanceHudView(
             areaKey = location?.let { areaKeyOf(it) },
             nuzlocke = viewModel.nuzlockeState.value,
             showDamage = viewModel.isMoveTileDamageShown.value,
-            showEffectiveness = viewModel.isMoveTileEffectivenessShown.value
+            showEffectiveness = viewModel.isMoveTileEffectivenessShown.value,
+            activeBattler = gen12Battle?.player
         )
         bind()
     }
@@ -292,7 +300,8 @@ class BattleGlanceHudView(
     private fun ensureMovePresentations(
         attacker: ParsedPokemon?,
         defender: ParsedPokemon?,
-        context: BattleHnsCalculationContext
+        context: BattleHnsCalculationContext,
+        gen12Battle: Gen12LiveBattle?
     ) {
         if (attacker == null) {
             clearMoveCalculations()
@@ -309,7 +318,8 @@ class BattleGlanceHudView(
             runtimeTrust = runtimeTrust,
             playerStages = playerStages,
             enemyStages = enemyStages,
-            context = context
+            context = context,
+            gen12Battle = gen12Battle
         )
         if (key == cachedMovesKey) return
         if (key == pendingMovesKey && calculationJob?.isActive == true) return
@@ -335,7 +345,8 @@ class BattleGlanceHudView(
                         attackerStages = playerStages,
                         defenderStages = enemyStages,
                         hnsCalculationContext = context,
-                        dataPack = dataPack
+                        dataPack = dataPack,
+                        gen12Battle = gen12Battle
                     )
                 }
             }

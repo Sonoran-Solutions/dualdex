@@ -283,10 +283,14 @@ class EmulatorSurfaceView @JvmOverloads constructor(
 
     @Volatile
     private var currentFilter: ShaderFilter = ShaderFilter.NEAREST
+    /** When set, drawn instead of [currentFilter]. */
+    @Volatile
+    private var consoleShader: ConsoleShader? = null
     private var activeProgram: Int = 0
 
     // Shader programs map
     private val programMap = mutableMapOf<ShaderFilter, Int>()
+    private val consoleProgramMap = mutableMapOf<ConsoleShader, Int>()
 
     private val vertexShaderCode = """
         attribute vec4 aPosition;
@@ -349,6 +353,69 @@ class EmulatorSurfaceView @JvmOverloads constructor(
             float scanline = sin(vTexCoord.y * 3.14159265 * 320.0);
             scanline = 0.88 + 0.12 * scanline * scanline;
             gl_FragColor = vec4(color.rgb * scanline, color.a);
+        }
+    """.trimIndent()
+
+    private val dmgGreenFragmentShader = """
+        precision mediump float;
+        varying vec2 vTexCoord;
+        uniform sampler2D uTexture;
+        uniform vec2 uTextureSize;
+        void main() {
+            vec4 color = texture2D(uTexture, vTexCoord);
+            float shade = dot(color.rgb, vec3(0.299, 0.587, 0.114)) * 3.0;
+            // The LCD's four shades, darkest to lightest
+            vec3 c0 = vec3(0.059, 0.220, 0.059);
+            vec3 c1 = vec3(0.188, 0.384, 0.188);
+            vec3 c2 = vec3(0.545, 0.675, 0.059);
+            vec3 c3 = vec3(0.608, 0.737, 0.059);
+            vec3 lcd = mix(c0, c1, clamp(shade, 0.0, 1.0));
+            lcd = mix(lcd, c2, clamp(shade - 1.0, 0.0, 1.0));
+            lcd = mix(lcd, c3, clamp(shade - 2.0, 0.0, 1.0));
+            // Gaps between pixels show the lighter LCD background
+            vec2 grid = fract(vTexCoord * uTextureSize);
+            float gap = max(step(0.92, grid.x), step(0.92, grid.y));
+            gl_FragColor = vec4(mix(lcd, c3, gap * 0.25), color.a);
+        }
+    """.trimIndent()
+
+    private val gbaColorCorrectFragmentShader = """
+        precision mediump float;
+        varying vec2 vTexCoord;
+        uniform sampler2D uTexture;
+        void main() {
+            vec4 color = texture2D(uTexture, vTexCoord);
+            // Darker panel response, then channel bleed; each row sums to 1 so white stays white
+            vec3 lin = pow(color.rgb, vec3(2.6));
+            vec3 lcd = vec3(
+                dot(lin, vec3(0.820, 0.125, 0.055)),
+                dot(lin, vec3(0.100, 0.720, 0.180)),
+                dot(lin, vec3(0.080, 0.180, 0.740))
+            );
+            gl_FragColor = vec4(pow(lcd, vec3(1.0 / 2.2)), color.a);
+        }
+    """.trimIndent()
+
+    private val gbcLcdGridFragmentShader = """
+        precision mediump float;
+        varying vec2 vTexCoord;
+        uniform sampler2D uTexture;
+        uniform vec2 uTextureSize;
+        void main() {
+            vec4 color = texture2D(uTexture, vTexCoord);
+            // Channel mixing of the GBC panel, in 32nds; each row sums to 1
+            vec3 lcd = vec3(
+                dot(color.rgb, vec3(0.8125, 0.1250, 0.0625)),
+                dot(color.rgb, vec3(0.0000, 0.7500, 0.2500)),
+                dot(color.rgb, vec3(0.1875, 0.1250, 0.6875))
+            );
+            // Each pixel is a red, a green and a blue stripe above a thin row gap
+            vec2 cell = fract(vTexCoord * uTextureSize);
+            float g = step(1.0 / 3.0, cell.x) * (1.0 - step(2.0 / 3.0, cell.x));
+            float b = step(2.0 / 3.0, cell.x);
+            vec3 stripe = mix(vec3(0.82), vec3(1.12), vec3(1.0 - g - b, g, b));
+            float row = 1.0 - 0.18 * step(0.90, cell.y);
+            gl_FragColor = vec4(clamp(lcd * stripe * row, 0.0, 1.0), color.a);
         }
     """.trimIndent()
 
@@ -499,6 +566,11 @@ class EmulatorSurfaceView @JvmOverloads constructor(
         currentFilter = filter
     }
 
+    /** Draws with [shader] instead of the selected [ShaderFilter]; null returns to that filter. */
+    fun setConsoleShader(shader: ConsoleShader?) {
+        consoleShader = shader
+    }
+
     /** Last non-1x step, so the toggle returns to the user's chosen fast-forward speed. */
     private var fastStep = 2
 
@@ -523,6 +595,11 @@ class EmulatorSurfaceView @JvmOverloads constructor(
         programMap[ShaderFilter.SHARP_BILINEAR] = createProgram(vertexShaderCode, sharpBilinearFragmentShader)
         programMap[ShaderFilter.LCD_GRID] = createProgram(vertexShaderCode, lcdGridFragmentShader)
         programMap[ShaderFilter.CRT_SCANLINE] = createProgram(vertexShaderCode, crtScanlineFragmentShader)
+
+        consoleProgramMap[ConsoleShader.DMG_GREEN] = createProgram(vertexShaderCode, dmgGreenFragmentShader)
+        consoleProgramMap[ConsoleShader.GBA_COLOR_CORRECT] =
+            createProgram(vertexShaderCode, gbaColorCorrectFragmentShader)
+        consoleProgramMap[ConsoleShader.GBC_LCD_GRID] = createProgram(vertexShaderCode, gbcLcdGridFragmentShader)
 
         val textures = IntArray(1)
         GLES20.glGenTextures(1, textures, 0)
@@ -557,11 +634,9 @@ class EmulatorSurfaceView @JvmOverloads constructor(
             val height = frameMetadata[1]
             val pixelFormat = frameMetadata[3] // 2 = RGB565, 1 = XRGB8888
 
-            val previousAspect = geometryTracker.current.displayAspect
-            geometryTracker.update(width, height)?.let { changed ->
-                if (changed.displayAspect != previousAspect) updateVertices()
-                post { onVideoGeometryChanged?.invoke(changed) }
-            }
+            publishGeometry(
+                width, height, LibretroCoreCoordinator.defaultInstance.displayAspectFor(width, height)
+            )
 
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textureId)
             pixelBuffer.position(0)
@@ -588,8 +663,18 @@ class EmulatorSurfaceView @JvmOverloads constructor(
             }
         }
 
+        // Lay out for the loaded system before its first frame arrives, and stay black until then:
+        // the texture still holds the previous session's last frame.
+        if (!hasFrame) {
+            LibretroCoreCoordinator.defaultInstance.systemVideoGeometry?.let {
+                publishGeometry(it.fbWidth, it.fbHeight, it.displayAspect)
+            }
+            return
+        }
+
         // Render with active shader filter
-        activeProgram = programMap[currentFilter] ?: programMap[ShaderFilter.NEAREST] ?: return
+        activeProgram = consoleShader?.let { consoleProgramMap[it] }
+            ?: programMap[currentFilter] ?: programMap[ShaderFilter.NEAREST] ?: return
         GLES20.glUseProgram(activeProgram)
 
         val posHandle = GLES20.glGetAttribLocation(activeProgram, "aPosition")
@@ -615,6 +700,14 @@ class EmulatorSurfaceView @JvmOverloads constructor(
 
         GLES20.glDisableVertexAttribArray(posHandle)
         GLES20.glDisableVertexAttribArray(texCoordHandle)
+    }
+
+    private fun publishGeometry(width: Int, height: Int, displayAspect: Float) {
+        val previousAspect = geometryTracker.current.displayAspect
+        geometryTracker.update(width, height, displayAspect)?.let { changed ->
+            if (changed.displayAspect != previousAspect) updateVertices()
+            post { onVideoGeometryChanged?.invoke(changed) }
+        }
     }
 
     private fun loadShader(type: Int, shaderCode: String): Int {

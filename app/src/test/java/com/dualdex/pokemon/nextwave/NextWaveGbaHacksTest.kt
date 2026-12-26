@@ -3,6 +3,8 @@ package com.dualdex.pokemon.nextwave
 import com.dualdex.battle.BattlePresence
 import com.dualdex.calculator.CalcAuthorizedExecution
 import com.dualdex.calculator.CalcFieldInput
+import com.dualdex.calculator.CalcGen12Badges
+import com.dualdex.calculator.CalcGen12Participant
 import com.dualdex.calculator.CalcHnsLiveBattleState
 import com.dualdex.calculator.CalcHnsRuntimeRules
 import com.dualdex.calculator.CalcInputField
@@ -182,7 +184,9 @@ class NextWaveGbaHacksTest {
     @Test
     fun `adding the hacks changes no detection result for the existing profiles`() {
         val existing = profiles - nextWave.toSet()
-        assertEquals(17, existing.size)
+        val (gameBoy, gba) = existing.partition { it.id.startsWith("gb_") || it.id.startsWith("gbc_") }
+        assertEquals(17, gba.size)
+        assertEquals(9, gameBoy.size)
         val names = existing.flatMap { it.headerTitles + it.name } + listOf(
             "rom.gba", "Pokemon - FireRed Version (USA).gba", "Pokemon - Emerald Version (USA, Europe).gba",
             "Pokemon Team Rocket Edition.gba", "Pokemon Omega Ruby.gba", "Pokemon Radical Red 4.1.gba", ""
@@ -269,7 +273,12 @@ class NextWaveGbaHacksTest {
             "unknown item" to { it.copy(itemProvenance = CalcItemProvenance.UNKNOWN) },
             "item out of domain" to { it.copy(itemOutOfDomain = true) },
             "unknown field" to { it.copy(unknownFields = listOf(CalcInputField.ABILITY)) },
-            "party record" to { it.copy(unbound = CalcUnboundParticipant(373, stats, 170)) }
+            "party record" to { it.copy(unbound = CalcUnboundParticipant(373, stats, 170)) },
+            "Game Boy battle stats" to { it.copy(gen12 = CalcGen12Participant(finalStats = StatBlock(atk = 150))) },
+            "Game Boy badges" to { it.copy(gen12 = CalcGen12Participant(badges = CalcGen12Badges())) },
+            "Game Boy conflict" to {
+                it.copy(gen12 = CalcGen12Participant(blockers = setOf(CalcLimitation.GEN12_IDENTITY_CONFLICT)))
+            }
         )
         val limitation = CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
         for (profile in nextWave) {
@@ -313,6 +322,7 @@ class NextWaveGbaHacksTest {
     @Test
     fun `a limitation only a live read can produce is refused as live evidence`() {
         val live = CalcLimitation.values().filter { it.describesLiveRead }
+        assertTrue(CalcLimitation.GEN12_LIVE_FIELD_UNREAD in live)
         assertTrue(CalcLimitation.VANILLA_LIVE_BADGE_BOOST_UNREAD in live)
         assertTrue(CalcLimitation.UNBOUND_PARTY_OPERANDS_ASSUMED in live)
         for (profile in nextWave) for (marker in live) {
@@ -324,6 +334,9 @@ class NextWaveGbaHacksTest {
         // Every other limitation that does not refuse by itself is one a manual request can carry.
         // A new one fails here until it is either listed or marked as describing a live read.
         val manual = setOf(
+            CalcLimitation.GEN12_ESTIMATED_ENGINE,
+            CalcLimitation.GEN12_BADGE_BOOST_UNOBSERVED,
+            CalcLimitation.GEN12_FIRST_USE_POWER_ASSUMED,
             CalcLimitation.UNBOUND_CFRU_SOURCE_APPROXIMATE,
             CalcLimitation.VANILLA_GEN3_HACK_ESTIMATED,
             CalcLimitation.TIER_B_ESTIMATED_ENGINE,

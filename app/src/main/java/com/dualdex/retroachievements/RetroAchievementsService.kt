@@ -4,6 +4,7 @@ import android.content.Context
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.LibretroHost
 import com.dualdex.settings.SettingsManager
+import com.dualdex.system.SystemDescriptor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -20,7 +21,7 @@ internal interface RaNativeBackend {
     fun login(username: ByteArray, secret: ByteArray, useToken: Boolean): Boolean
     fun logout()
     fun setHardcore(enabled: Boolean)
-    fun loadGame(md5: String)
+    fun loadGame(md5: String, consoleId: Int)
     fun idle()
     fun status(): IntArray
     fun user(): Array<ByteArray>?
@@ -36,7 +37,7 @@ private object DefaultRaNativeBackend : RaNativeBackend {
         LibretroHost.nativeRaLogin(username, secret, useToken)
     override fun logout() = LibretroHost.nativeRaLogout()
     override fun setHardcore(enabled: Boolean) = LibretroHost.nativeRaHardcore(enabled)
-    override fun loadGame(md5: String) = LibretroHost.nativeRaLoadGame(md5)
+    override fun loadGame(md5: String, consoleId: Int) = LibretroHost.nativeRaLoadGame(md5, consoleId)
     override fun idle() = LibretroHost.nativeRaIdle()
     override fun status() = LibretroHost.nativeRaStatus()
     override fun user() = LibretroHost.nativeRaUser()
@@ -331,7 +332,7 @@ class RetroAchievementsService internal constructor(
                 (gameStatus == RaGameStatus.NONE || retryGameAt <= now())) {
                 retryGameAt = Long.MAX_VALUE
                 native.setHardcore(core.raHardcorePolicy.isHardcoreActive)
-                native.loadGame(rom.md5)
+                native.loadGame(rom.md5, SystemDescriptor.forSystem(rom.system).retroAchievementsConsoleId)
             }
             if (!core.emulationRunning || gameStatus != RaGameStatus.ACTIVE) native.idle()
             var status = native.status()

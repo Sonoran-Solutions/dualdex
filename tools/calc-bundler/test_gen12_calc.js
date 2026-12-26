@@ -105,6 +105,28 @@ const CASES = [
   { name: 'gen1 liveStats ignored on crit (rawStats preserved)', gen: 1, base: 153,
     req: { gen: 1, attacker: tauros({ liveStats: { atk: 200 } }), defender: snorlax(), move: BODY_SLAM_CRIT },
     attackerRaw: TAUROS_RAW },
+  // rawStats are status-screen stats: every modifier still applies to them.
+  // Same raw A = 120 as computed, so burn gives the same 42 (35..42), not 81 (68..81).
+  { name: 'gen1 rawStats Atk is still halved by burn', gen: 1, base: 42,
+    req: { gen: 1, attacker: tauros({ status: 'brn', dvs: { atk: 0 }, rawStats: { atk: 120 } }), defender: snorlax(), move: BODY_SLAM },
+    attackerRaw: Object.assign({}, TAUROS_RAW, { hp: 142, atk: 120 }) },
+  // crit reads the raw stat: 42*20 = 840 -> 16 -> 18 -> STAB 27; 42*200 = 8400 -> 168 -> 170 -> STAB 255
+  { name: 'gen1 rawStats Atk 20 crit', gen: 1, base: 27,
+    req: { gen: 1, attacker: tauros({ rawStats: { atk: 20 } }), defender: snorlax(), move: BODY_SLAM_CRIT } },
+  { name: 'gen1 rawStats Atk 200 crit', gen: 1, base: 255,
+    req: { gen: 1, attacker: tauros({ rawStats: { atk: 200 } }), defender: snorlax(), move: BODY_SLAM_CRIT } },
+  // stage then badge on raw 100: 200 -> 225; 22*225 = 4950 -> 99 -> 101 -> STAB 151
+  { name: 'gen1 rawStats Atk takes stages and badges', gen: 1, base: 151,
+    req: { gen: 1, attacker: tauros({ rawStats: { atk: 100 }, boosts: { atk: 2 }, badges: { atk: true } }), defender: snorlax(), move: BODY_SLAM },
+    attackerEff: Object.assign({}, TAUROS_RAW, { atk: 225 }) },
+  // Reflect doubles a raw D of 100: floor(22*120*85/200) = 1122 -> 22 -> 24 -> STAB 36
+  { name: 'gen1 rawStats Def is doubled by Reflect', gen: 1, base: 36,
+    req: { gen: 1, attacker: tauros(), defender: snorlax({ rawStats: { def: 100 } }), move: BODY_SLAM, field: { defenderSide: { isReflect: true } } } },
+  // Raw and live together: the live value for a normal hit, the raw one for a crit.
+  { name: 'gen1 liveStats win over rawStats on a normal hit', gen: 1, base: 135,
+    req: { gen: 1, attacker: tauros({ rawStats: { atk: 20 }, liveStats: { atk: 200 } }), defender: snorlax(), move: BODY_SLAM } },
+  { name: 'gen1 rawStats win over liveStats on a crit', gen: 1, base: 27,
+    req: { gen: 1, attacker: tauros({ rawStats: { atk: 20 }, liveStats: { atk: 200 } }), defender: snorlax(), move: BODY_SLAM_CRIT } },
   // burn: A = floor(120/2) = 60; 22*60 = 1320 -> 26 -> 28 -> STAB 42
   { name: 'gen1 burn halves Atk non-crit', gen: 1, base: 42,
     req: { gen: 1, attacker: tauros({ status: 'brn' }), defender: snorlax(), move: BODY_SLAM } },
@@ -155,6 +177,27 @@ for (const c of CASES) {
   if (c.moveType !== undefined) check(c.name + ' moveType', r.moveType === c.moveType, String(r.moveType));
 }
 
+// One authoritative defender HP. The damage is 68..81 throughout; percentages, the
+// KO chance and the description must all follow rawStats.hp, never the derived 235.
+for (const [maxHP, curHP, percent, ko] of [
+  [undefined, undefined, '28.9 - 34.4%', '3HKO'],
+  [100, undefined, '68 - 81%', 'guaranteed 2HKO'],
+  [70, undefined, '97.1 - 115.7%', '% chance to OHKO'],
+  // 10 of 39 rolls reach 78; Gen12CalcInputs.koChanceText has to word it the same way.
+  [78, undefined, '87.1 - 103.8%', '-- 25.6% chance to OHKO'],
+  [68, undefined, '100 - 119.1%', 'guaranteed OHKO'],
+  [500, 68, '13.6 - 16.2%', 'guaranteed OHKO'],
+]) {
+  const defender = snorlax();
+  if (maxHP !== undefined) defender.rawStats = { hp: maxHP };
+  if (curHP !== undefined) defender.curHP = curHP;
+  const r = calc({ gen: 1, attacker: tauros(), defender, move: BODY_SLAM });
+  const label = 'defender HP ' + maxHP + ' at ' + curHP;
+  check(label + ' damage', r.success && r.minDamage === 68 && r.maxDamage === 81, r.error);
+  check(label + ' defenderRawStats.hp', r.success && r.defenderRawStats.hp === (maxHP || 235));
+  check(label + ' description', r.success && r.desc.includes('(' + percent + ')') && r.desc.includes(ko), r.desc);
+}
+
 // Stat Exp term floor(min(255, ceil(sqrt(x)))/4) at L100, where every term
 // point is exactly one stat point. Tauros L100, DVs 15:
 //   HP 290+t, Atk 235+t, Def 225+t, Spe 255+t, Spc 175+t.
@@ -171,6 +214,12 @@ for (const [statExp, expected] of STAT_EXP_ROWS) {
 }
 
 // Fail-closed contract.
+// Return / Frustration: happiness sets the power, down to 1.
+for (const [name, power, min, max] of [['Return', 102, 82, 97], ['Frustration', 102, 82, 97], ['Return', 28, 23, 28], ['Return', 1, 2, 3]]) {
+  const r = calc({ gen: 2, attacker: tauros(), defender: snorlax(), move: { name, overrides: { basePower: power } } });
+  check(name + ' at power ' + power, r.success && r.movePower === power && r.minDamage === min && r.maxDamage === max, JSON.stringify(r));
+}
+
 const REJECTS = [
   ['gen 3', { gen: 3, attacker: tauros(), defender: snorlax(), move: BODY_SLAM }],
   ['gen missing', { attacker: tauros(), defender: snorlax(), move: BODY_SLAM }],
@@ -191,6 +240,12 @@ const REJECTS = [
   ['Gen 2 badges', { gen: 2, attacker: tauros({ badges: { atk: true } }), defender: snorlax(), move: BODY_SLAM }],
   ['curHP above max', { gen: 1, attacker: tauros({ curHP: 151 }), defender: snorlax(), move: BODY_SLAM }],
   ['liveStats.atk with burn', { gen: 1, attacker: tauros({ status: 'brn', liveStats: { atk: 60 } }), defender: snorlax(), move: BODY_SLAM }],
+  ['basePower override 0', { gen: 2, attacker: tauros(), defender: snorlax(), move: { name: 'Return', overrides: { basePower: 0 } } }],
+  ['rawStats 0', { gen: 1, attacker: tauros({ rawStats: { atk: 0 } }), defender: snorlax(), move: BODY_SLAM }],
+  ['rawStats 1000', { gen: 1, attacker: tauros(), defender: snorlax({ rawStats: { hp: 1000 } }), move: BODY_SLAM }],
+  ['rawStats split Special in Gen 1', { gen: 1, attacker: tauros({ rawStats: { spa: 90, spd: 91 } }), defender: snorlax(), move: BODY_SLAM }],
+  ['curHP above rawStats.hp', { gen: 1, attacker: tauros(), defender: snorlax({ rawStats: { hp: 100 }, curHP: 101 }), move: BODY_SLAM }],
+  ['liveStats.hp against rawStats.hp', { gen: 1, attacker: tauros(), defender: snorlax({ rawStats: { hp: 100 }, liveStats: { hp: 235 } }), move: BODY_SLAM }],
   ['Hidden Power name contradicts DVs', { gen: 2, attacker: snorlax({ dvs: { atk: 15, def: 13, spe: 15, spc: 15 } }), defender: snorlax(), move: { name: 'Hidden Power Fire' } }],
   ['unknown field', { gen: 1, attacker: tauros(), defender: snorlax(), move: BODY_SLAM, extra: true }],
 ];

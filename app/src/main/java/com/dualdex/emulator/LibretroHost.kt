@@ -2,8 +2,23 @@ package com.dualdex.emulator
 
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PlayerLocation
+import com.dualdex.system.SystemId
 import java.nio.ByteBuffer
 
+/** `DualDexSystemId` value in `libretro_host.h`; null (not decided) lets the host use the file extension. */
+internal val SystemId?.nativeId: Int
+    get() = when (this) {
+        null -> 0
+        SystemId.GBA -> 1
+        SystemId.GB -> 2
+        SystemId.GBC -> 3
+        SystemId.NDS -> 4
+    }
+
+/**
+ * Never declare an `external fun` here `internal`: Kotlin mangles internal names on the JVM, so the
+ * `Java_com_dualdex_emulator_LibretroHost_*` symbols in `dualdex_jni.c` would no longer resolve.
+ */
 object LibretroHost {
     init {
         try {
@@ -14,9 +29,19 @@ object LibretroHost {
     }
 
     external fun nativeLoadCore(coreLibPath: String): Boolean
-    external fun nativeLoadRom(romPath: String): Boolean
+    /** [systemId] is a [nativeId]; it becomes the active system before the core sees the ROM. */
+    external fun nativeLoadRom(romPath: String, systemId: Int): Boolean
+    /** Overrides a core option. Options the core reads at load time must be set before [nativeLoadRom]. */
+    external fun nativeSetCoreOption(key: String, value: String): Boolean
+    /** Directories the core may query; null reports none. */
+    external fun nativeSetDirectories(systemDir: String?, saveDir: String?): Boolean
     external fun nativeUnloadRom(): Boolean
+    /** Battery RAM alone; the `.sav` this cartridge writes is this followed by [nativeGetRtcSize]. */
     external fun nativeGetSaveRamSize(): Long
+    /** RTC block of an MBC3 clock cartridge, else 0. */
+    external fun nativeGetRtcSize(): Long
+    /** True only when the loaded ROM is GBA by the core's own evidence as well as the frontend's. */
+    external fun nativeIsGbaConfirmed(): Boolean
     external fun nativeGetSaveStateSize(): Long
     external fun nativeStepFrame()
     external fun nativeSetInputButtons(buttonMask: Int)
@@ -76,17 +101,17 @@ object LibretroHost {
     external fun nativeGetMainStructAddress(gameId: Int): Int
     external fun nativeCleanup()
 
-    internal external fun nativeSetRaHardcoreProtected(protectedSession: Boolean)
-    internal external fun nativeRaLogin(username: ByteArray, secret: ByteArray, useToken: Boolean): Boolean
-    internal external fun nativeRaLogout()
-    internal external fun nativeRaHardcore(enabled: Boolean)
-    internal external fun nativeRaLoadGame(md5: String)
-    internal external fun nativeRaIdle()
-    internal external fun nativeRaStatus(): IntArray
-    internal external fun nativeRaUser(): Array<ByteArray>?
-    internal external fun nativeRaNextRequest(): Array<ByteArray?>?
-    internal external fun nativeRaComplete(id: Long, status: Int, body: ByteArray)
-    internal external fun nativeRaGame(): Array<String?>?
-    internal external fun nativeRaAchievements(): Array<String?>?
-    internal external fun nativeRaNextUnlock(): Array<String?>?
+    external fun nativeSetRaHardcoreProtected(protectedSession: Boolean)
+    external fun nativeRaLogin(username: ByteArray, secret: ByteArray, useToken: Boolean): Boolean
+    external fun nativeRaLogout()
+    external fun nativeRaHardcore(enabled: Boolean)
+    external fun nativeRaLoadGame(md5: String, consoleId: Int)
+    external fun nativeRaIdle()
+    external fun nativeRaStatus(): IntArray
+    external fun nativeRaUser(): Array<ByteArray>?
+    external fun nativeRaNextRequest(): Array<ByteArray?>?
+    external fun nativeRaComplete(id: Long, status: Int, body: ByteArray)
+    external fun nativeRaGame(): Array<String?>?
+    external fun nativeRaAchievements(): Array<String?>?
+    external fun nativeRaNextUnlock(): Array<String?>?
 }

@@ -168,18 +168,33 @@ class SnapshotSessionGuard(
      *   snapshot it replaces. Terminal reasons (see class documentation) tombstone the
      *   session.
      *
+     * With [expectedSessionId] only that session can be affected, checked in the same step as the
+     * invalidation, so a session that replaced it in the meantime is left alone. When another session is
+     * active, a terminal [reason] still closes the expected one for good and `null` is returned. When no
+     * session is active yet, the expected one becomes active first, which keeps it (and any fence) alive
+     * through a non-terminal invalidation that arrives before its first snapshot.
+     *
      * @param atSequenceOrFrame optional fence: the source's sequence/frame at which the
      *   invalidation happened; must be `>= 0` when given.
+     * @param expectedSessionId the only session the caller means; `null` means whichever is active.
      */
     @Synchronized
     fun invalidate(
         reason: SnapshotInvalidationReason,
         timestampMs: Long,
-        atSequenceOrFrame: Long? = null
+        atSequenceOrFrame: Long? = null,
+        expectedSessionId: String? = null
     ): VersionedBattleSnapshot? {
         require(timestampMs >= 0L) { "timestampMs must be >= 0, was $timestampMs" }
         require(atSequenceOrFrame == null || atSequenceOrFrame >= 0L) {
             "atSequenceOrFrame must be >= 0, was $atSequenceOrFrame"
+        }
+        if (expectedSessionId != null && expectedSessionId != activeSessionId) {
+            if (activeSessionId != null) {
+                if (isTerminal(reason)) addTombstone(expectedSessionId)
+                return null
+            }
+            activeSessionId = expectedSessionId
         }
         val active = activeSessionId
         if (active != null && active in tombstones) return null

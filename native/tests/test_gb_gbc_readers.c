@@ -97,6 +97,10 @@ static void wname(Wram* w, uint32_t address, const char* text)
     wbytes(w, address, raw, sizeof(raw));
 }
 
+/* Eleven 'A' glyphs: a full name field with no 0x50 terminator. */
+static const uint8_t k_unterminated_name[11] = {0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+                                                0x80, 0x80, 0x80, 0x80, 0x80};
+
 static bool all_zero(const void* p, size_t n)
 {
     const uint8_t* b = (const uint8_t*)p;
@@ -559,6 +563,211 @@ static void test_gen1_negative(GbGen1Variant variant)
     }
 #undef G1_PARTY_REJECTS
 #undef G1_BATTLE_REJECTS
+}
+
+/* ---- Gen 1 location, PC box and battle field ------------------------------ */
+
+static void g1_setup_box(Wram* w, const GbGen1MemoryConfig* cfg, uint8_t count)
+{
+    static const G1Mon* const mons[3] = {&k_g1_pikachu, &k_g1_charizard, &k_g1_mew};
+    wram_init(w);
+    w8(w, cfg->current_box_num, 0x80 | 11);
+    w8(w, cfg->box_count, count);
+    for (uint32_t i = 0; i < count; i++) {
+        uint8_t raw[44];
+        g1_encode_party(mons[i % 3], raw);
+        wbytes(w, cfg->box_mons + i * 33u, raw, 33);
+        w8(w, cfg->box_species + i, mons[i % 3]->species);
+        wname(w, cfg->box_mon_ot + i * 11u, i == 19 ? "LASTOT" : "RED");
+        wname(w, cfg->box_mon_nicks + i * 11u, i == 19 ? "LASTNICK" : "SPARKY");
+    }
+    w8(w, (uint32_t)cfg->box_species + count, 0xFF);
+}
+
+static void test_gen1_location(GbGen1Variant variant)
+{
+    Wram w;
+    GbGen1LocationSnapshot l;
+    const GbGen1MemoryConfig* cfg = gb_gen1_memory_config(variant);
+    const uint32_t d = variant == GB_GEN1_YELLOW ? 1 : 0;
+    CHECK(cfg->cur_map == 0xD35E - d && cfg->y_coord == 0xD361 - d && cfg->x_coord == 0xD362 - d);
+    CHECK(cfg->current_box_num == 0xD5A0 - d);
+
+    /* One badge at a time, so a mis-ordered or masked bit cannot hide. */
+    for (int bit = 0; bit < 8; bit++) {
+        wram_init(&w);
+        w8(&w, cfg->obtained_badges, (uint8_t)(1u << bit));
+        w8(&w, cfg->cur_map, 0x06);
+        w8(&w, cfg->x_coord, 41);
+        w8(&w, cfg->y_coord, 10);
+        w8(&w, cfg->current_box_num, 0x03);
+        CHECK(gb_gen1_read_badges_and_location(wram_read, &w, variant, &l));
+        CHECK(l.badges_mask == 1u << bit && l.map_id == 6 && l.x == 41 && l.y == 10);
+        CHECK(l.current_box == 4 && !l.has_changed_boxes);
+    }
+    CHECK(GB_GEN1_BADGE_BOULDER == 0x01 && GB_GEN1_BADGE_EARTH == 0x80);
+    w8(&w, cfg->current_box_num, 0x80 | 11);
+    CHECK(gb_gen1_read_badges_and_location(wram_read, &w, variant, &l));
+    CHECK(l.current_box == 12 && l.has_changed_boxes);
+
+    /* The last map id is 0xF7 in Red/Blue and 0xF8 (beach house) in Yellow. */
+    for (int id = 0; id < 256; id++) {
+        w8(&w, cfg->cur_map, (uint8_t)id);
+        memset(&l, 0xAA, sizeof(l));
+        bool ok = gb_gen1_read_badges_and_location(wram_read, &w, variant, &l);
+        CHECK(ok == (id < (variant == GB_GEN1_YELLOW ? 0xF9 : 0xF8)));
+        CHECK(ok ? l.map_id == id : all_zero(&l, sizeof(l)));
+    }
+    w8(&w, cfg->cur_map, 0);
+    for (int box = 0; box < 256; box++) {
+        w8(&w, cfg->current_box_num, (uint8_t)box);
+        CHECK(gb_gen1_read_badges_and_location(wram_read, &w, variant, &l) == ((box & 0x7F) < 12));
+    }
+    w8(&w, cfg->current_box_num, 0);
+    CHECK_EVERY_READ_FAILURE(&w, gb_gen1_read_badges_and_location(wram_read, &w, variant, &l), &l, 5);
+    memset(&l, 0xAA, sizeof(l));
+    CHECK(!gb_gen1_read_badges_and_location(NULL, &w, variant, &l) && all_zero(&l, sizeof(l)));
+    CHECK(!gb_gen1_read_badges_and_location(wram_read, &w, variant, NULL));
+    CHECK(!gb_gen1_read_badges_and_location(wram_read, &w, (GbGen1Variant)7, &l));
+}
+
+static void test_gen1_pc_box(GbGen1Variant variant)
+{
+    static Wram w;
+    static GbGen1PcBoxSnapshot b;
+    const GbGen1MemoryConfig* cfg = gb_gen1_memory_config(variant);
+    CHECK(cfg->box_count == (variant == GB_GEN1_YELLOW ? 0xDA7F : 0xDA80));
+    CHECK(cfg->box_species == cfg->box_count + 1 && cfg->box_mons == cfg->box_species + 21);
+    CHECK(cfg->box_mon_ot == cfg->box_mons + 20 * 33 && cfg->box_mon_nicks == cfg->box_mon_ot + 220);
+
+    g1_setup_box(&w, cfg, 3);
+    CHECK(gb_gen1_read_current_pc_box(wram_read, &w, variant, &b));
+    CHECK(b.box_number == 12 && b.count == 3);
+    const GbGen1Pokemon* a = &b.members[0];
+    CHECK(a->internal_species == 0x54 && a->national_species == 25 && a->current_hp == 0x0123);
+    CHECK(a->box_level == 41 && a->level == 41 && a->status == 0x40); /* box level, not 42 */
+    CHECK(a->type1 == 23 && a->catch_rate_or_held_item == 190 && a->moves[3] == 98);
+    CHECK(a->ot_id == 0xBEEF && a->experience == 0x012345 && a->stat_exp[4] == 0x99AA);
+    CHECK(a->dvs.attack == 15 && a->dvs.special == 12 && a->dvs.hp == 0xE);
+    CHECK(a->pp[3] == 63 && a->pp_ups[3] == 3);
+    CHECK(a->max_hp == 0 && a->attack == 0 && a->defense == 0 && a->speed == 0 && a->special == 0);
+    CHECK(strcmp(a->nickname, "SPARKY") == 0 && strcmp(a->ot_name, "RED") == 0);
+    CHECK(b.members[1].national_species == 6 && b.members[2].national_species == 151);
+    CHECK(all_zero(&b.members[3], sizeof(b.members[3]) * 17));
+
+    g1_setup_box(&w, cfg, 0);
+    CHECK(gb_gen1_read_current_pc_box(wram_read, &w, variant, &b));
+    CHECK(b.count == 0 && all_zero(b.members, sizeof(b.members)));
+
+    g1_setup_box(&w, cfg, 20);
+    CHECK(gb_gen1_read_current_pc_box(wram_read, &w, variant, &b));
+    CHECK(b.count == 20 && b.members[19].national_species == 6);
+    CHECK(strcmp(b.members[19].nickname, "LASTNICK") == 0);
+    CHECK(strcmp(b.members[19].ot_name, "LASTOT") == 0);
+
+#define G1_BOX_REJECTS(mutation) \
+    do { \
+        g1_setup_box(&w, cfg, 3); \
+        mutation; \
+        memset(&b, 0xAA, sizeof(b)); \
+        CHECK(!gb_gen1_read_current_pc_box(wram_read, &w, variant, &b)); \
+        CHECK(all_zero(&b, sizeof(b))); \
+    } while (0)
+    G1_BOX_REJECTS(w8(&w, cfg->box_count, 21));
+    G1_BOX_REJECTS(w8(&w, cfg->box_count, 0xFF));
+    G1_BOX_REJECTS(w8(&w, cfg->box_count, 2));
+    G1_BOX_REJECTS(w8(&w, cfg->box_count, 4));
+    G1_BOX_REJECTS(w8(&w, cfg->current_box_num, 12));
+    G1_BOX_REJECTS(w8(&w, (uint32_t)cfg->box_species + 3, 0x54));
+    G1_BOX_REJECTS(w8(&w, (uint32_t)cfg->box_species + 1, 0x99)); /* list mismatch */
+    G1_BOX_REJECTS((w8(&w, cfg->box_species, 0x1F), w8(&w, cfg->box_mons, 0x1F))); /* MissingNo. */
+    G1_BOX_REJECTS(w8(&w, (uint32_t)cfg->box_mons + 3, 0));
+    G1_BOX_REJECTS(w8(&w, (uint32_t)cfg->box_mons + 2 * 33 + 3, 101));
+    /* An OT or nickname with no 0x50 terminator, in the first and last occupied slot. */
+    for (uint32_t slot = 0; slot < 3; slot += 2) {
+        G1_BOX_REJECTS(wbytes(&w, cfg->box_mon_ot + slot * 11, k_unterminated_name, 11));
+        G1_BOX_REJECTS(wbytes(&w, cfg->box_mon_nicks + slot * 11, k_unterminated_name, 11));
+    }
+#undef G1_BOX_REJECTS
+    /* A terminator in the last byte is enough, and unoccupied slots are not validated. */
+    g1_setup_box(&w, cfg, 3);
+    wbytes(&w, cfg->box_mon_nicks, k_unterminated_name, 10);
+    wbytes(&w, cfg->box_mon_ot + 3 * 11, k_unterminated_name, 11);
+    wbytes(&w, cfg->box_mon_nicks + 3 * 11, k_unterminated_name, 11);
+    CHECK(gb_gen1_read_current_pc_box(wram_read, &w, variant, &b) && b.count == 3);
+    CHECK(strcmp(b.members[0].nickname, "AAAAAAAAAA") == 0);
+
+    g1_setup_box(&w, cfg, 3);
+    CHECK_EVERY_READ_FAILURE(&w, gb_gen1_read_current_pc_box(wram_read, &w, variant, &b), &b, 12);
+    CHECK(!gb_gen1_read_current_pc_box(NULL, &w, variant, &b) && all_zero(&b, sizeof(b)));
+    CHECK(!gb_gen1_read_current_pc_box(wram_read, &w, variant, NULL));
+    CHECK(!gb_gen1_read_current_pc_box(wram_read, &w, (GbGen1Variant)7, &b));
+
+    uint8_t raw[44];
+    GbGen1Pokemon mon;
+    g1_encode_party(&k_g1_pikachu, raw);
+    CHECK(gb_gen1_parse_box_struct(raw, 33, &mon));
+    CHECK(!gb_gen1_parse_box_struct(raw, 32, &mon) && all_zero(&mon, sizeof(mon)));
+    CHECK(!gb_gen1_parse_box_struct(raw, 44, &mon));
+    CHECK(!gb_gen1_parse_box_struct(NULL, 33, &mon) && !gb_gen1_parse_box_struct(raw, 33, NULL));
+}
+
+static uint32_t g1_volatile_bits(const GbGen1BattleVolatiles* v)
+{
+    const bool flags[14] = {v->charging, v->invulnerable, v->confused, v->x_accuracy, v->mist,
+                            v->focus_energy, v->substitute, v->must_recharge, v->raging, v->seeded,
+                            v->badly_poisoned, v->light_screen, v->reflect, v->transformed};
+    uint32_t bits = 0;
+    for (int i = 0; i < 14; i++) bits |= (uint32_t)flags[i] << i;
+    return bits;
+}
+
+static void test_gen1_battle_field(GbGen1Variant variant)
+{
+    /* Expected flag index for each status bit; -1 = not surfaced. */
+    static const int expect[24] = {-1, -1, -1, -1, 0, -1, 1, 2, 3, 4, 5, -1, 6, 7, 8, 9,
+                                   10, 11, 12, 13, -1, -1, -1, -1};
+    Wram w;
+    GbGen1BattleFieldSnapshot f;
+    const GbGen1MemoryConfig* cfg = gb_gen1_memory_config(variant);
+    CHECK(cfg->player_battle_status == (variant == GB_GEN1_YELLOW ? 0xD061 : 0xD062));
+    CHECK(cfg->enemy_battle_status == cfg->player_battle_status + 5);
+    for (int side = 0; side < 2; side++) {
+        for (uint32_t bit = 0; bit < 24; bit++) {
+            g1_setup(&w, variant, 2);
+            w8(&w, (side ? cfg->enemy_battle_status : cfg->player_battle_status) + bit / 8,
+               (uint8_t)(1u << (bit % 8)));
+            CHECK(gb_gen1_read_battle_field(wram_read, &w, variant, &f));
+            const GbGen1BattleVolatiles* set = side ? &f.enemy : &f.player;
+            const GbGen1BattleVolatiles* other = side ? &f.player : &f.enemy;
+            CHECK(g1_volatile_bits(set) == (expect[bit] < 0 ? 0u : 1u << expect[bit]));
+            CHECK((set->status1 | (uint32_t)set->status2 << 8 | (uint32_t)set->status3 << 16) ==
+                  1u << bit);
+            CHECK(all_zero(other, sizeof(*other)));
+        }
+    }
+    g1_setup(&w, variant, 1);
+    w8(&w, (uint32_t)cfg->enemy_battle_status + 2, 0x06);
+    CHECK(gb_gen1_read_battle_field(wram_read, &w, variant, &f));
+    CHECK(f.enemy.light_screen && f.enemy.reflect && !f.player.reflect);
+    CHECK(f.battle.in_battle && f.battle.player.national_species == 25);
+    CHECK(f.battle.badges_mask == 0xA5 && f.battle.player_stages.attack == -6);
+    CHECK(f.battle.enemy_stages.special == 6);
+    CHECK_EVERY_READ_FAILURE(&w, gb_gen1_read_battle_field(wram_read, &w, variant, &f), &f, 11);
+
+    /* Stale volatile flags are not reported outside battle. */
+    g1_setup(&w, variant, 0);
+    w8(&w, (uint32_t)cfg->player_battle_status + 2, 0xFF);
+    CHECK(gb_gen1_read_battle_field(wram_read, &w, variant, &f));
+    CHECK(!f.battle.in_battle && all_zero(&f, sizeof(f)));
+    /* An invalid battle fails the whole field read. */
+    g1_setup(&w, variant, 1);
+    w8(&w, cfg->enemy_stat_levels, 14);
+    memset(&f, 0xAA, sizeof(f));
+    CHECK(!gb_gen1_read_battle_field(wram_read, &w, variant, &f) && all_zero(&f, sizeof(f)));
+    CHECK(!gb_gen1_read_battle_field(NULL, &w, variant, &f));
+    CHECK(!gb_gen1_read_battle_field(wram_read, &w, variant, NULL));
+    CHECK(!gb_gen1_read_battle_field(wram_read, &w, (GbGen1Variant)7, &f));
 }
 
 /* ---- Gen 2 fixtures ------------------------------------------------------ */
@@ -1064,6 +1273,288 @@ static void test_gen2_negative(GbcGen2Variant variant)
 #undef G2_BATTLE_REJECTS
 }
 
+/* ---- Gen 2 location, battle field and SRAM PC box ------------------------- */
+
+static void test_gen2_location(GbcGen2Variant variant)
+{
+    static const uint8_t gs_counts[26] = {14, 7, 82, 9, 10, 8, 17, 7, 6, 17, 22, 13, 6,
+                                          8, 12, 8, 13, 14, 4, 4, 26, 9, 13, 13, 15, 11};
+    static const uint8_t c_counts[26] = {14, 7, 91, 9, 10, 8, 17, 7, 6, 17, 24, 13, 6,
+                                          8, 12, 8, 13, 14, 4, 6, 26, 16, 13, 13, 15, 11};
+    const uint8_t* counts = variant == GBC_GEN2_CRYSTAL ? c_counts : gs_counts;
+    Wram w;
+    GbcGen2LocationSnapshot l;
+    const GbcGen2MemoryConfig* cfg = gbc_gen2_memory_config(variant);
+    if (variant == GBC_GEN2_CRYSTAL) {
+        CHECK(cfg->johto_badges == 0xD857 && cfg->map_group == 0xDCB5);
+        CHECK(cfg->time_of_day == 0xD269 && cfg->cur_box == 0xDB72);
+    } else {
+        CHECK(cfg->johto_badges == 0xD57C && cfg->map_group == 0xDA00);
+        CHECK(cfg->time_of_day == 0xD157 && cfg->cur_box == 0xD8BC);
+    }
+    wram_init(&w);
+    /* All-zero WRAM (no save loaded) is not a location. */
+    CHECK(!gbc_gen2_read_badges_and_location(wram_read, &w, variant, &l));
+    w8(&w, (uint32_t)cfg->map_group + 0, 24);
+    w8(&w, (uint32_t)cfg->map_group + 1, 4);
+    w8(&w, (uint32_t)cfg->map_group + 2, 6);  /* y */
+    w8(&w, (uint32_t)cfg->map_group + 3, 13); /* x */
+    w8(&w, cfg->cur_box, 13);
+    for (int bit = 0; bit < 16; bit++) {
+        uint16_t mask = (uint16_t)(1u << bit);
+        w8(&w, cfg->johto_badges, (uint8_t)mask);
+        w8(&w, (uint32_t)cfg->johto_badges + 1, (uint8_t)(mask >> 8));
+        CHECK(gbc_gen2_read_badges_and_location(wram_read, &w, variant, &l));
+        CHECK((l.johto_badges | l.kanto_badges << 8) == mask);
+        CHECK(l.map_group == 24 && l.map_number == 4 && l.x == 13 && l.y == 6);
+        CHECK(l.time_of_day == GBC_GEN2_TIME_MORNING && l.current_box == 14);
+    }
+    for (int t = 0; t < 256; t++) {
+        w8(&w, cfg->time_of_day, (uint8_t)t);
+        CHECK(gbc_gen2_read_badges_and_location(wram_read, &w, variant, &l) == (t <= 3));
+        CHECK(l.time_of_day == (GbcGen2TimeOfDay)(t <= 3 ? t : 0));
+    }
+    w8(&w, cfg->time_of_day, GBC_GEN2_TIME_NITE);
+    for (int box = 0; box < 256; box++) {
+        w8(&w, cfg->cur_box, (uint8_t)box);
+        CHECK(gbc_gen2_read_badges_and_location(wram_read, &w, variant, &l) == (box < 14));
+    }
+    w8(&w, cfg->cur_box, 0);
+    /* Every (group, number): accepted exactly when it is in the map table. */
+    for (int g = 0; g < 256; g++) {
+        for (int n = 0; n < 256; n++) {
+            w8(&w, cfg->map_group, (uint8_t)g);
+            w8(&w, (uint32_t)cfg->map_group + 1, (uint8_t)n);
+            bool expect = g >= 1 && g <= 26 && n >= 1 && n <= counts[(g - 1) % 26];
+            memset(&l, 0xAA, sizeof(l));
+            bool ok = gbc_gen2_read_badges_and_location(wram_read, &w, variant, &l);
+            if (ok != expect || (ok ? l.map_group != g || l.map_number != n
+                                    : !all_zero(&l, sizeof(l)))) {
+                CHECK(false);
+            }
+        }
+    }
+    w8(&w, cfg->map_group, 1);
+    w8(&w, (uint32_t)cfg->map_group + 1, 1);
+    CHECK_EVERY_READ_FAILURE(&w, gbc_gen2_read_badges_and_location(wram_read, &w, variant, &l), &l, 4);
+    CHECK(!gbc_gen2_read_badges_and_location(NULL, &w, variant, &l) && all_zero(&l, sizeof(l)));
+    CHECK(!gbc_gen2_read_badges_and_location(wram_read, &w, variant, NULL));
+    CHECK(!gbc_gen2_read_badges_and_location(wram_read, &w, (GbcGen2Variant)7, &l));
+}
+
+static void test_gen2_battle_field(GbcGen2Variant variant)
+{
+    Wram w;
+    GbcGen2BattleFieldSnapshot f;
+    const GbcGen2MemoryConfig* cfg = gbc_gen2_memory_config(variant);
+    static const uint8_t player_turns[3] = {5, 4, 3}; /* safeguard, light screen, reflect */
+    static const uint8_t enemy_turns[3] = {2, 1, 5};
+    if (variant == GBC_GEN2_CRYSTAL) {
+        CHECK(cfg->player_screens == 0xC6FF && cfg->player_screen_counts == 0xC701);
+        CHECK(cfg->enemy_screen_counts == 0xC705 && cfg->battle_weather == 0xC70A);
+    } else {
+        CHECK(cfg->player_screens == 0xCBDD && cfg->player_screen_counts == 0xCBDF);
+        CHECK(cfg->enemy_screen_counts == 0xCBE3 && cfg->battle_weather == 0xCBE8);
+    }
+    for (int raw = 0; raw < 256; raw++) {
+        g2_setup(&w, variant, 1);
+        w8(&w, cfg->player_screens, (uint8_t)raw);
+        w8(&w, (uint32_t)cfg->player_screens + 1, (uint8_t)~raw);
+        wbytes(&w, cfg->player_screen_counts, player_turns, 3);
+        wbytes(&w, cfg->enemy_screen_counts, enemy_turns, 3);
+        CHECK(gbc_gen2_read_battle_field(wram_read, &w, variant, &f));
+        CHECK(f.player_side.raw == raw && f.enemy_side.raw == (uint8_t)~raw);
+        CHECK(f.player_side.spikes == ((raw & 0x01) != 0));
+        CHECK(f.player_side.safeguard == ((raw & 0x04) != 0));
+        CHECK(f.player_side.light_screen == ((raw & 0x08) != 0));
+        CHECK(f.player_side.reflect == ((raw & 0x10) != 0));
+        CHECK(f.player_side.safeguard_turns == ((raw & 0x04) ? 5 : 0));
+        CHECK(f.player_side.light_screen_turns == ((raw & 0x08) ? 4 : 0));
+        CHECK(f.player_side.reflect_turns == ((raw & 0x10) ? 3 : 0));
+        CHECK(f.enemy_side.spikes == !(raw & 0x01) && f.enemy_side.reflect == !(raw & 0x10));
+        CHECK(f.enemy_side.light_screen_turns == ((raw & 0x08) ? 0 : 1));
+        CHECK(f.enemy_side.reflect_turns == ((raw & 0x10) ? 0 : 5));
+    }
+    for (int kind = 0; kind < 256; kind++) {
+        g2_setup(&w, variant, 2);
+        w8(&w, cfg->battle_weather, (uint8_t)kind);
+        w8(&w, (uint32_t)cfg->battle_weather + 1, 4);
+        memset(&f, 0xAA, sizeof(f));
+        bool ok = gbc_gen2_read_battle_field(wram_read, &w, variant, &f);
+        CHECK(ok == (kind <= 3));
+        if (ok) {
+            CHECK(f.weather == (GbcGen2Weather)kind && f.weather_turns == (kind ? 4 : 0));
+            CHECK(f.battle.player.species == 157 && f.battle.enemy.species == 251);
+            CHECK(f.battle.player_stages.attack == 6 && f.battle.enemy_stages.evasion == 5);
+        } else {
+            CHECK(all_zero(&f, sizeof(f)));
+        }
+    }
+    g2_setup(&w, variant, 1);
+    CHECK_EVERY_READ_FAILURE(&w, gbc_gen2_read_battle_field(wram_read, &w, variant, &f), &f, 11);
+    /* Stale field state is not reported (or validated) outside battle. */
+    g2_setup(&w, variant, 0);
+    w8(&w, cfg->battle_weather, 0xFF);
+    w8(&w, cfg->player_screens, 0xFF);
+    CHECK(gbc_gen2_read_battle_field(wram_read, &w, variant, &f) && all_zero(&f, sizeof(f)));
+    g2_setup(&w, variant, 1);
+    w8(&w, cfg->enemy_mon, 0);
+    CHECK(!gbc_gen2_read_battle_field(wram_read, &w, variant, &f) && all_zero(&f, sizeof(f)));
+    CHECK(!gbc_gen2_read_battle_field(NULL, &w, variant, &f));
+    CHECK(!gbc_gen2_read_battle_field(wram_read, &w, variant, NULL));
+    CHECK(!gbc_gen2_read_battle_field(wram_read, &w, (GbcGen2Variant)7, &f));
+}
+
+typedef struct {
+    uint8_t bytes[0x8000];
+    int calls;
+    int fail_at_call;
+} Sram;
+
+/* Strict: rejects reads outside the image or across an 8 KiB bank. */
+static bool sram_read(void* user, uint32_t offset, void* out, size_t length)
+{
+    Sram* s = (Sram*)user;
+    if (s->calls++ == s->fail_at_call || length == 0 || offset >= sizeof(s->bytes) ||
+        (offset & 0x1FFFu) + length > 0x2000u) {
+        return false;
+    }
+    memcpy(out, s->bytes + offset, length);
+    return true;
+}
+
+static void sram_name(uint8_t* p, const char* text)
+{
+    Wram w;
+    wram_init(&w);
+    wname(&w, 0xC000, text);
+    memcpy(p, w.low, 11);
+}
+
+/* Writes a box holding `count` mons; slot 1 is an Egg. */
+static void g2_put_box(uint8_t* box, uint8_t count, const char* last_nick)
+{
+    static const G2Mon* const mons[3] = {&k_g2_typhlosion, &k_g2_togepi_egg, &k_g2_shiny_gyarados};
+    box[0] = count;
+    for (int i = 0; i < count; i++) {
+        uint8_t raw[48];
+        const G2Mon* m = mons[i % 3];
+        g2_encode_party(m, raw);
+        memcpy(box + 22 + i * 32, raw, 32);
+        box[1 + i] = i % 3 == 1 ? 0xFD : m->species;
+        sram_name(box + 662 + i * 11, "GOLD");
+        sram_name(box + 882 + i * 11, i == count - 1 ? last_nick : "BLAZE");
+    }
+    box[1 + count] = 0xFF;
+}
+
+static void test_gen2_pc_box(GbcGen2Variant variant)
+{
+    /* Linear offsets of sBox1..sBox14 (bank * 0x2000 + address - 0xA000). */
+    static const uint16_t offsets[14] = {0x4000, 0x4450, 0x48A0, 0x4CF0, 0x5140, 0x5590, 0x59E0,
+                                         0x6000, 0x6450, 0x68A0, 0x6CF0, 0x7140, 0x7590, 0x79E0};
+    static Sram s;
+    static GbcGen2PcBoxSnapshot b;
+    const uint32_t active = variant == GBC_GEN2_CRYSTAL ? 0x2D10 : 0x2D6C;
+    memset(&s, 0, sizeof(s));
+    s.fail_at_call = -1;
+    for (uint8_t i = 0; i < 14; i++) {
+        char nick[] = {'B', 'O', 'X', (char)('A' + i), 0};
+        g2_put_box(s.bytes + offsets[i], (uint8_t)(i + 1), nick);
+    }
+    g2_put_box(s.bytes + active, 20, "ACTIVE");
+    for (uint8_t i = 0; i < 14; i++) {
+        char nick[] = {'B', 'O', 'X', (char)('A' + i), 0};
+        CHECK(gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000, variant, (uint8_t)(i + 1), &b));
+        CHECK(b.box_number == i + 1 && b.count == i + 1);
+        CHECK(strcmp(b.members[i].nickname, nick) == 0);
+        CHECK(all_zero(&b.members[i + 1], sizeof(b.members[0]) * (size_t)(19 - i)));
+    }
+    CHECK(gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000 + 48, variant, GBC_GEN2_ACTIVE_BOX, &b));
+    CHECK(b.box_number == 0 && b.count == 20 && strcmp(b.members[19].nickname, "ACTIVE") == 0);
+    const GbcGen2Pokemon* a = &b.members[0];
+    CHECK(a->species == 157 && !a->is_egg && a->held_item == 0x8A && a->moves[0] == 53);
+    CHECK(a->ot_id == 0xC0DE && a->experience == 0x0ABCDE && a->stat_exp[4] == 0x090A);
+    CHECK(a->dvs.attack == 13 && a->pp_ups[0] == 3 && a->happiness == 200 && a->pokerus == 0x12);
+    CHECK(a->caught_data == 0x8A1B && a->level == 55);
+    CHECK(a->status == 0 && a->current_hp == 0 && a->max_hp == 0 && a->sp_defense == 0);
+    CHECK(strcmp(a->ot_name, "GOLD") == 0);
+    CHECK(b.members[1].is_egg && b.members[1].species == 175 && b.members[2].is_shiny);
+
+    /* Empty box. */
+    s.bytes[active] = 0;
+    s.bytes[active + 1] = 0xFF;
+    CHECK(gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000, variant, 0, &b));
+    CHECK(b.count == 0 && all_zero(b.members, sizeof(b.members)));
+
+    /* Bounds: bad box numbers and short images never reach the callback. */
+    s.calls = 0;
+    memset(&b, 0xAA, sizeof(b));
+    CHECK(!gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000, variant, 15, &b));
+    CHECK(all_zero(&b, sizeof(b)));
+    CHECK(!gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000, variant, 0xFF, &b));
+    CHECK(!gbc_gen2_read_pc_box_sram(sram_read, &s, 0, variant, 1, &b));
+    CHECK(!gbc_gen2_read_pc_box_sram(sram_read, &s, 0x2000, variant, 1, &b));
+    CHECK(!gbc_gen2_read_pc_box_sram(sram_read, &s, 0x7FFF, variant, 0, &b));
+    CHECK(!gbc_gen2_read_pc_box_sram(NULL, &s, 0x8000, variant, 1, &b));
+    CHECK(!gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000, variant, 1, NULL));
+    CHECK(!gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000, (GbcGen2Variant)7, 1, &b));
+    CHECK(s.calls == 0);
+
+#define G2_BOX_REJECTS(offset, value) \
+    do { \
+        uint8_t* p_ = s.bytes + offsets[2] + (offset); \
+        uint8_t saved_ = *p_; \
+        *p_ = (value); \
+        memset(&b, 0xAA, sizeof(b)); \
+        CHECK(!gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000, variant, 3, &b)); \
+        CHECK(all_zero(&b, sizeof(b))); \
+        *p_ = saved_; \
+    } while (0)
+    G2_BOX_REJECTS(0, 21);
+    G2_BOX_REJECTS(0, 0xFF);
+    G2_BOX_REJECTS(0, 2);
+    G2_BOX_REJECTS(0, 4);
+    G2_BOX_REJECTS(1 + 3, 25);            /* no terminator */
+    G2_BOX_REJECTS(1, 156);               /* list mismatch */
+    G2_BOX_REJECTS(22, 0);                /* species 0 */
+    G2_BOX_REJECTS(22 + 32, 252);         /* egg with an unknown hatchling */
+    G2_BOX_REJECTS(22 + 2 * 32 + 31, 0);  /* level 0 in the last slot */
+    G2_BOX_REJECTS(22 + 2 * 32 + 31, 101);
+#undef G2_BOX_REJECTS
+    /* An OT or nickname with no 0x50 terminator, in every occupied slot (slot 1 is an Egg). */
+    for (int slot = 0; slot < 3; slot++) {
+        for (int field = 0; field < 2; field++) {
+            uint8_t* name = s.bytes + offsets[2] + (field ? 882 : 662) + slot * 11;
+            uint8_t saved[11];
+            memcpy(saved, name, sizeof(saved));
+            memcpy(name, k_unterminated_name, sizeof(saved));
+            memset(&b, 0xAA, sizeof(b));
+            CHECK(!gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000, variant, 3, &b));
+            CHECK(all_zero(&b, sizeof(b)));
+            name[10] = 0x50; /* a terminator in the last byte is enough */
+            CHECK(gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000, variant, 3, &b));
+            CHECK(strcmp(field ? b.members[slot].nickname : b.members[slot].ot_name,
+                         "AAAAAAAAAA") == 0);
+            memcpy(name, saved, sizeof(saved));
+        }
+    }
+    /* Unoccupied slots are not validated. */
+    memcpy(s.bytes + offsets[2] + 662 + 3 * 11, k_unterminated_name, 11);
+    memcpy(s.bytes + offsets[2] + 882 + 3 * 11, k_unterminated_name, 11);
+    CHECK(gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000, variant, 3, &b) && b.count == 3);
+    CHECK_EVERY_READ_FAILURE(&s, gbc_gen2_read_pc_box_sram(sram_read, &s, 0x8000, variant, 3, &b), &b, 11);
+
+    uint8_t raw[48];
+    GbcGen2Pokemon mon;
+    g2_encode_party(&k_g2_typhlosion, raw);
+    CHECK(gbc_gen2_parse_box_struct(raw, 32, false, &mon) && mon.level == 55);
+    CHECK(!gbc_gen2_parse_box_struct(raw, 31, false, &mon) && all_zero(&mon, sizeof(mon)));
+    CHECK(!gbc_gen2_parse_box_struct(raw, 48, false, &mon));
+    CHECK(!gbc_gen2_parse_box_struct(NULL, 32, false, &mon));
+    CHECK(!gbc_gen2_parse_box_struct(raw, 32, false, NULL));
+}
+
 int main(void)
 {
     test_gen1_species_table();
@@ -1074,6 +1565,9 @@ int main(void)
         test_gen1_party((GbGen1Variant)v);
         test_gen1_battle((GbGen1Variant)v);
         test_gen1_negative((GbGen1Variant)v);
+        test_gen1_location((GbGen1Variant)v);
+        test_gen1_pc_box((GbGen1Variant)v);
+        test_gen1_battle_field((GbGen1Variant)v);
     }
 
     test_gen2_bank_addressing();
@@ -1083,6 +1577,9 @@ int main(void)
         test_gen2_party((GbcGen2Variant)v);
         test_gen2_battle((GbcGen2Variant)v);
         test_gen2_negative((GbcGen2Variant)v);
+        test_gen2_location((GbcGen2Variant)v);
+        test_gen2_battle_field((GbcGen2Variant)v);
+        test_gen2_pc_box((GbcGen2Variant)v);
     }
 
     printf("gb/gbc reader tests: %d checks, %d failures\n", g_checks, g_failures);

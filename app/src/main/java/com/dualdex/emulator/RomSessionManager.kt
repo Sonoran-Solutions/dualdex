@@ -85,6 +85,18 @@ open class RomSessionManager(
             if (!exists()) mkdirs()
         }
 
+    /** Private directories the core may query. Without a [context] (host tests) none are published. */
+    private fun publishCoreDirectories() {
+        val root = File(context?.filesDir ?: return, "libretro")
+        val system = File(root, "system").apply { mkdirs() }
+        val save = File(root, "save").apply { mkdirs() }
+        coreCoordinator.setDirectories(system.absolutePath, save.absolutePath)
+    }
+
+    /** See [SaveStateManager.preserveRejectedBatterySave]; with a read-only store battery.sav is never written either. */
+    private fun preserveRejectedBatterySave(identity: RomIdentity): Boolean =
+        settingsManager?.isSchemaReadOnly == true || saveStateManager.preserveRejectedBatterySave(identity)
+
     protected open fun openRomStream(uri: Uri): java.io.InputStream? {
         if (customStreamOpener != null) {
             return customStreamOpener.invoke(uri)
@@ -99,21 +111,22 @@ open class RomSessionManager(
     }
 
     /**
-     * Display name used to decide the ROM's system. A URI string that already names a ROM file is
-     * used as is; an opaque SAF `content://` URI (`.../document/msf%3A1234`) is resolved through
-     * its provider's display name. Falls back to the URI string, which routes to GBA.
+     * Display name used to decide the ROM's system and match unverified GB/GBC profiles.
+     * For SAF `content://` URIs, always prefer the provider's display name (matching [LibraryStore])
+     * and fall back to the URI string only when unavailable.
      */
     protected open fun resolveSourceDisplayName(uri: Uri): String? {
-        val uriString = uri.toString()
-        if (SystemDescriptor.fromFilename(uriString) != null) return uriString
         if (uri.scheme.equals("content", ignoreCase = true)) {
-            val resolved = context?.let { ctx ->
-                runCatching { androidx.documentfile.provider.DocumentFile.fromSingleUri(ctx, uri)?.name }.getOrNull()
-            }
+            val resolved = queryProviderDisplayName(uri)
             if (!resolved.isNullOrBlank()) return resolved
         }
-        return uriString
+        return uri.toString()
     }
+
+    internal open fun queryProviderDisplayName(uri: Uri): String? =
+        context?.let { ctx ->
+            runCatching { androidx.documentfile.provider.DocumentFile.fromSingleUri(ctx, uri)?.name }.getOrNull()
+        }
 
     /**
      * Executes a safe, serialized ROM switch transaction.
@@ -455,7 +468,10 @@ open class RomSessionManager(
                         coreCoordinator.unloadRom()
                         coreCoordinator.clearAudio()
 
-                        val ok = coreCoordinator.loadVerifiedRom(cachedRomFile.absolutePath, newIdentity)
+                        publishCoreDirectories()
+                        val ok = coreCoordinator.loadVerifiedRom(
+                            cachedRomFile.absolutePath, newIdentity, targetSystem.id
+                        )
                         if (!ok) {
                             Log.e(TAG, "Core failed to load ROM: ${cachedRomFile.absolutePath}")
                             coreCoordinator.unloadRom()
@@ -466,6 +482,12 @@ open class RomSessionManager(
                         val restoredSave = saveStateManager.loadBatterySave(newIdentity, profile.name, profile.id)
                         if (restoredSave) {
                             Log.i(TAG, "Restored existing battery save for ${newIdentity.storageKey}")
+                        } else if (!preserveRejectedBatterySave(newIdentity)) {
+                            Log.e(TAG, "Aborting ROM load for ${newIdentity.storageKey}: unreadable battery save could not be backed up")
+                            switchFailureReason = REJECTED_SAVE_BACKUP_FAILED_REASON
+                            coreCoordinator.unloadRom()
+                            saveStateManager.activeIdentity = null
+                            return@executeExclusive false
                         }
                         // #153: resume where the player left off (newest of auto-resume and manual states).
                         if (settingsManager?.isBootResumeEnabled != false) {
@@ -631,6 +653,9 @@ open class RomSessionManager(
         /** Failure reason when the owning session ended before or during the switch. */
         const val SESSION_ENDED_REASON = "The game session ended before the ROM could load."
 
+        internal const val REJECTED_SAVE_BACKUP_FAILED_REASON =
+            "The existing save could not be read or backed up, so the game was not started."
+
         /**
          * Reads a ROM file using a strictly capped chunked read so neither read volume nor
          * intermediate backing-buffer allocations can grow beyond [maxBytes] (plus one 64 KiB
@@ -691,9 +716,8 @@ open class RomSessionManager(
          * document picker, and reopening it from Continue under its stored title. The session title
          * never comes from a GBA source name, so save identity stays the same.
          *
-         * Profiles and the 0xA0 header heuristics describe GBA cartridges only, so any other system
-         * is [RomCompatibility.unsupported] and titled by [preferredTitle] or its source file name,
-         * never matched to a GBA profile.
+         * Game Boy sessions match only Game Boy profiles by hash or source name. They keep
+         * [preferredTitle] or the source title regardless of the detected profile.
          */
         internal fun detectSessionCompatibility(
             cachedRomFile: File,
@@ -704,25 +728,42 @@ open class RomSessionManager(
             sourceDisplayName: String?
         ): Pair<RomCompatibility, String> {
             if (system.id == SystemId.GBA) {
-                val detection = RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle)
+                val detection = RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle, system.id)
                 val hackBySourceName = if (detection.namesHackOrExactRom()) {
                     null
                 } else {
-                    // A bare display name is used whole: "FireRed:Rocket Edition" has no volume prefix.
-                    sourceDisplayName?.takeIf { it.isNotBlank() }
-                        ?.let { if ('/' in it) SystemDescriptor.lastNameSegment(it) else it }
-                        ?.let { RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, it) }
+                    sourceFileName(sourceDisplayName)
+                        ?.let { RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, it, system.id) }
                         ?.takeIf { it.namesHackOrExactRom() }
                 }
                 return (hackBySourceName ?: detection) to sessionTitle(preferredTitle, detection)
             }
-            val title = preferredTitle?.takeIf { it.isNotBlank() }
-                ?: sourceTitleStem(sourceDisplayName)
-                ?: cachedRomFile.nameWithoutExtension
-            return RomCompatibility.unsupported(
+            val sourceName = sourceFileName(sourceDisplayName)
+            val sourceTitle = sourceTitleStem(sourceDisplayName)
+            val requestedTitle = preferredTitle?.takeIf { it.isNotBlank() }
+            val detection = RomHackDetector.detectCompatibilityFromBytes(
+                headerBytes = ByteArray(0),
                 sha256 = sha256,
-                reason = "${system.displayName} ROMs have no DualDex game profiles; emulation only"
-            ) to title
+                profiles = loadedProfiles,
+                fileName = sourceName ?: requestedTitle.orEmpty(),
+                romLength = cachedRomFile.length(),
+                system = system.id
+            )
+            return detection to (requestedTitle ?: sourceTitle ?: cachedRomFile.nameWithoutExtension)
+        }
+
+        /**
+         * Extracts the filename segment from [sourceDisplayName]. URI strings (`scheme://...`)
+         * are decoded via [SystemDescriptor.lastNameSegment]; plain provider display names and
+         * filesystem paths preserve punctuation such as colons (`Pokemon: Prism.gbc`).
+         */
+        internal fun sourceFileName(sourceDisplayName: String?): String? {
+            val trimmed = sourceDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return if (trimmed.contains("://")) {
+                SystemDescriptor.lastNameSegment(trimmed)
+            } else {
+                trimmed.substringAfterLast('/').substringAfterLast('\\').trim().takeIf { it.isNotEmpty() }
+            }
         }
 
         /** True when detection is more specific than a base-game guess, so a file name cannot improve it. */
@@ -732,7 +773,7 @@ open class RomSessionManager(
 
         /** The source file name without a recognized ROM extension, or null when it names nothing. */
         internal fun sourceTitleStem(sourceDisplayName: String?): String? {
-            val segment = SystemDescriptor.lastNameSegment(sourceDisplayName) ?: return null
+            val segment = sourceFileName(sourceDisplayName) ?: return null
             val stem = if (SystemDescriptor.fromFilename(segment) != null) segment.substringBeforeLast('.') else segment
             return stem.trim().takeIf { it.isNotEmpty() }
         }

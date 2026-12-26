@@ -81,6 +81,7 @@ class RomSaveIntegrityTest {
         }
 
         override fun getSaveRamSize(): Long = configuredSaveRamSize
+        override fun isGbaConfirmed(): Boolean = true
         override fun getSaveStateSize(): Long = configuredSaveStateSize
 
         override fun saveState(statePath: String): Boolean {

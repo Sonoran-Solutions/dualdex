@@ -23,7 +23,7 @@ import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.SpeciesDatabase
 import com.dualdex.pokemon.TypeChart
 import com.dualdex.pokemon.NatureTable
-import com.dualdex.pokemon.resolveMove
+import com.dualdex.pokemon.gen12.Gen12GameSystem
 import com.dualdex.pokemon.resolveSpeciesByRomSpeciesId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -562,7 +562,18 @@ class ClassicPartyScreenView(
             stat.value.text = values[index].toString()
             stat.detail.text = if (mon.ivsEvsKnown) "IV ${ivs[index]} · EV ${evs[index]}" else "IV — · EV —"
         }
-        holder.evTotal.text = if (mon.ivsEvsKnown) "EV total  ${mon.totalEvs} / 510" else "EV total  Unavailable"
+        holder.evTotal.text = PartySlotModel.statFooter(mon, pack.generation)
+        if (pack.generation <= 2) {
+            // DVs and Stat Exp instead of IVs and EVs, and none of the later games' fields.
+            holder.nature.text = PartySlotModel.hiddenPowerLabel(mon, pack.generation).orEmpty()
+            holder.heldItem.text = PartySlotModel.gbHeldItemLabel(
+                mon, pack.generation, Gen12GameSystem.forProfile(viewModel.activeProfile.value)?.itemVariant
+            ).orEmpty()
+            PartySlotModel.statCells(mon, pack.generation).forEachIndexed { index, cell ->
+                holder.stats[index].value.text = cell?.value ?: "—"
+                holder.stats[index].detail.text = cell?.detail.orEmpty()
+            }
+        }
 
         holder.moves.forEachIndexed { index, moveHolder ->
             val moveId = mon.moves.getOrNull(index) ?: 0
@@ -570,7 +581,7 @@ class ClassicPartyScreenView(
                 moveHolder.row.visibility = View.GONE
                 return@forEachIndexed
             }
-            val move = pack.resolveMove(moveId)
+            val move = PartySlotModel.moveOf(mon, moveId, pack)
             val pwrText = move.powerDisplay
             val accText = if (move.accuracy > 0) "${move.accuracy}%" else "—"
             val ppMax = if (move.pp > 0) move.pp.toString() else "—"

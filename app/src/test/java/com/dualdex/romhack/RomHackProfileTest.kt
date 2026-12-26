@@ -159,8 +159,12 @@ class RomHackProfileTest {
         GbaGame.values().forEach { game ->
             assertEquals("${game.name} Kotlin/native mapping", nativeIds.getValue("GAME_${game.name}"), game.id)
         }
-        assertEquals(expectedGames.keys + activeCustomNativeIds.keys + unverifiedScaffolds, profiles.map { it.id }.toSet())
-        profiles.forEach { profile ->
+        // Game Boy profiles have no layout in the GBA reader, so they must keep GAME_UNKNOWN (0).
+        val (gameBoyProfiles, gbaProfiles) = profiles.partition { it.id.startsWith("gb_") || it.id.startsWith("gbc_") }
+        assertEquals(9, gameBoyProfiles.size)
+        gameBoyProfiles.forEach { assertEquals("${it.id} profile gameId", 0, it.gameId) }
+        assertEquals(expectedGames.keys + activeCustomNativeIds.keys + unverifiedScaffolds, gbaProfiles.map { it.id }.toSet())
+        gbaProfiles.forEach { profile ->
             val customNative = activeCustomNativeIds[profile.id]
             if (profile.id in unverifiedScaffolds) {
                 assertEquals("${profile.id} must claim no native layout", 0, profile.gameId)
@@ -711,7 +715,7 @@ class RomHackProfileTest {
         val profilesDir = File(repositoryRoot(), "app/src/main/assets/profiles")
         val loaded = ProfileLoader.loadAllProfilesValidated(profilesDir)
         assertTrue("Unexpected profile load failures: ${loaded.failures}", loaded.failures.isEmpty())
-        assertEquals(22, loaded.profiles.size)
+        assertEquals(31, loaded.profiles.size)
         loaded.profiles.forEach { profile ->
             assertEquals("${profile.id} schemaVersion", RomHackProfile.CURRENT_SCHEMA_VERSION, profile.schemaVersion)
         }
@@ -734,7 +738,11 @@ class RomHackProfileTest {
         }
         assertFalse("ghost_grey must keep battleStateReadVerified=false", byId.getValue("ghost_grey").battleStateReadVerified)
         assertEquals(
-            setOf("ghost_grey", "run_and_bun", "inflamed_red", "inclement_emerald", "firered_rocket_edition", "firered_omega"),
+            setOf(
+                "ghost_grey", "run_and_bun", "inflamed_red", "inclement_emerald", "firered_rocket_edition", "firered_omega",
+                "gb_red", "gb_blue", "gb_yellow", "gbc_gold", "gbc_silver", "gbc_crystal",
+                "gbc_polished_crystal", "gbc_crystal_clear", "gbc_prism"
+            ),
             loaded.profiles.filterNot { it.isVerified }.map { it.id }.toSet()
         )
     }

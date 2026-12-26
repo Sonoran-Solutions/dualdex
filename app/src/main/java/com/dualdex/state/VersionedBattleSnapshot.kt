@@ -289,7 +289,12 @@ class BattleFieldSnapshot(
  * snapshot nor smuggle data into an invalidated one. Value semantics (`equals`,
  * `hashCode`, `toString`, `copy`) match a data class with the same properties.
  *
+ * [playerParty], [location] and [badges] describe the player outside the battle itself. They obey the
+ * same invalidation rule, but [overallProvenance] stays a statement about the battle only.
+ *
  * @property rulesetId e.g. `"gen3_vanilla"`, `"gen1_rby"`, `"champions_reg_m_d"`.
+ * @property playerParty every party member; `slotIndex` is the party slot.
+ * @property badges names of the badges the player holds.
  */
 class VersionedBattleSnapshot(
     val sessionId: String,
@@ -301,8 +306,13 @@ class VersionedBattleSnapshot(
     playerCombatants: List<BattleCombatantSnapshot> = emptyList(),
     opponentCombatants: List<BattleCombatantSnapshot> = emptyList(),
     val fieldState: BattleFieldSnapshot = BattleFieldSnapshot(),
-    val invalidationReason: SnapshotInvalidationReason? = null
+    val invalidationReason: SnapshotInvalidationReason? = null,
+    playerParty: List<BattleCombatantSnapshot> = emptyList(),
+    val location: ProvenancedValue<String> = ProvenancedValue.unknown(),
+    badges: ProvenancedValue<Set<String>> = ProvenancedValue.unknown()
 ) {
+    val playerParty: List<BattleCombatantSnapshot> = immutableListCopy(playerParty)
+    val badges: ProvenancedValue<Set<String>> = immutableSetCopy(badges)
     val playerCombatants: List<BattleCombatantSnapshot> = immutableListCopy(playerCombatants)
     val opponentCombatants: List<BattleCombatantSnapshot> = immutableListCopy(opponentCombatants)
 
@@ -316,7 +326,10 @@ class VersionedBattleSnapshot(
             require(
                 this.playerCombatants.isEmpty() &&
                     this.opponentCombatants.isEmpty() &&
-                    fieldState == BattleFieldSnapshot()
+                    fieldState == BattleFieldSnapshot() &&
+                    this.playerParty.isEmpty() &&
+                    location == ProvenancedValue.unknown<String>() &&
+                    this.badges == ProvenancedValue.unknown<Set<String>>()
             ) { "an invalidated snapshot must not carry battle data" }
         }
     }
@@ -358,7 +371,10 @@ class VersionedBattleSnapshot(
             playerCombatants = emptyList(),
             opponentCombatants = emptyList(),
             fieldState = BattleFieldSnapshot(),
-            invalidationReason = reason
+            invalidationReason = reason,
+            playerParty = emptyList(),
+            location = ProvenancedValue.unknown(),
+            badges = ProvenancedValue.unknown()
         )
     }
 
@@ -370,7 +386,10 @@ class VersionedBattleSnapshot(
         return copy(
             playerCombatants = playerCombatants.map { it.evaluateStaleness(nowMs, maxAgeMs) },
             opponentCombatants = opponentCombatants.map { it.evaluateStaleness(nowMs, maxAgeMs) },
-            fieldState = fieldState.evaluateStaleness(nowMs, maxAgeMs)
+            fieldState = fieldState.evaluateStaleness(nowMs, maxAgeMs),
+            playerParty = playerParty.map { it.evaluateStaleness(nowMs, maxAgeMs) },
+            location = location.evaluateStaleness(nowMs, maxAgeMs),
+            badges = badges.evaluateStaleness(nowMs, maxAgeMs)
         )
     }
 
@@ -384,7 +403,10 @@ class VersionedBattleSnapshot(
         playerCombatants: List<BattleCombatantSnapshot> = this.playerCombatants,
         opponentCombatants: List<BattleCombatantSnapshot> = this.opponentCombatants,
         fieldState: BattleFieldSnapshot = this.fieldState,
-        invalidationReason: SnapshotInvalidationReason? = this.invalidationReason
+        invalidationReason: SnapshotInvalidationReason? = this.invalidationReason,
+        playerParty: List<BattleCombatantSnapshot> = this.playerParty,
+        location: ProvenancedValue<String> = this.location,
+        badges: ProvenancedValue<Set<String>> = this.badges
     ): VersionedBattleSnapshot =
         VersionedBattleSnapshot(
             sessionId = sessionId,
@@ -396,7 +418,10 @@ class VersionedBattleSnapshot(
             playerCombatants = playerCombatants,
             opponentCombatants = opponentCombatants,
             fieldState = fieldState,
-            invalidationReason = invalidationReason
+            invalidationReason = invalidationReason,
+            playerParty = playerParty,
+            location = location,
+            badges = badges
         )
 
     override fun equals(other: Any?): Boolean {
@@ -411,7 +436,10 @@ class VersionedBattleSnapshot(
             playerCombatants == other.playerCombatants &&
             opponentCombatants == other.opponentCombatants &&
             fieldState == other.fieldState &&
-            invalidationReason == other.invalidationReason
+            invalidationReason == other.invalidationReason &&
+            playerParty == other.playerParty &&
+            location == other.location &&
+            badges == other.badges
     }
 
     override fun hashCode(): Int {
@@ -425,6 +453,9 @@ class VersionedBattleSnapshot(
         result = 31 * result + opponentCombatants.hashCode()
         result = 31 * result + fieldState.hashCode()
         result = 31 * result + (invalidationReason?.hashCode() ?: 0)
+        result = 31 * result + playerParty.hashCode()
+        result = 31 * result + location.hashCode()
+        result = 31 * result + badges.hashCode()
         return result
     }
 
@@ -433,7 +464,8 @@ class VersionedBattleSnapshot(
             "sequenceOrFrame=$sequenceOrFrame, timestampMs=$timestampMs, rulesetId=$rulesetId, " +
             "packVersion=$packVersion, playerCombatants=$playerCombatants, " +
             "opponentCombatants=$opponentCombatants, fieldState=$fieldState, " +
-            "invalidationReason=$invalidationReason)"
+            "invalidationReason=$invalidationReason, playerParty=$playerParty, " +
+            "location=$location, badges=$badges)"
 }
 
 /** API-28-safe unmodifiable snapshot of [source] (no `List.copyOf`, which needs Java 10). */

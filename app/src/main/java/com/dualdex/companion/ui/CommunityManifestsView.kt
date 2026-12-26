@@ -34,8 +34,6 @@ object CommunityManifestsPresenter {
             "Changes apply the next time you open the ROM."
     private const val MAX_SHOWN_ERRORS = 4
 
-    fun title(entry: InstalledCommunityManifest): String = "${entry.manifest.displayName} ${entry.manifest.version}"
-
     fun details(entry: InstalledCommunityManifest): String {
         val m = entry.manifest
         val caps = if (m.levelCaps.size == 1) "1 level cap" else "${m.levelCaps.size} level caps"
@@ -156,12 +154,16 @@ class CommunityManifestsView(
         }
     }
 
+    private fun title(entry: InstalledCommunityManifest) =
+        label("${entry.manifest.displayName} ${entry.manifest.version}", DualDexTheme.Color.textPrimary, DualDexTheme.Type.body).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            isAccessibilityHeading = true
+        }
+
     private fun addInstalled(entry: InstalledCommunityManifest) {
         val manifest = entry.manifest
         addDivider()
-        rows.addView(label(CommunityManifestsPresenter.title(entry), DualDexTheme.Color.textPrimary, DualDexTheme.Type.body).apply {
-            typeface = Typeface.DEFAULT_BOLD
-        })
+        rows.addView(title(entry))
         rows.addView(label(CommunityManifestsPresenter.TRUST_BADGE, DualDexTheme.Color.warning, DualDexTheme.Type.compact))
         rows.addView(label(CommunityManifestsPresenter.details(entry), DualDexTheme.Color.textSecondary, DualDexTheme.Type.meta))
         rows.addView(label(manifest.description, DualDexTheme.Color.textSecondary, DualDexTheme.Type.meta))

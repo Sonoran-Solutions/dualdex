@@ -515,7 +515,7 @@ class BattleGlanceHudView(
             minimumWidth = context.dp(DualDexTheme.Spacing.touchTarget)
             contentDescription = "Open companion"
             isClickable = true
-            isFocusable = true
+            AccessibilityHelpers.makeControl(this, "Open companion")
             setOnClickListener { onExpandRequested(snapshot.isInBattle) }
             addView(dot, LinearLayout.LayoutParams(context.dp(DualDexTheme.Spacing.compact), context.dp(DualDexTheme.Spacing.compact)).apply {
                 marginEnd = context.dp(DualDexTheme.Spacing.compact)

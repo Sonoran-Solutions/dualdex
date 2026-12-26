@@ -106,6 +106,12 @@ bool js_calc_init(const char* bundle_js_code) {
     return js_calc_init_ruleset(JS_CALC_RULESET_DEFAULT, bundle_js_code);
 }
 
+// A failed property read or string conversion leaves its exception pending in the context. Drop it
+// so it neither outlives this call nor is mistaken for the next one's.
+static void discard_exception(JSContext* ctx) {
+    JS_FreeValue(ctx, JS_GetException(ctx));
+}
+
 static char* calculate_locked(JsCalcSlot* slot, const char* input_json_str) {
     JSContext* ctx = slot->ctx;
     if (!ctx || !input_json_str) return NULL;
@@ -113,13 +119,15 @@ static char* calculate_locked(JsCalcSlot* slot, const char* input_json_str) {
 
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue calc_obj = JS_GetPropertyStr(ctx, global, "DualDexCalc");
-    if (JS_IsUndefined(calc_obj) || JS_IsNull(calc_obj)) {
+    if (JS_IsException(calc_obj) || JS_IsUndefined(calc_obj) || JS_IsNull(calc_obj)) {
+        discard_exception(ctx);
         JS_FreeValue(ctx, global);
         return NULL;
     }
 
     JSValue calc_func = JS_GetPropertyStr(ctx, calc_obj, "calculateDamage");
     if (!JS_IsFunction(ctx, calc_func)) {
+        discard_exception(ctx);
         JS_FreeValue(ctx, calc_func);
         JS_FreeValue(ctx, calc_obj);
         JS_FreeValue(ctx, global);
@@ -127,7 +135,8 @@ static char* calculate_locked(JsCalcSlot* slot, const char* input_json_str) {
     }
 
     JSValue arg = JS_NewString(ctx, input_json_str);
-    JSValue res = JS_Call(ctx, calc_func, calc_obj, 1, &arg);
+    // A request too large for the runtime's memory limit has no string value to pass on.
+    JSValue res = JS_IsException(arg) ? JS_EXCEPTION : JS_Call(ctx, calc_func, calc_obj, 1, &arg);
 
     char* out_str = NULL;
     if (!JS_IsException(res)) {
@@ -135,6 +144,8 @@ static char* calculate_locked(JsCalcSlot* slot, const char* input_json_str) {
         if (c_str) {
             out_str = strdup(c_str);
             JS_FreeCString(ctx, c_str);
+        } else {
+            discard_exception(ctx);
         }
     } else {
         JSValue exc = JS_GetException(ctx);
@@ -143,6 +154,8 @@ static char* calculate_locked(JsCalcSlot* slot, const char* input_json_str) {
             // Log the error but don't return raw string as it's not JSON
             LOG_CALC("QuickJS calc error: %s", exc_str);
             JS_FreeCString(ctx, exc_str);
+        } else {
+            discard_exception(ctx);
         }
         JS_FreeValue(ctx, exc);
         // Return NULL to signal error to caller

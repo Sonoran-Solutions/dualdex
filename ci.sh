@@ -8,6 +8,7 @@
 #   ./ci.sh test     # community manifest validator tests +
 #                    # native reader + native memory safety + memory fixture replay +
 #                    # ROM-evidence tooling +
+#                    # native fuzz corpus + accessibility invariants +
 #                    # H&S tracker selftests +
 #                    # QuickJS calculator suite + H&S differential damage oracle
 #                    # (committed corpus, ROM-free) + data-pack generator tests
@@ -19,6 +20,10 @@
 #                    # + isolated ROWE raw decoder + identity adapter
 #   ./ci.sh rowe-test # host-only raw decoder + identity adapter synthetic tests
 #   ./ci.sh rowe-sanitize # same focused suite with ASan + UBSan (compiler required)
+#   ./ci.sh sanitize-all # all 18 ROM-free native suites (readers, memory safety, RetroAchievements
+#                    # bridge, calculator goldens + damage oracle, tracker selftests, fuzz corpus)
+#                    # under ASan + UBSan + LeakSanitizer; not part of `test`
+#   ./ci.sh a11y-check # static accessibility invariants of the companion UI + checker tests
 #   ./ci.sh coverage-test # focused H&S debug coverage tests + structural release proof
 #   ./ci.sh build    # assemble the debug APK
 #   ./ci.sh all      # test then build (default)
@@ -50,13 +55,14 @@ find_cc() {
 # closed, so a stale or wrong submodule checkout cannot corrupt the build.
 init_submodules() {
   echo "== verifying native/quickjs submodule =="
-  if ! git submodule update --init --recursive; then
+  local expected actual
+  expected="$(git rev-parse "HEAD:native/quickjs" 2>/dev/null || true)"
+  actual="$(git -C native/quickjs rev-parse HEAD 2>/dev/null || true)"
+  if [ "$expected" != "$actual" ] && ! git submodule update --init --recursive; then
     echo "error: failed to initialize/update the native/quickjs submodule (required to build)" >&2
     return 1
   fi
 
-  local expected actual
-  expected="$(git rev-parse "HEAD:native/quickjs" 2>/dev/null || true)"
   actual="$(git -C native/quickjs rev-parse HEAD 2>/dev/null || true)"
   if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
     echo "error: native/quickjs is not at the superproject-recorded commit (expected ${expected:-unset}, got ${actual:-unset})" >&2
@@ -193,6 +199,16 @@ native_test() {
     -ldl -lpthread \
     -o native/build/test_native_memory_safety
   ./native/build/test_native_memory_safety
+  echo "== native reader fuzz corpus (fixed seeds, ROM-free) =="
+  "$cc" -O2 -std=c11 -Wall -Wextra -Werror \
+    -I native/include \
+    native/src/pokemon_reader.c \
+    native/src/rowe_raw_decoder.c \
+    native/src/pokemon_text.c \
+    native/src/gba_memory_map.c \
+    native/tests/test_native_fuzz_corpus.c \
+    -o native/build/test_native_fuzz_corpus
+  ./native/build/test_native_fuzz_corpus reader
   echo "== RetroAchievements native bridge tests (rcheevos, ROM-free) =="
   mkdir -p native/build/ra_objs
   (
@@ -319,6 +335,8 @@ hns_generator_test() {
   (cd tools/hns-move-mechanics && python3 -m unittest test_generate_hns_strike_hold_effect_stability -v)
   echo "== H&S fixed-point accumulator tests =="
   node tools/calc-bundler/test_fixed_point.js
+  echo "== calculator response contract and H&S operand bounds (shipped bundle) =="
+  node tools/calc-bundler/test_damage_contract.js
   echo "== Expansion Tier-B UQ4.12 calculator tests =="
   node tools/calc-bundler/test_expansion_tierb.js
   echo "== H&S runtime-layout and release-phase evidence tests =="
@@ -386,6 +404,7 @@ find_hns_cpp() {
 #
 # Sources, defines, and link libraries mirror app/src/main/cpp/CMakeLists.txt so
 # host and Android compile the same engine from the same pinned dependency.
+calc_suites=(test_js_calc test_js_calc_gen12 test_js_calc_gen45 test_js_calc_modern test_js_calc_all_rulesets)
 calc_test() {
   echo "== QuickJS damage calculator suite (host) =="
   local cc
@@ -411,7 +430,7 @@ calc_test() {
     objects+=("$obj")
   done
 
-  for suite in test_js_calc test_js_calc_gen12 test_js_calc_gen45 test_js_calc_modern test_js_calc_all_rulesets; do
+  for suite in "${calc_suites[@]}"; do
     echo "== QuickJS $suite (host) =="
     "$cc" "${flags[@]}" "native/tests/$suite.c" "${objects[@]}" -lm -ldl -lpthread -o "native/build/$suite"
     "./native/build/$suite"
@@ -419,6 +438,149 @@ calc_test() {
   node tools/calc-bundler/test_gen12_calc.js
   node tools/calc-bundler/test_gen45_calc.js
   node tools/calc-bundler/test_champions_and_gen69.js
+
+  echo "== QuickJS calculator fuzz corpus (fixed seeds) =="
+  "$cc" -O2 -std=c11 \
+    -D_GNU_SOURCE \
+    -DCONFIG_VERSION='"2024-01-13"' \
+    -DCONFIG_BIGNUM \
+    -DDUALDEX_FUZZ_JS \
+    -fno-strict-aliasing \
+    -I native/include \
+    -I native/quickjs \
+    native/quickjs/quickjs.c \
+    native/quickjs/libregexp.c \
+    native/quickjs/libunicode.c \
+    native/quickjs/dtoa.c \
+    native/src/js_calc_engine.c \
+    native/src/pokemon_reader.c \
+    native/src/rowe_raw_decoder.c \
+    native/src/pokemon_text.c \
+    native/src/gba_memory_map.c \
+    native/tests/test_native_fuzz_corpus.c \
+    -lm -ldl -lpthread \
+    -o native/build/test_native_fuzz_corpus_js
+  ./native/build/test_native_fuzz_corpus_js js
+}
+
+# Every ROM-free native suite that `test` runs (reader, GB/GBC, memory safety, RetroAchievements
+# bridge, calculator goldens, damage oracle, runtime tracker selftests) plus the fuzz corpus with the
+# real QuickJS engine, under AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer. Nothing
+# is suppressed and the first report aborts. Objects are compiled once and shared; builds and suites
+# run in parallel, at most one per CPU, and each suite's log is printed whole.
+sanitize_all() {
+  echo "== native suites + fuzz corpus under ASan/UBSan/LSan =="
+  local cc
+  cc="$(find_cc)"
+  if [ -z "$cc" ]; then
+    echo "error: no host C compiler (gcc or clang) found; the sanitizer gate is required" >&2
+    return 1
+  fi
+  init_submodules
+
+  local out=native/build/sanitize
+  local san=(-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all)
+  local own=("${san[@]}" -std=c11 -D_GNU_SOURCE -Wall -Wextra -I native/include -I native/tests)
+  local js=(-DCONFIG_VERSION='"2024-01-13"' -DCONFIG_BIGNUM -fno-strict-aliasing)
+  local rc=(-DRC_CLIENT_SUPPORTS_HASH -I native/rcheevos/include)
+  rm -rf "$out"
+  mkdir -p "$out/rcheevos"
+
+  local pids=() pid src limit
+  limit="${JOBS:-$(nproc)}"
+  [[ "$limit" =~ ^[1-9][0-9]*$ ]] || { echo "invalid JOBS: $limit" >&2; return 1; }
+  sanitize_spawn() {
+    while [ "$(jobs -rp | wc -l)" -ge "$limit" ]; do wait -n || true; done # Status is read below.
+    "$@" & pids+=("$!")
+  }
+  for src in quickjs libregexp libunicode dtoa; do
+    sanitize_spawn "$cc" "${san[@]}" -std=c11 -D_GNU_SOURCE "${js[@]}" -w -I native/quickjs \
+      -c "native/quickjs/$src.c" -o "$out/$src.o"
+  done
+  for src in native/rcheevos/src/*.c native/rcheevos/src/{rapi,rcheevos,rhash}/*.c; do
+    sanitize_spawn "$cc" "${san[@]}" -std=c11 -D_GNU_SOURCE "${rc[@]}" -w \
+      -c "$src" -o "$out/rcheevos/$(basename "$src" .c).o"
+  done
+  local nds=(nds_crypto nds_gen4_reader nds_gen5_reader nds_wire)
+  for src in pokemon_reader rowe_raw_decoder pokemon_text gba_memory_map "${nds[@]}" gb_gen1_reader \
+      gbc_gen2_reader libretro_core_options libretro_rtc libretro_host; do
+    sanitize_spawn "$cc" "${own[@]}" -Werror -c "native/src/$src.c" -o "$out/$src.o"
+  done
+  sanitize_spawn "$cc" "${own[@]}" "${rc[@]}" -Werror -c native/src/ra_bridge.c -o "$out/ra_bridge.o"
+  sanitize_spawn "$cc" "${own[@]}" "${js[@]}" -isystem native/quickjs \
+    -c native/src/js_calc_engine.c -o "$out/js_calc_engine.o"
+  for src in memory_fixture rowe_identity_adapter test_pokemon_reader test_memory_fixture \
+      test_rowe_raw_decoder test_rowe_identity_adapter test_native_memory_safety \
+      test_gb_gbc_readers test_nds_readers state_dump_replay test_core_options_rtc test_ra_bridge "${calc_suites[@]}" \
+      test_hns_damage_oracle test_native_fuzz_corpus; do
+    sanitize_spawn "$cc" "${own[@]}" "${rc[@]}" -DDUALDEX_FUZZ_JS -DDUALDEX_WRAP_MALLOC \
+      -c "native/tests/$src.c" -o "$out/$src.o"
+  done
+  sanitize_spawn "$cc" "${own[@]}" -c tools/hns-runtime-probe/runtime_battle_probe.c \
+    -o "$out/runtime_battle_probe.o"
+  local failed=0
+  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+  if [ "$failed" -ne 0 ]; then
+    echo "error: a sanitizer build step failed" >&2
+    return 1
+  fi
+
+  local reader=(pokemon_reader rowe_raw_decoder pokemon_text gba_memory_map)
+  local host=(libretro_core_options libretro_rtc libretro_host)
+  local engine=(js_calc_engine quickjs libregexp libunicode dtoa)
+  local rcheevos=()
+  for src in "$out"/rcheevos/*.o; do rcheevos+=("rcheevos/$(basename "$src" .o)"); done
+  local suites=()
+  pids=()
+  sanitize_run() { # name, then the program arguments, `--` and the objects it links besides its own
+    local name="$1" object arguments=() objects=() link=(-lm -ldl -lpthread)
+    [ "$name" != test_ra_bridge ] || link+=(-Wl,--wrap=malloc) # Its allocation failure injection.
+    shift
+    while [ "$1" != "--" ]; do arguments+=("$1"); shift; done
+    shift
+    for object in "$name" "$@"; do objects+=("$out/$object.o"); done
+    "$cc" "${san[@]}" "${objects[@]}" "${link[@]}" -o "$out/$name" || return 1
+    export ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1
+    if [ "$name" = state_dump_replay ]; then
+      python3 tools/gamedata/state_dump.py --check --replay "$out/$name"
+    else
+      "./$out/$name" "${arguments[@]}"
+    fi
+  }
+  sanitize_suite() {
+    suites+=("$1")
+    sanitize_spawn sanitize_run "$@" >"$out/$1.log" 2>&1
+  }
+  local suite
+  for suite in "${calc_suites[@]}"; do
+    sanitize_suite "$suite" -- "${engine[@]}"
+  done
+  sanitize_suite test_hns_damage_oracle -- "${engine[@]}"
+  sanitize_suite test_native_fuzz_corpus -- "${reader[@]}" "${engine[@]}"
+  sanitize_suite test_pokemon_reader -- "${reader[@]}"
+  sanitize_suite test_memory_fixture -- "${reader[@]}" memory_fixture
+  sanitize_suite state_dump_replay -- "${reader[@]}" memory_fixture
+  sanitize_suite test_nds_readers -- "${nds[@]}"
+  sanitize_suite test_rowe_raw_decoder -- "${reader[@]}" memory_fixture
+  sanitize_suite test_rowe_identity_adapter -- rowe_raw_decoder rowe_identity_adapter
+  sanitize_suite test_native_memory_safety -- "${reader[@]}" "${host[@]}"
+  sanitize_suite test_gb_gbc_readers -- gb_gen1_reader gbc_gen2_reader
+  sanitize_suite test_core_options_rtc -- libretro_core_options libretro_rtc
+  sanitize_suite test_ra_bridge -- gba_memory_map ra_bridge "${rcheevos[@]}"
+  sanitize_suite runtime_battle_probe --selftest -- "${reader[@]}" "${host[@]}"
+  local i status
+  for i in "${!suites[@]}"; do
+    status=0
+    wait "${pids[$i]}" || status=$?
+    echo "-- ${suites[$i]}"
+    cat "$out/${suites[$i]}.log"
+    if [ "$status" -ne 0 ]; then
+      echo "error: ${suites[$i]} failed under sanitizers (exit $status)" >&2
+      failed=1
+    fi
+  done
+  [ "$failed" -eq 0 ] || return 1
+  echo "== sanitize-all: ${#suites[@]} suites clean =="
 }
 
 # H&S 2.0.5 differential damage oracle (issue #90). ROM-free and upstream-free: the committed golden
@@ -849,6 +1011,12 @@ proguard_jni_check() {
   python3 tools/ci/test_check_apk_assets_audit.py -v
 }
 
+a11y_check() {
+  echo "== companion UI accessibility invariants =="
+  python3 tools/ci/check_a11y_invariants.py
+  python3 -m unittest discover -s tools/ci -p 'test_check_a11y_invariants.py' -v
+}
+
 gradle_build() {
   native_core_packaging_check
   echo "== gradle assembleDebug =="
@@ -869,15 +1037,17 @@ gradle_release() {
 # regen_upstream_headers directly), the command vocabulary must not run.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 case "${1:-all}" in
-  test)         native_core_packaging_check; proguard_jni_check; community_manifest_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test ;;
+  test)         native_core_packaging_check; proguard_jni_check; community_manifest_check; a11y_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test ;;
   coverage-test) python3 tools/ci/check_hns_coverage_release.py; ./gradlew testDebugUnitTest --tests "com.dualdex.coverage.HnsCoverageTest" --tests "com.dualdex.battle.BattleConsoleTest.battleCoverage*" ;;
   fixture-test) fixture_test ;;
   rowe-test)    rowe_raw_test ;;
   rowe-sanitize) rowe_raw_test -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all ;;
+  sanitize-all) sanitize_all ;;
+  a11y-check)   a11y_check ;;
   source-check) source_check ;;
   build)        gradle_build ;;
-  all)          native_core_packaging_check; proguard_jni_check; community_manifest_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test; gradle_build ;;
+  all)          native_core_packaging_check; proguard_jni_check; community_manifest_check; a11y_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test; gradle_build ;;
   release)      gradle_release ;;
-  *)            echo "usage: $0 [test|fixture-test|rowe-test|rowe-sanitize|coverage-test|source-check|build|all|release]" >&2; exit 2 ;;
+  *)            echo "usage: $0 [test|fixture-test|rowe-test|rowe-sanitize|sanitize-all|a11y-check|coverage-test|source-check|build|all|release]" >&2; exit 2 ;;
 esac
 fi

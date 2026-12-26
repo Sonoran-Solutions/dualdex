@@ -254,11 +254,15 @@ class HnsPostBetaWave5Test {
         // The generic engine answers a fixed-damage move with one value, and may nest one list per hit.
         val vanilla = DamageCalculationRequest(attacker = CalcPokemonInput("Gengar"), defender = CalcPokemonInput("Snorlax"),
             move = CalcMoveInput("Night Shade"))
-        fun parsed(damage: String) = parseCalcResponseJson(vanilla,
-            """{"success":true,"damage":$damage,"range":[40,50],"minDamage":40,"maxDamage":50}""").range
-        assertEquals(listOf(50), parsed("[50]"))
-        assertEquals("a scalar falls back to the endpoints", listOf(40, 50), parsed("50"))
-        assertEquals("nested hits fall back to the endpoints", listOf(40, 50), parsed("[[20,25],[20,25]]"))
+        fun parsed(damage: String, min: String = "50", max: String = "50", range: String = "[50,50]") =
+            parseCalcResponseJson(vanilla,
+                """{"success":true,"damage":$damage,"range":$range,"minDamage":$min,"maxDamage":$max}""")
+        assertEquals(listOf(50), parsed("[50]").range)
+        assertEquals("a scalar falls back to the endpoints", listOf(50, 50), parsed("50").range)
+        assertFalse(parsed("[50]", "40", "50", "[40,50]").success)
+        val nested = parsed("[[20,25],[20,25]]", "[20,25]", "[20,25]", "[40,50]")
+        assertEquals("nested hits fall back to the endpoints", listOf(40, 50), nested.range)
+        assertTrue(nested.isPerHitOnly && nested.exactRolls.isEmpty())
         assertEquals("Damage Rolls (1): [50]",
             CalcResultPresentation.rollSummary(DamageCalculationResponse(success = true, range = listOf(50))))
     }

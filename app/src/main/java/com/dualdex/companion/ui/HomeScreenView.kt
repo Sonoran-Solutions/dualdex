@@ -66,7 +66,7 @@ class HomeScreenView(
     private val onRefreshRomsRequested: (() -> Unit)? = null,
     private val onPlayRomRequested: ((Uri, String) -> Unit)? = null,
     private val onOpenRomRequested: (() -> Unit)? = null
-) : LinearLayout(context) {
+) : LinearLayout(context), CompanionBackHandler {
 
     private sealed class InlineRowPanel {
         data class UnsupportedConfirm(val uriString: String) : InlineRowPanel()
@@ -684,6 +684,7 @@ class HomeScreenView(
             isFocusable = true
             isFocusableInTouchMode = false
             isClickable = true
+            tag = annotated.entry.uriString
             contentDescription = "$title, ${annotated.compatibilityBadge}. " +
                 if (choosingPatchBase) "Tap to use as the patch's base ROM." else "Tap to play, long-press for info and options."
             setOnClickListener {
@@ -744,7 +745,13 @@ class HomeScreenView(
             else -> DualDexTheme.Color.textSecondary
         }
         textCol.addView(TextView(context).apply {
-            text = badgeParts.joinToString(" · ")
+            // The symbol repeats what the badge colour says.
+            val trust = when (rom.status) {
+                RomCompatibilityStatus.VERIFIED -> SemanticBadges.Trust.VERIFIED.symbol + " "
+                RomCompatibilityStatus.RECOGNIZED_UNVERIFIED -> SemanticBadges.Trust.UNVERIFIED.symbol + " "
+                else -> ""
+            }
+            text = trust + badgeParts.joinToString(" · ")
             setTextColor(badgeColor)
             textSize = DualDexTheme.Type.compact
             typeface = Typeface.DEFAULT_BOLD
@@ -786,6 +793,15 @@ class HomeScreenView(
             contentDescription = null
         }, LayoutParams(context.dp(DualDexTheme.Spacing.major), LayoutParams.MATCH_PARENT))
         return row
+    }
+
+    override val hasBackStep: Boolean get() = activeRowPanel != null
+
+    override fun stepBack() {
+        val origin = activeRowPanel?.targetUriString ?: return
+        activeRowPanel = null
+        refilter()
+        romsContainer.findViewWithTag<View>(origin)?.requestFocus()
     }
 
     private fun buildInlineRowPanel(rom: RomItem, panel: InlineRowPanel): LinearLayout {

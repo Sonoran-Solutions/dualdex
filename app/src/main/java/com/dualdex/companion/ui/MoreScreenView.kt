@@ -75,7 +75,10 @@ class MoreScreenView(
         }
         inspector = DiagnosticsInspectorView(context, diagnosticsSession).also { content.addView(it) }
         describeDiagnosticsRow()
-        post { smoothScrollTo(0, diagnosticsRow.top) }
+        post {
+            if (MotionPolicy.shouldAnimate(context)) smoothScrollTo(0, diagnosticsRow.top)
+            else scrollTo(0, diagnosticsRow.top)
+        }
     }
 
     fun collapseDiagnostics() {
@@ -93,6 +96,7 @@ class MoreScreenView(
         setTextColor(DualDexTheme.Color.textPrimary)
         textSize = DualDexTheme.Type.screenTitle
         typeface = Typeface.DEFAULT_BOLD
+        isAccessibilityHeading = true
     }
 
     private fun description(value: String) = TextView(context).apply {
@@ -107,6 +111,7 @@ class MoreScreenView(
         setTextColor(DualDexTheme.Color.textSecondary)
         textSize = DualDexTheme.Type.meta
         typeface = Typeface.DEFAULT_BOLD
+        isAccessibilityHeading = true
         setPadding(0, 0, 0, context.dp(DualDexTheme.Spacing.compact))
     }
 

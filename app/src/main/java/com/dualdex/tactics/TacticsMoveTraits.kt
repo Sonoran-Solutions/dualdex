@@ -171,7 +171,9 @@ internal object TacticsMoveTraits {
     /** True when the listed type says nothing about super-effective coverage. */
     fun lacksListedTypeCoverage(move: MoveInfo): Boolean = key(move.name).let { it in TYPELESS || it in VARIABLE_TYPE }
 
-    fun hitCount(move: MoveInfo): Int = FIXED_HITS[key(move.name)] ?: 1
+    fun fixedHitCount(name: String): Int? = FIXED_HITS[key(name)]
+
+    fun hitCount(move: MoveInfo): Int = fixedHitCount(move.name) ?: 1
 
     fun alwaysCritical(move: MoveInfo): Boolean = key(move.name) in ALWAYS_CRITICAL
 

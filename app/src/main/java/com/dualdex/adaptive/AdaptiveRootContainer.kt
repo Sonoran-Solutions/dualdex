@@ -37,6 +37,7 @@ import com.dualdex.companion.ui.QuickPillAction
 import com.dualdex.companion.ui.readDisplaysOrNull
 import com.dualdex.emulator.CoreOwner
 import com.dualdex.emulator.EmulatorSurfaceView
+import com.dualdex.companion.ui.MotionPolicy
 import com.dualdex.emulator.GameFrameLayout
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.SaveStateManager
@@ -216,7 +217,12 @@ class AdaptiveRootContainer(
         setOnClickListener { if (sheetOpen) onToggle?.invoke() }
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
-    val localCompanionHost = FrameLayout(context).apply { isClickable = true }
+    // Keeps touches off the game below without being a control: a clickable host would take
+    // controller focus itself and read out as one unlabelled button.
+    val localCompanionHost = object : FrameLayout(context) {
+        @android.annotation.SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent) = true
+    }
     val floatingChromeLayer = FrameLayout(context)
     private fun pill(label: String, click: () -> Unit) = TextView(context).apply {
         text = label
@@ -524,7 +530,9 @@ class AdaptiveRootContainer(
         if (changed) stylePanel(mode)
         if (changed || toggled) {
             headerDrag = false
-            showPanel(layout, animate = !changed && mode.isModal && isLaidOut)
+            showPanel(
+                layout, animate = !changed && mode.isModal && isLaidOut && MotionPolicy.shouldAnimate(context)
+            )
         }
         if (toggled) {
             gamePaneHost.descendantFocusability = if (open) FOCUS_BLOCK_DESCENDANTS else FOCUS_AFTER_DESCENDANTS
@@ -598,10 +606,7 @@ class AdaptiveRootContainer(
         if (!backPreviewing) return
         backPreviewing = false
         if (!sheetOpen) return
-        cancelMotion()
-        val easing = DecelerateInterpolator()
-        overlayScrimView.animate().alpha(1f).setDuration(180).setInterpolator(easing)
-        localCompanionHost.animate().translationX(0f).translationY(0f).setDuration(180).setInterpolator(easing)
+        resolved?.let { showPanel(it, animate = MotionPolicy.shouldAnimate(context)) }
     }
 
     private fun showPanel(layout: ResolvedAdaptiveLayout, animate: Boolean) {

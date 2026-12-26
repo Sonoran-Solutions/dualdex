@@ -678,7 +678,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             shortcut = { settingsManager.companionToggleShortcut },
             onToggleCompanionOverlay = ::toggleCompanion,
             onDismissModalOverlay = { setSheetOpen(false) },
-            onDeviceDisconnected = ::releaseAllEmulationInputs
+            onDeviceDisconnected = ::releaseAllEmulationInputs,
+            onCompanionBack = { backTargetScreen()?.handleControllerBack() }
         )
     }
 

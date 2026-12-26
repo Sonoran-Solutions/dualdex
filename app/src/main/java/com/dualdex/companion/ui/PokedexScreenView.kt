@@ -76,7 +76,7 @@ internal object PokedexScreenFilter {
 class PokedexScreenView(
     context: Context,
     private val viewModel: CompanionViewModel
-) : LinearLayout(context) {
+) : LinearLayout(context), CompanionBackHandler {
 
     /** Crisp nearest-neighbor 32x32 pixel-art mini-icon renderer (`isFilterBitmap = false`). */
     private class PixelIconView(context: Context) : View(context) {
@@ -122,6 +122,7 @@ class PokedexScreenView(
     private var facetsExpanded = false
     private var spoilerSafe: Boolean = true
     private var selectedDexNum: Int? = null
+    private val detailFocus = DetailFocus()
     private var visibleLimit: Int = PAGE_SIZE
     private var lastRomShaForBitmaps: String? = null
     private var lastIconBindingGen: Long = -1L
@@ -150,6 +151,7 @@ class PokedexScreenView(
     private val headerActions: ChipFlowLayout
     private val filterRow: ChipFlowLayout
     private val counterSummary: TextView
+    private val counterText: LiveText
     private val progressMeter: SegmentedMeterView
     private val noticeBanner: TextView
     private val regionToggle: DualDexSegmentedControl
@@ -212,8 +214,8 @@ class PokedexScreenView(
             textSize = DualDexTheme.Type.meta
             typeface = DualDexTheme.Type.device
             setPadding(0, tight, 0, tight)
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
+        counterText = LiveText(counterSummary)
         headerCard.addView(counterSummary, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         progressMeter = SegmentedMeterView(context, segments = 24)
@@ -354,7 +356,7 @@ class PokedexScreenView(
         facetsExpanded = !facetsExpanded
         refreshUI()
         // The panel opens at the top of the scroll body, which may be scrolled away.
-        if (facetsExpanded) listScroll.post { listScroll.smoothScrollTo(0, facetPanel.top) }
+        if (facetsExpanded) listScroll.post { scrollToSection(facetPanel.top) }
     }
 
     /** Built once so controller focus survives list rebuilds. */
@@ -534,11 +536,11 @@ class PokedexScreenView(
             } else {
                 "Regional"
             }
-            counterSummary.text = "$dexScope · Seen $seenInView/$dexTotal · Caught $caughtInView/$dexTotal ($pct%)"
+            counterText.set("$dexScope · Seen $seenInView/$dexTotal · Caught $caughtInView/$dexTotal ($pct%)")
             progressMeter.setValue(caughtInView, dexTotal, DualDexTheme.Color.success)
             noticeBanner.visibility = View.GONE
         } else {
-            counterSummary.text = "Reference Pokédex · ${dexTotal} entries (${regionMode.label})"
+            counterText.set("Reference Pokédex · ${dexTotal} entries (${regionMode.label})")
             progressMeter.setValue(0, dexTotal, DualDexTheme.Color.accent)
             noticeBanner.text = when {
                 !render.hasActiveRom ->
@@ -688,8 +690,7 @@ class PokedexScreenView(
         topRow.addView(identityCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
         val closeBtn = DualDexComponents.smallButton(context, "Close") {
-            selectedDexNum = null
-            refreshUI()
+            stepBack()
         }.apply {
             contentDescription = "Close ${entry.displayName} details"
         }
@@ -849,6 +850,35 @@ class PokedexScreenView(
         }
     }
 
+    override val hasBackStep: Boolean get() = selectedDexNum != null
+
+    override fun stepBack() {
+        if (selectedDexNum == null) return
+        selectedDexNum = null
+        refreshUI()
+        val rows = listContainer.focusables()
+        detailFocus.closed(rows.focusKeys())?.let { rows[it].requestFocus() }
+    }
+
+    /** By touch the focus requests here and in [stepBack] are no-ops: these controls refuse touch focus. */
+    private fun openEntry(row: View, dexNum: Int) {
+        val origin = focusKeyOf(row, listContainer.focusables().indexOf(row))
+        selectedDexNum = dexNum
+        refreshUI()
+        val controls = detailCard.focusables()
+        detailFocus.opened(origin, controls.focusKeys())?.let { controls[it].requestFocus() }
+        // After the rebuilt detail card is laid out: it sits below the controls on short panes.
+        listScroll.post {
+            val target = if (controlsInScroll || facetsExpanded) detailCard.top else 0
+            scrollToSection(target)
+        }
+    }
+
+    private fun scrollToSection(target: Int) {
+        if (MotionPolicy.shouldAnimate(context)) listScroll.smoothScrollTo(0, target)
+        else listScroll.scrollTo(0, target)
+    }
+
     private fun buildEntryRow(
         entry: PokedexEntry,
         liveActive: Boolean,
@@ -868,6 +898,7 @@ class PokedexScreenView(
                 selected = selected
             )
             isSelected = selected
+            tag = entry.dexNum
             isFocusable = true
             isFocusableInTouchMode = false
             isClickable = true
@@ -881,12 +912,7 @@ class PokedexScreenView(
                     }
                 }
             }
-            setOnClickListener {
-                selectedDexNum = entry.dexNum
-                refreshUI()
-                // After the rebuilt detail card is laid out: it sits below the controls on short panes.
-                listScroll.post { listScroll.smoothScrollTo(0, if (controlsInScroll || facetsExpanded) detailCard.top else 0) }
-            }
+            setOnClickListener { openEntry(this, entry.dexNum) }
         }
 
         val iconView = PixelIconView(context).apply {

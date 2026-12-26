@@ -331,8 +331,12 @@ class KoPlannerAttackTest {
 
         // The engine assumes three hits of a move that may land only two, so its total proves no KO.
         val tripleKick = tile(106, "Triple Kick")
-        assertEquals(66 to 78, tripleKick.minDamage to tripleKick.maxDamage)
-        assertEquals("KO depends on the number of hits", tripleKick.koChanceText)
+        val assumed = engine("Hitmonlee", "Triple Kick", snorlaxHp = 60)
+        assertEquals(listOf(66, 78), assumed.range)
+        assertTrue(assumed.isPerHitOnly)
+        assertNull(KoPlannerAttack.of(assumed, "Triple Kick", pack, 1))
+        assertEquals(com.dualdex.battle.DamageConfidence.UNAVAILABLE, tripleKick.damageConfidence)
+        assertTrue(tripleKick.damageRange.isEmpty() && tripleKick.koChanceText.isNullOrBlank())
     }
 
     @Test

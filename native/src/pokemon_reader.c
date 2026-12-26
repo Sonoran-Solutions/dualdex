@@ -1945,6 +1945,8 @@ static uint8_t read_heuristic_player_party(
             }
         }
     }
+    if (!ewram) return 0;
+
     if (config->player_party_offset != 0 && config->player_party_offset + sizeof(RawGbaPokemon) <= ewram_size) {
         ParsedPokemon first_mon;
         const uint8_t* mon_ptr = ewram + config->player_party_offset;
@@ -1952,8 +1954,9 @@ static uint8_t read_heuristic_player_party(
             uint8_t valid_count = 0;
             out_snapshot->members[valid_count++] = first_mon;
             for (uint8_t i = 1; i < 6; i++) {
-                const uint8_t* p = ewram + config->player_party_offset + (i * sizeof(RawGbaPokemon));
-                if (parse_party_mon(p, config->storage_layout, &out_snapshot->members[valid_count])) {
+                const size_t next_off = (size_t)config->player_party_offset + (i * sizeof(RawGbaPokemon));
+                if (next_off + sizeof(RawGbaPokemon) > ewram_size) break;
+                if (parse_party_mon(ewram + next_off, config->storage_layout, &out_snapshot->members[valid_count])) {
                     valid_count++;
                 } else break;
             }
@@ -1974,7 +1977,6 @@ static uint8_t read_heuristic_player_party(
             }
         }
     }
-    if (!ewram) return 0;
 
     // 2. Try cached dynamically scanned offset
     if (s_cached_player_party_offset > 0 && s_cached_player_party_offset + sizeof(RawGbaPokemon) <= ewram_size) {
@@ -1984,8 +1986,9 @@ static uint8_t read_heuristic_player_party(
             uint8_t valid_count = 0;
             out_snapshot->members[valid_count++] = first_mon;
             for (uint8_t i = 1; i < 6; i++) {
-                const uint8_t* p = ewram + s_cached_player_party_offset + (i * sizeof(RawGbaPokemon));
-                if (parse_party_mon(p, config->storage_layout, &out_snapshot->members[valid_count])) {
+                const size_t next_off = (size_t)s_cached_player_party_offset + (i * sizeof(RawGbaPokemon));
+                if (next_off + sizeof(RawGbaPokemon) > ewram_size) break;
+                if (parse_party_mon(ewram + next_off, config->storage_layout, &out_snapshot->members[valid_count])) {
                     valid_count++;
                 } else break;
             }
@@ -4157,7 +4160,8 @@ bool pokemon_read_battle_stat_stages(
     // CFRU ROMs. The H&S runtime ABI reader also deliberately remains unavailable for CFRU
     // (including type3).
     if (uses_captured_battle_modes(config)) return false;
-    if (!ewram || !config_is_usable(config) || config->battle_mons_offset == 0 ||
+    if (!ewram || !out_stages || battler_index >= DUALDEX_MAX_BATTLERS ||
+        !config_is_usable(config) || config->battle_mons_offset == 0 ||
         config->battle_mons_offset + ((size_t)(battler_index + 1) * config->battle_mons_size) > ewram_size) {
         return false;
     }

@@ -1,6 +1,5 @@
 package com.dualdex.companion.ui
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -195,7 +194,7 @@ class PartySlotView(context: Context) : View(context) {
     }
 
     private fun shouldBob(): Boolean {
-        return isAttachedToWindow && PartySlotModel.shouldAnimate(state, ValueAnimator.areAnimatorsEnabled())
+        return isAttachedToWindow && PartySlotModel.shouldAnimate(state, MotionPolicy.shouldAnimate(context))
     }
 
     override fun onDraw(canvas: Canvas) {

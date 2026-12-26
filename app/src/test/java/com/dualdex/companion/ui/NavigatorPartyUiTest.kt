@@ -213,11 +213,11 @@ class NavigatorPartyUiTest {
     fun accessibilityLabelsUseFullWordsNotColour() {
         assertEquals("Party slot 3, empty", PartySlotModel.accessibilityLabel(2, null))
         assertEquals(
-            "Party slot 1, LEET, level 74, HP 0 of 210, fainted, selected",
+            "Party slot 1, LEET, level 74, HP 0 of 210, 0 percent, fainted, selected",
             PartySlotModel.accessibilityLabel(0, state(name = "LEET", level = 74, hp = 0, max = 210, status = "FNT", selected = true))
         )
         assertEquals(
-            "Party slot 2, Mon, level 50, HP 10 of 100, status PSN",
+            "Party slot 2, Mon, level 50, HP 10 of 100, 10 percent, Status: Poisoned",
             PartySlotModel.accessibilityLabel(1, state(hp = 10, status = "PSN"))
         )
     }
@@ -265,6 +265,22 @@ class NavigatorPartyUiTest {
         egg: Boolean = false,
         selected: Boolean = false,
     ) = PartySlotState(name, level, hp, max, status, null, false, egg, selected)
+
+    @Test
+    fun classicTilesSpeakTheirSlotSoTwinsStayDistinct() {
+        val spoken = (0 until 6).map { PartySlotModel.classicAccessibilityLabel(it, mon(), "Zubat") }
+        assertEquals(6, spoken.toSet().size)
+        spoken.forEachIndexed { index, label -> assertTrue(label, label.startsWith("Party member ${index + 1}, Zubat, level ")) }
+        assertTrue(spoken[0], spoken[0].endsWith("HP 100 of 100, 100 percent"))
+        assertTrue(PartySlotModel.classicAccessibilityLabel(1, mon(status = 1L shl 6), "Zubat").endsWith(", Status: Paralyzed"))
+        assertTrue(PartySlotModel.classicAccessibilityLabel(1, mon(hp = 0), "Zubat").endsWith(", fainted"))
+    }
+
+    @Test
+    fun classicEggsSpeakNeitherLevelNorHpNorSpecies() {
+        val egg = PartySlotModel.classicAccessibilityLabel(3, mon(hp = 0, status = 1L shl 6, egg = true), "Togepi")
+        assertEquals("Party member 4, Egg", egg)
+    }
 
     private fun mon(hp: Int = 100, status: Long = 0L, egg: Boolean = false) = ParsedPokemon(
         isValid = true, isEmpty = false, pid = 1L, tid = 2, sid = 3, nickname = "Mon", otName = "OT",

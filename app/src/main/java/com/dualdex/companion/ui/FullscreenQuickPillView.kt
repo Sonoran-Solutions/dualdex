@@ -223,7 +223,7 @@ class FullscreenQuickPillView(
         val x = (spot.left - left).toFloat()
         val y = (spot.top - top).toFloat()
         animate().cancel()
-        if (animate) {
+        if (animate && MotionPolicy.shouldAnimate(context)) {
             animate().translationX(x).translationY(y).setDuration(SNAP_MS)
         } else {
             translationX = x

@@ -626,6 +626,13 @@ data class DamageCalculationResponse(
 ) {
     /** [damageRolls] when they are a real distribution; endpoints must never be weighted as one. */
     val exactRolls: List<Int> get() = if (rollsAreEndpointsOnly) emptyList() else damageRolls
+
+    /**
+     * True when the engine described each hit of a multi-hit move separately. [minDamage] and [maxDamage]
+     * are then not the move's damage, and [range] sums a hit count the engine assumed: show neither.
+     */
+    val isPerHitOnly: Boolean
+        get() = range.isNotEmpty() && (range.first() != minDamage || range.last() != maxDamage)
 }
 
 data class RepeatedStrikeTotal(

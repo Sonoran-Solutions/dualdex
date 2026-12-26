@@ -243,6 +243,7 @@ object DualDexComponents {
         textSize = DualDexTheme.Type.screenTitle
         typeface = Typeface.DEFAULT_BOLD
         includeFontPadding = false
+        isAccessibilityHeading = true
     }
 
     fun sectionTitle(context: Context, text: CharSequence): TextView = TextView(context).apply {
@@ -251,6 +252,7 @@ object DualDexComponents {
         textSize = DualDexTheme.Type.sectionTitle
         typeface = Typeface.DEFAULT_BOLD
         includeFontPadding = false
+        isAccessibilityHeading = true
     }
 
     fun divider(context: Context): View = View(context).apply {
@@ -316,7 +318,7 @@ object DualDexComponents {
         isFocusable = true
         isFocusableInTouchMode = false
         isClickable = onClick != null
-        contentDescription = title
+        contentDescription = "$title, $subtitle"
         onClick?.let { setOnClickListener { it() } }
 
         addView(LinearLayout(context).apply {
@@ -376,6 +378,8 @@ object DualDexComponents {
             bar.progressTintList = ColorStateList.valueOf(color)
             bar.tag = color
         }
+        val description = AccessibilityHelpers.hpDescription(current, maximum)
+        if (bar.contentDescription != description) bar.contentDescription = description
     }
 
     fun hpColor(current: Int, maximum: Int): Int {
@@ -459,9 +463,40 @@ object DualDexComponents {
         return StateListDrawable().apply {
             addState(intArrayOf(-android.R.attr.state_enabled), roundedDrawable(context, colors.disabled, DualDexTheme.Radius.control, DualDexTheme.Color.border))
             addState(intArrayOf(android.R.attr.state_pressed), roundedDrawable(context, colors.pressed, DualDexTheme.Radius.control, colors.stroke))
-            addState(intArrayOf(android.R.attr.state_focused), roundedDrawable(context, colors.focused, DualDexTheme.Radius.control, DualDexTheme.Color.focusRing, DualDexTheme.Control.focusStroke))
+            addState(intArrayOf(android.R.attr.state_focused), focusedDrawable(context, colors.focused))
             addState(intArrayOf(android.R.attr.state_selected), roundedDrawable(context, colors.selected, DualDexTheme.Radius.control, DualDexTheme.Color.accent, DualDexTheme.Control.defaultStroke))
             addState(intArrayOf(), roundedDrawable(context, if (selected) colors.selected else colors.normal, DualDexTheme.Radius.control, colors.stroke))
+        }
+    }
+
+    /**
+     * Controller focus: a bright ring with a dark inner line. The line keeps the ring visible on
+     * fills of similar brightness (accent and danger buttons, coloured type chips).
+     */
+    private fun focusedDrawable(context: Context, fill: Int): Drawable {
+        val radius = DualDexTheme.Radius.control
+        val ring = context.dp(DualDexTheme.Control.focusRing)
+        val line = ring + context.dp(DualDexTheme.Control.defaultStroke).coerceAtLeast(1)
+        return LayerDrawable(arrayOf(
+            roundedDrawable(context, DualDexTheme.Color.focusRing, radius),
+            roundedDrawable(context, DualDexTheme.Color.background, radius),
+            roundedDrawable(context, fill, radius)
+        )).apply {
+            setLayerInset(1, ring, ring, ring, ring)
+            setLayerInset(2, line, line, line, line)
+        }
+    }
+
+    /** The same focus ring as an overlay, for controls that keep their own background. */
+    fun applyFocusRing(view: View) {
+        val context = view.context
+        val radius = DualDexTheme.Radius.control
+        val ring = context.dp(DualDexTheme.Control.focusRing)
+        view.foreground = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), LayerDrawable(arrayOf(
+                roundedDrawable(context, DualDexTheme.Color.transparent, radius, DualDexTheme.Color.focusRing, DualDexTheme.Control.focusRing),
+                roundedDrawable(context, DualDexTheme.Color.transparent, radius, DualDexTheme.Color.background)
+            )).apply { setLayerInset(1, ring, ring, ring, ring) })
         }
     }
 
@@ -575,7 +610,7 @@ object DualDexComponents {
             gravity = Gravity.CENTER
             includeFontPadding = false
             isSingleLine = true
-            contentDescription = style.fullName
+            contentDescription = AccessibilityHelpers.statusDescription(label)
             background = PixelStatusPillDrawable(style, pSize)
             setPadding(
                 context.dp(DualDexTheme.Spacing.compact),
@@ -591,7 +626,7 @@ object DualDexComponents {
         val style = PixelStatusPalette.forLabel(label)
         if (pill.text != style.code) pill.text = style.code
         pill.setTextColor(style.textColor)
-        pill.contentDescription = style.fullName
+        pill.contentDescription = AccessibilityHelpers.statusDescription(label)
         (pill.background as? PixelStatusPillDrawable)?.setStatusStyle(style)
     }
 
@@ -627,7 +662,7 @@ object DualDexComponents {
                 text = title,
                 textSizeSp = DualDexTheme.Type.meta,
                 color = accentColor
-            ),
+            ).apply { isAccessibilityHeading = true },
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
         addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))

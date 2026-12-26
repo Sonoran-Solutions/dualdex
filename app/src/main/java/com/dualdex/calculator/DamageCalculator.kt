@@ -7,6 +7,7 @@ import com.dualdex.champions.ChampionsBundleResponse
 import com.dualdex.companion.modern.ModernConsoleCatalog
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.hns.Hns205SpeciesMechanics
+import com.dualdex.tactics.TacticsMoveTraits
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -177,6 +178,13 @@ internal fun expectedAddonDisplayMetadata(request: DamageCalculationRequest): Ad
     else -> null
 }
 
+/** [value] as a non-empty list of non-negative integers, or null when it is anything else. */
+private fun rollsOrNull(value: Any?): List<Int>? {
+    val array = value as? JSONArray ?: return null
+    return List(array.length()) { (array.opt(it) as? Int)?.takeIf { roll -> roll >= 0 } ?: return null }
+        .takeIf { it.isNotEmpty() }
+}
+
 /** Parses the engine response without loading JNI, shared by production and JVM regressions. */
 internal fun parseCalcResponseJson(
     request: DamageCalculationRequest,
@@ -189,12 +197,11 @@ internal fun parseCalcResponseJson(
     val isAddon = isUnbound || isExpansionTierB
     val isTierB = isExpansionTierB ||
         (isUnbound && CalcLimitation.TIER_B_ESTIMATED_ENGINE in request.preparationLimitations)
-    val invalidResultError = if (isUnbound) "Invalid Unbound calculator result" else "Invalid addon calculator result"
-    val invalidRollError = if (isUnbound) "Invalid Unbound damage roll" else "Invalid addon damage roll"
-    val resObj = if (isAddon) {
-        runCatching { JSONObject(resJsonStr) }.getOrNull()
-            ?: return DamageCalculationResponse(success = false, error = invalidResultError)
-    } else JSONObject(resJsonStr)
+    val engine = if (isUnbound) "Unbound " else if (isExpansionTierB) "addon " else ""
+    val invalidResultError = "Invalid ${engine}calculator result"
+    val invalidRollError = "Invalid ${engine}damage roll"
+    val resObj = runCatching { JSONObject(resJsonStr) }.getOrNull()
+        ?: return DamageCalculationResponse(success = false, error = invalidResultError)
     val success = if (isAddon) resObj.opt("success") == true else resObj.optBoolean("success", false)
     if (!success) {
         return DamageCalculationResponse(
@@ -203,35 +210,72 @@ internal fun parseCalcResponseJson(
         )
     }
 
-    // A multi-hit response has one row of rolls per hit; the totals are in `range`.
+    // Validate the two wire endpoints independently of the full distribution used by the planner.
+    val damage = resObj.opt("damage")
+    val endpoints = rollsOrNull(resObj.opt("range"))
+    val repeated = HnsRepeatedStrikeAuthority.isFamily(request)
     val isMatrix = !isAddon && (resObj.opt("minDamage") is JSONArray || resObj.opt("maxDamage") is JSONArray ||
-        resObj.optJSONArray("damage")?.let { rows -> (0 until rows.length()).any { rows.opt(it) is JSONArray } } == true)
-    val (minDamage, maxDamage) = if (isMatrix) {
-        multiHitTotals(resObj) ?: return DamageCalculationResponse(success = false, error = "Invalid multi-hit damage")
-    } else resObj.optInt("minDamage", 0) to resObj.optInt("maxDamage", 0)
-
-    // `damage` lists every roll (16, or Psywave's 101); `range` is only its two endpoints. The generic
-    // engine can also answer with a scalar or with one array per hit, which are not a flat roll list.
-    val damageArray = resObj.optJSONArray("damage")
-        ?.takeIf { rolls -> isAddon || (0 until rolls.length()).none { rolls.opt(it) !is Int } }
-    val rangeArray = damageArray ?: (if (isAddon) null else resObj.optJSONArray("range")) ?: JSONArray()
-    val rangeList = mutableListOf<Int>()
-    for (i in 0 until rangeArray.length()) {
-        if (isAddon) {
-            val roll = rangeArray.opt(i) as? Int
-                ?: return DamageCalculationResponse(success = false, error = invalidRollError)
-            rangeList.add(roll)
-        } else {
-            rangeList.add(rangeArray.getInt(i))
+        (damage is JSONArray && (0 until damage.length()).any { damage.opt(it) is JSONArray }))
+    var minDamage = resObj.opt("minDamage") as? Int ?: 0
+    var maxDamage = resObj.opt("maxDamage") as? Int ?: 0
+    val reportedRolls = when {
+        repeated -> {
+            if (resObj.optJSONArray("range")?.length() != 0 || resObj.optJSONArray("damage")?.length() != 0 ||
+                resObj.opt("minDamage") !is Int || resObj.opt("maxDamage") !is Int || minDamage !in 0..maxDamage
+            ) return DamageCalculationResponse(success = false, error = invalidResultError)
+            emptyList()
         }
+        isMatrix -> {
+            val fixedHits = TacticsMoveTraits.fixedHitCount(request.move.name)
+            val matrix = damage as? JSONArray
+            val hits = matrix?.let { rows -> List(rows.length()) { rollsOrNull(rows.opt(it)).orEmpty() } }.orEmpty()
+            val fixed = fixedHits != null && fixedHits == hits.size
+            fun matches(key: String, hit: List<Int>, total: Int) =
+                rollsOrNull(resObj.opt(key)) == hit || (fixed && resObj.opt(key) == total)
+            if (hits.isEmpty() || hits.any { it.isEmpty() } || endpoints?.size != 2 ||
+                endpoints[0].toLong() != hits.sumOf { it.min().toLong() } ||
+                endpoints[1].toLong() != hits.sumOf { it.max().toLong() } ||
+                !matches("minDamage", hits.first(), endpoints[0]) || !matches("maxDamage", hits.last(), endpoints[1])
+            ) return DamageCalculationResponse(success = false, error = "Invalid multi-hit damage")
+            // Only a known, fixed count makes the engine's assumed total usable.
+            minDamage = if (fixed) endpoints[0] else 0
+            maxDamage = if (fixed) endpoints[1] else 0
+            emptyList()
+        }
+        isAddon -> rollsOrNull(damage) ?: return DamageCalculationResponse(success = false, error = invalidRollError)
+        else -> {
+            if (endpoints?.size != 2 || resObj.opt("minDamage") !is Int || resObj.opt("maxDamage") !is Int ||
+                minDamage !in 0..maxDamage
+            ) return DamageCalculationResponse(success = false, error = invalidResultError)
+            // Legacy readers may supply just the endpoints or one fixed value.
+            val rolls = when (damage) {
+                null -> null
+                is Int -> listOf(damage)
+                else -> rollsOrNull(damage) ?: return DamageCalculationResponse(success = false, error = invalidRollError)
+            }
+            if (rolls != null && (minDamage != rolls.min() || maxDamage != rolls.max()))
+                return DamageCalculationResponse(success = false, error = invalidResultError)
+            if (endpoints == listOf(minDamage, maxDamage)) rolls
+            else {
+                // Fixed damage once per hit (Parental Bond Seismic Toss). No total distribution.
+                if (rolls == null || rolls.size !in 2..15 || minDamage != maxDamage ||
+                    endpoints.any { it.toLong() != minDamage.toLong() * rolls.size }
+                ) return DamageCalculationResponse(success = false, error = invalidResultError)
+                emptyList()
+            }
+        }
+    }
+    val rangeList = when {
+        repeated -> emptyList()
+        damage is Int || reportedRolls.isNullOrEmpty() -> endpoints.orEmpty()
+        else -> reportedRolls
     }
     var validatedExpansionEffectiveness: Double? = null
     if (isAddon) {
-        val endpoints = resObj.optJSONArray("range")
         val min = resObj.opt("minDamage") as? Int
         val max = resObj.opt("maxDamage") as? Int
         if (resObj.opt("typeSystem") != request.typeSystem || min == null || max == null ||
-            endpoints == null || endpoints.length() != 2 || endpoints.opt(0) != min || endpoints.opt(1) != max ||
+            endpoints != listOf(min, max) ||
             !validUnboundRolls(rangeList, min, max)
         ) return DamageCalculationResponse(success = false, error = invalidResultError)
 
@@ -281,13 +325,10 @@ internal fun parseCalcResponseJson(
         }
     }
 
-    // `range` holds only [min, max] outside the addon engines; the distribution is in `damage`.
-    val reportedRolls = if (isAddon) rangeList else parseDamageRolls(resObj.opt("damage"))
-
     val sequence = parseRepeatedStrikeResult(resObj)
     val hnsMoveId = if (request.typeSystem == "hns_2_0_5")
         com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id else null
-    if (HnsRepeatedStrikeAuthority.isFamily(request) && sequence == null)
+    if (repeated != (sequence != null))
         return DamageCalculationResponse(success = false, error = "Repeated-strike result missing or malformed")
     val semiPreview = request.typeSystem == "hns_2_0_5" &&
         hnsMoveId in com.dualdex.pokemon.hns.Hns205MoveEffects.semiInvulnerablePreviewMoveIds
@@ -332,39 +373,6 @@ internal fun parseCalcResponseJson(
             )
         } else null
     )
-}
-
-/**
- * The `range` of a per-hit roll matrix, or null unless it is exactly the sum of every hit's lowest and
- * highest roll. `minDamage` and `maxDamage` must each be that same total, or the first and last hit's
- * rolls, which the shipped bundle reports there.
- */
-private fun multiHitTotals(response: JSONObject): Pair<Int, Int>? {
-    fun ints(array: JSONArray?): List<Int>? =
-        array?.let { a -> (0 until a.length()).map { a.opt(it) as? Int ?: return null } }
-    val range = ints(response.optJSONArray("range"))?.takeIf { it.size == 2 } ?: return null
-    val matrix = response.optJSONArray("damage") ?: return null
-    val hits = (0 until matrix.length()).map { hit ->
-        ints(matrix.optJSONArray(hit))?.takeIf { rolls -> rolls.isNotEmpty() && rolls.all { it >= 0 } } ?: return null
-    }
-    val totals = hits.sumOf { it.min().toLong() } to hits.sumOf { it.max().toLong() }
-    if (hits.isEmpty() || totals != range[0].toLong() to range[1].toLong()) return null
-    fun agrees(endpoint: Any?, total: Int, hit: List<Int>) =
-        if (endpoint is JSONArray) ints(endpoint) == hit else endpoint == total
-    return (range[0] to range[1]).takeIf {
-        agrees(response.opt("minDamage"), range[0], hits.first()) && agrees(response.opt("maxDamage"), range[1], hits.last())
-    }
-}
-
-/**
- * The engine's `damage`: an array of rolls or one fixed value. Null when it is absent. A multi-hit
- * matrix or a malformed entry gives an empty list, because no single-hit distribution exists.
- */
-private fun parseDamageRolls(damage: Any?): List<Int>? = when (damage) {
-    null, JSONObject.NULL -> null
-    is JSONArray -> (0 until damage.length()).map { (damage.opt(it) as? Int)?.takeIf { roll -> roll >= 0 } }
-        .let { rolls -> if (null in rolls) emptyList() else rolls.filterNotNull() }
-    else -> listOfNotNull((damage as? Int)?.takeIf { it >= 0 })
 }
 
 /**

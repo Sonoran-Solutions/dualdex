@@ -52,7 +52,7 @@ class PartySlotModelTest {
         )
         assertFalse(legacyState.isFallenNuzlocke)
         assertEquals(
-            "Party slot 1, Mudkip, level 5, HP 20 of 20",
+            "Party slot 1, Mudkip, level 5, HP 20 of 20, 100 percent",
             PartySlotModel.accessibilityLabel(0, legacyState)
         )
     }
@@ -78,7 +78,7 @@ class PartySlotModelTest {
             isFallenNuzlocke = true
         )
         assertEquals(
-            "Party slot 2, Sparky, level 18, HP 45 of 45, fallen (Nuzlocke)",
+            "Party slot 2, Sparky, level 18, HP 45 of 45, 100 percent, fallen (Nuzlocke)",
             PartySlotModel.accessibilityLabel(1, fallenHealed)
         )
 
@@ -92,7 +92,7 @@ class PartySlotModelTest {
             isFallenNuzlocke = true
         )
         assertEquals(
-            "Party slot 1, Sparky, level 18, HP 0 of 45, fainted, fallen (Nuzlocke), selected",
+            "Party slot 1, Sparky, level 18, HP 0 of 45, 0 percent, fainted, fallen (Nuzlocke), selected",
             PartySlotModel.accessibilityLabel(0, fallenFaintedSelected)
         )
 
@@ -111,7 +111,7 @@ class PartySlotModelTest {
         assertTrue(lead.isActiveLead)
         assertNotEquals(nonLead, lead)
         assertEquals(
-            "Party slot 1, Swampert, level 36, HP 120 of 120, active lead",
+            "Party slot 1, Swampert, level 36, HP 120 of 120, 100 percent, active lead",
             PartySlotModel.accessibilityLabel(0, lead)
         )
         val leadEgg = slotState(isEgg = true, selected = true, isActiveLead = true)

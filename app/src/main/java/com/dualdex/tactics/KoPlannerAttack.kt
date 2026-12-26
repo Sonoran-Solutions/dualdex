@@ -32,7 +32,7 @@ data class KoPlannerAttack(
 
         /** Null when the calculator gave no damage or no exact rolls to plan with. A null [pp] is unknown. */
         fun of(response: DamageCalculationResponse, moveName: String, pack: GameDataPack, pp: Int?): KoPlannerAttack? {
-            if (!response.success || response.maxDamage <= 0) return null
+            if (!response.success || response.isPerHitOnly || response.maxDamage <= 0) return null
             return create(
                 name = response.moveName.ifBlank { moveName },
                 moveId = pack.getMoveByName(moveName)?.id,

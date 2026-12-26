@@ -745,7 +745,6 @@ class CalcTabScreenView(
                 setPadding(compact, tight, compact, tight)
                 background = chipBackground(selected = true)
                 isClickable = true
-                isFocusable = true
                 setOnClickListener {
                     viewModel.clearPcBoxCalcAttacker()
                     refreshUI()
@@ -753,6 +752,7 @@ class CalcTabScreenView(
             }
             val boxSpecies = boxedSlot.nationalDex?.let { SpeciesDatabase.get(it).name } ?: "Species #${boxedSlot.pokemon.species}"
             val boxLabel = if (boxedSlot.pokemon.nickname.isNotBlank()) boxedSlot.pokemon.nickname else boxSpecies
+            AccessibilityHelpers.makeControl(boxChip, "PC Box attacker $boxLabel. Clear")
             boxChip.addView(TextView(context).apply {
                 text = "PC: $boxLabel (Est. Lv.${boxedSlot.estimatedLevel ?: "?"})"
                 setTextColor(DualDexTheme.Color.textPrimary)
@@ -774,7 +774,8 @@ class CalcTabScreenView(
                 val monName = if (mon.nickname.isNotBlank()) mon.nickname else dataPack.resolveSpeciesByRomSpeciesId(mon.species).name
                 addAttackerChip(
                     title = "$monName (Lv.${mon.level})",
-                    detail = "${mon.currentHp}/${mon.maxHp} HP",
+                    detail = "${SemanticBadges.hpText(mon.currentHp, mon.maxHp)} HP",
+                    description = "Attacker $monName, level ${mon.level}, ${AccessibilityHelpers.hpDescription(mon.currentHp, mon.maxHp)}",
                     detailColor = if (mon.maxHp <= 0) DualDexTheme.Color.textDisabled
                     else DualDexComponents.hpColor(mon.currentHp, mon.maxHp),
                     selected = isSelected
@@ -871,7 +872,8 @@ class CalcTabScreenView(
     }
 
     private fun addAttackerChip(
-        title: String, detail: String, detailColor: Int, selected: Boolean, onSelect: () -> Unit
+        title: String, detail: String, detailColor: Int, selected: Boolean,
+        description: String = "Attacker $title, $detail", onSelect: () -> Unit
     ) {
         val chip = LinearLayout(context).apply {
             orientation = VERTICAL
@@ -880,7 +882,8 @@ class CalcTabScreenView(
             setPadding(compact, tight, compact, tight)
             background = chipBackground(selected)
             isClickable = true
-            isFocusable = true
+            isSelected = selected
+            AccessibilityHelpers.makeControl(this, description)
             setOnClickListener { onSelect() }
         }
         chip.addView(TextView(context).apply {
@@ -924,7 +927,7 @@ class CalcTabScreenView(
                     if (isSelected) DualDexTheme.Color.textPrimary else DualDexTheme.Color.border
                 )
                 isClickable = true
-                isFocusable = true
+                this.isSelected = isSelected
                 setOnClickListener {
                     selectedMoveName = moveInfo.name
                     refreshUI()
@@ -945,6 +948,7 @@ class CalcTabScreenView(
                 textSize = 10.5f
                 setTextColor(if (isSelected) DualDexTheme.Color.onAccent else DualDexTheme.Color.textSecondary)
             }
+            AccessibilityHelpers.makeControl(moveBtn, "Move ${moveInfo.name}, ${subtitleView.text.toString().replace("•", ",")}")
             moveBtn.addView(titleView)
             moveBtn.addView(subtitleView)
 
@@ -1095,6 +1099,10 @@ class CalcTabScreenView(
             val result = CalcAuthorizedExecution.calculate(verdict) { DamageCalculator.calculate(it) }
             if (!result.success) {
                 resultTextView.text = "Damage unavailable · ${result.error ?: "calculation failed"}"
+                return
+            }
+            if (result.isPerHitOnly) {
+                resultTextView.text = "$headline\n\nMulti-hit total damage is not modelled for $selectedMoveName"
                 return
             }
             whatIfRangeLine(bound.label, result.minDamage, result.maxDamage, result.defenderMaxHP)
@@ -1272,17 +1280,11 @@ class CalcTabScreenView(
         )
 
         if (res.success) {
-            val rangeStr = if (res.range.isNotEmpty()) "${res.minDamage} - ${res.maxDamage} HP" else "N/A"
-            val koText = if (res.koChanceText.isNotBlank()) "\nKO Chance: ${res.koChanceText}" else ""
-            val critText = CalcResultPresentation.criticalHitSuffix(authorised.request)
-            val fieldText = CalcLiveFieldResolver.formatAuthorizedFieldSuffix(authorised.request.field)
-
-            resultTextView.text = "${presentation.headline}\n\n" +
-                    "${res.damageScope?.let { "$it\n" } ?: ""}${res.desc}$critText$fieldText\n\n" +
-                    (res.repeatedStrike?.let { "${it.presentation}\n${it.assumptions.joinToString("; ")}\n" } ?: "Damage Range: $rangeStr\n") +
-                    "Move: ${res.moveName} (${res.moveType} ${res.moveCategory}, ${res.movePower} Power)\n" +
-                    "${CalcResultPresentation.defenderMaxHpLine(res)}$koText\n\n" +
-                    CalcResultPresentation.rollsLine(res)
+            resultTextView.text = presentation.resultText(
+                response = res,
+                isCrit = authorised.request.move.isCrit,
+                fieldSuffix = CalcLiveFieldResolver.formatAuthorizedFieldSuffix(authorised.request.field)
+            )
         } else {
             resultTextView.text = if (res.error == CalcAuthorizedExecution.ECHO_FAILURE) {
                 "Damage unavailable · ${res.error}"
@@ -1309,7 +1311,7 @@ class CalcTabScreenView(
                 visibleStatus = KoPlannerAssumptions.visibleStatus(
                     com.dualdex.battle.StatusConditionDecoder.decode(enemyMon?.statusCondition ?: 0L)
                 ),
-                rollsAreCritical = isCrit,
+                rollsAreCritical = authorised.request.move.isCrit,
                 rollsAreEstimated = authorised.verdict.support != CalcSupport.VERIFIED
             )
             critRollsProvider = {

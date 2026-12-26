@@ -539,7 +539,8 @@ class DiagnosticsFormatterTest {
             "r=login2&u=canary&p=canary&t=canary",
             "mail first.canary+tag@sub.example.co.uk now",
             "canary@localhost",
-            "key AbCd1234canaryEfGh5678IjKl90"
+            "key AbCd1234canaryEfGh5678IjKl90",
+            "tok_live_51canary1234567890abcdef"
         )
         for (input in inputs) {
             val output = DiagnosticsFormatter.redact(input)

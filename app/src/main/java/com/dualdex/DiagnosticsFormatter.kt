@@ -97,8 +97,14 @@ object DiagnosticsFormatter {
         // ROM, patch, and save file names, which can carry a personal name.
         Regex("(?i)[^\\r\\n:*\"|]*\\.(?:gba|agb|gbc?|sgb|nds|sav|srm|state|ss\\d|zip|bps|ups)\\b") to REDACTED,
         Regex("[^\\s@<>\"'()|]+@[^\\s@<>\"'()|]+") to REDACTED,
-        // Unlabelled opaque keys. Pure-hex runs (commit, short ROM hash) are kept.
-        Regex("(?<![\\w-])(?![0-9a-fA-F]+(?![\\w-]))(?=[\\w-]*[0-9])(?=[\\w-]*[A-Za-z])[\\w-]{24,}") to REDACTED
+        // Unlabelled opaque keys. Pure-hex runs (commit, short ROM hash) and multi-word lowercase
+        // snake_case identifiers (e.g. bundled profile IDs like nds_blaze_black2_volt_white2_redux)
+        // are kept; prefixed/high-entropy keys (sk_live_..., ghp_..., mixed-case) stay redacted.
+        Regex(
+            "(?<![\\w-])(?![0-9a-fA-F]+(?![\\w-]))" +
+                "(?!(?:[a-z]{2,11}[0-9]?_){2,}[a-z]{2,11}[0-9]?(?![\\w-]))" +
+                "(?=[\\w-]*[0-9])(?=[\\w-]*[A-Za-z])[\\w-]{24,}"
+        ) to REDACTED
     )
 
     /**

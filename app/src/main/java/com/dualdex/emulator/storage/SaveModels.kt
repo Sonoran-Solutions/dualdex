@@ -1,5 +1,6 @@
 package com.dualdex.emulator.storage
 
+import com.dualdex.json.JsonDepthGuard
 import org.json.JSONObject
 
 enum class MirrorStatus {

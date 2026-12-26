@@ -4,6 +4,21 @@ DualDex is an Android emulator with a live Pokémon companion. One app process r
 
 It was built first for the AYN Thor. The layout engine now also covers phones, tablets, foldables and external monitors, though hardware acceptance for those is still open (see [README.md](README.md#adaptive-layouts-dual-screen-and-single-screen)).
 
+---
+
+## 0. Gradle Modules
+
+| Module | Role |
+|---|---|
+| `:core-domain` | Plain Kotlin/JVM domain code with no Android references |
+| `:core-calc` | QuickJS damage calculator library (`libdualdex_calc.so`) for `:app-champions` |
+| `:app` | The DualDex emulator and companion described below |
+| `:app-champions` | Offline, permission-free DualDex Champions shell for Google Play |
+
+See [docs/PACKAGING_SPLIT_PREP.md](docs/PACKAGING_SPLIT_PREP.md) §0 for what each module contains today.
+
+---
+
 ## 1. Components and data flow
 
 ```mermaid

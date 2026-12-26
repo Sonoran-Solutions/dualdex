@@ -29,6 +29,7 @@ import com.dualdex.pokemon.LiveBattlerStatus
 import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.declaredAbility
 import com.dualdex.pokemon.hns.BattlerRuntimeObservation
 import com.dualdex.pokemon.hns.HnsBattlerRuntimeState
 import com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus

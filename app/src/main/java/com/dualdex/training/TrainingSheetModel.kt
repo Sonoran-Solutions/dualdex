@@ -3,6 +3,7 @@ package com.dualdex.training
 import com.dualdex.pokemon.DeclaredAbility
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.ParsedPokemon
+import com.dualdex.pokemon.declaredAbility
 
 enum class SheetTone { NORMAL, MUTED, GOOD, WARNING }
 

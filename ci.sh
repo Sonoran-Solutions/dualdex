@@ -14,7 +14,8 @@
 #                    # (committed corpus, ROM-free) + data-pack generator tests
 #                    # + Unbound host damage oracle integrity and JS parity (ROM-free)
 #                    # + Unbound species-table integrity (ROM-free)
-#                    # + H&S census source-reader tests + Kotlin unit tests
+#                    # + H&S census source-reader tests + module boundary checks
+#                    # + Kotlin unit tests for all four modules
 #                    # (which include the committed issue #84 census artifact check)
 #   ./ci.sh fixture-test # gamedata generator check/tests, app profile cross-check, state dumps + ROM-free production replay
 #                    # + isolated ROWE raw decoder + identity adapter
@@ -25,9 +26,10 @@
 #                    # under ASan + UBSan + LeakSanitizer; not part of `test`
 #   ./ci.sh a11y-check # static accessibility invariants of the companion UI + checker tests
 #   ./ci.sh coverage-test # focused H&S debug coverage tests + structural release proof
-#   ./ci.sh build    # assemble the debug APK
+#   ./ci.sh champions-build # assemble the Play-clean DualDex Champions debug APK and verify it
+#   ./ci.sh build    # assemble and verify the debug APKs (DualDex + DualDex Champions)
 #   ./ci.sh all      # test then build (default)
-#   ./ci.sh release  # assemble the production-signed release APK (requires
+#   ./ci.sh release  # assemble the production-signed DualDex release APK (requires
 #                    # external signing credentials; fails closed if missing)
 #
 # The contract is deterministic, non-interactive, and fail-closed: every
@@ -657,7 +659,9 @@ gradle_test() {
       ;;
     *) echo "error: DUALDEX_CENSUS_FULL must be true or false" >&2; return 2 ;;
   esac
-  ./gradlew testDebugUnitTest "${census_args[@]}"
+  # :core-domain is a plain JVM module, so its test task is `test`, not `testDebugUnitTest`.
+  ./gradlew :core-domain:test :core-calc:testDebugUnitTest :app-champions:testDebugUnitTest \
+    :app:testDebugUnitTest "${census_args[@]}"
   if [[ "${DUALDEX_CENSUS_GENERATE:-false}" == "true" ]]; then
     python3 tools/hns-calc-census/report_fixed_two_coverage.py
     python3 tools/hns-calc-census/report_variable_multi_hit_coverage.py
@@ -990,7 +994,7 @@ source_check() {
   #    and must fail (not skip) if it is missing or wrong. The issue #84 census runs here too:
   #    it derives the census from the (now re-verified) inventory and fails when the committed
   #    `tools/hns-calc-census/census.json.gz` or `docs/HNS_CALC_CENSUS.md` is stale.
-  ./gradlew testDebugUnitTest -Pdualdex.hns.upstreamCheck=true
+  ./gradlew :app:testDebugUnitTest -Pdualdex.hns.upstreamCheck=true
 }
 
 native_core_packaging_check() {
@@ -1017,19 +1021,39 @@ a11y_check() {
   python3 -m unittest discover -s tools/ci -p 'test_check_a11y_invariants.py' -v
 }
 
+# Module boundaries of docs/PACKAGING_SPLIT_PREP.md: :core-domain stays Android-free and
+# :app-champions stays Play-clean. Source-level only; champions_build also verifies the APK.
+module_split_check() {
+  echo "== module split guards: pure core-domain, Play-clean app-champions =="
+  python3 tools/ci/check_core_domain_pure.py
+  python3 tools/ci/test_check_core_domain_pure.py -v
+  python3 tools/ci/check_champions_play_clean.py
+  python3 tools/ci/test_check_champions_play_clean.py -v
+}
+
+champions_build() {
+  echo "== gradle :app-champions:assembleDebug =="
+  local apk=app-champions/build/outputs/apk/debug/app-champions-debug.apk
+  init_submodules
+  ./gradlew :app-champions:assembleDebug
+  python3 tools/ci/check_champions_play_clean.py --apk "$apk"
+  python3 tools/ci/check_apk_assets_audit.py --apk "$apk"
+}
+
 gradle_build() {
   native_core_packaging_check
   echo "== gradle assembleDebug =="
   init_submodules
-  ./gradlew assembleDebug
+  ./gradlew :app:assembleDebug
   python3 tools/ci/check_native_core_packaging.py --apk app/build/outputs/apk/debug/app-debug.apk
   python3 tools/ci/check_apk_assets_audit.py --apk app/build/outputs/apk/debug/app-debug.apk
+  champions_build
 }
 
 gradle_release() {
   echo "== gradle assembleRelease (production signing required) =="
   init_submodules
-  ./gradlew assembleRelease
+  ./gradlew :app:assembleRelease
 }
 
 # Dispatch only when ci.sh is executed. When it is sourced as a library (e.g.
@@ -1037,17 +1061,18 @@ gradle_release() {
 # regen_upstream_headers directly), the command vocabulary must not run.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 case "${1:-all}" in
-  test)         native_core_packaging_check; proguard_jni_check; community_manifest_check; a11y_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test ;;
-  coverage-test) python3 tools/ci/check_hns_coverage_release.py; ./gradlew testDebugUnitTest --tests "com.dualdex.coverage.HnsCoverageTest" --tests "com.dualdex.battle.BattleConsoleTest.battleCoverage*" ;;
+  test)         native_core_packaging_check; proguard_jni_check; community_manifest_check; a11y_check; module_split_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test ;;
+  coverage-test) python3 tools/ci/check_hns_coverage_release.py; ./gradlew :app:testDebugUnitTest --tests "com.dualdex.coverage.HnsCoverageTest" --tests "com.dualdex.battle.BattleConsoleTest.battleCoverage*" ;;
   fixture-test) fixture_test ;;
   rowe-test)    rowe_raw_test ;;
   rowe-sanitize) rowe_raw_test -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all ;;
   sanitize-all) sanitize_all ;;
   a11y-check)   a11y_check ;;
   source-check) source_check ;;
+  champions-build) module_split_check; champions_build ;;
   build)        gradle_build ;;
-  all)          native_core_packaging_check; proguard_jni_check; community_manifest_check; a11y_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test; gradle_build ;;
+  all)          native_core_packaging_check; proguard_jni_check; community_manifest_check; a11y_check; module_split_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test; gradle_build ;;
   release)      gradle_release ;;
-  *)            echo "usage: $0 [test|fixture-test|rowe-test|rowe-sanitize|sanitize-all|a11y-check|coverage-test|source-check|build|all|release]" >&2; exit 2 ;;
+  *)            echo "usage: $0 [test|fixture-test|rowe-test|rowe-sanitize|sanitize-all|a11y-check|coverage-test|source-check|champions-build|build|all|release]" >&2; exit 2 ;;
 esac
 fi

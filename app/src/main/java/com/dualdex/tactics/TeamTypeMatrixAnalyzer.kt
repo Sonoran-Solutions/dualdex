@@ -11,6 +11,7 @@ import com.dualdex.pokemon.MoveInfo
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.TypeChart
+import com.dualdex.pokemon.declaredAbility
 import com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot
 import com.dualdex.pokemon.hns.HnsFairyTypeMappings
 import com.dualdex.pokemon.hns.HnsOptionStyle

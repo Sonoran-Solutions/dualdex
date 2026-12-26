@@ -1,7 +1,7 @@
 package com.dualdex.backup
 
 import com.dualdex.emulator.SaveStateManager
-import com.dualdex.emulator.storage.JsonDepthGuard
+import com.dualdex.json.JsonDepthGuard
 import com.dualdex.emulator.storage.RomSaveMetadata
 import com.dualdex.nuzlocke.NuzlockeStore
 import org.json.JSONObject

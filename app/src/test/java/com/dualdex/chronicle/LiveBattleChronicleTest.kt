@@ -22,6 +22,7 @@ import com.dualdex.nuzlocke.LevelCapMode
 import com.dualdex.nuzlocke.NuzlockeBattleKind
 import com.dualdex.nuzlocke.NuzlockeRunState
 import com.dualdex.nuzlocke.NuzlockeStore
+import com.dualdex.nuzlocke.NuzlockeStoreTestApi
 import com.dualdex.nuzlocke.NuzlockeWriteQueue
 import com.dualdex.pokemon.BagSnapshot
 import com.dualdex.pokemon.LiveBattlerSnapshot
@@ -58,6 +59,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 /** From poll ticks to the battle log: the feed on its own, and wired to the view model's poll loop. */
+@OptIn(NuzlockeStoreTestApi::class)
 class LiveBattleChronicleTest {
     @get:Rule
     val temp = TemporaryFolder()

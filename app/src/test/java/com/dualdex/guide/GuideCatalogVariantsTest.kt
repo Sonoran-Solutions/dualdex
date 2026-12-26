@@ -5,7 +5,6 @@ import com.dualdex.romhack.ProfileLoader
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -209,37 +208,5 @@ class GuideCatalogVariantsTest {
                 assertTrue(entry.id, entry.spoilerSpeciesDexIds.isEmpty() && speciesIn(entry.answer).isEmpty())
             }
         }
-    }
-
-    @Test
-    fun deriveReplacesInPlaceAppendsAndRejectsMistakes() {
-        val base = listOf("a", "b", "c").map { GuideCatalog.tip("old.$it", it, "hint", "answer") }
-        val replacement = GuideCatalog.tip("new.b", "B", "hint", "answer")
-        val added = GuideCatalog.tip("new.d", "D", "hint", "answer")
-        val derived = GuideCatalogVariants.derive(base, "old", "new", listOf(added, replacement), drop = setOf("new.a"))
-        assertEquals(listOf("new.b", "new.c", "new.d"), derived.map { it.id })
-        assertEquals("B", derived.first().title)
-
-        val renamed = GuideCatalogVariants.derive(base, "old", "new", listOf(added), rename = mapOf("new.b" to "new.d"))
-        assertEquals("a renamed entry keeps the inherited position", listOf("new.a", "new.d", "new.c"), renamed.map { it.id })
-        assertEquals("D", renamed[1].title)
-
-        fun rejects(
-            entries: List<GuideEntry> = emptyList(),
-            from: String = "old",
-            drop: Set<String> = emptySet(),
-            rename: Map<String, String> = emptyMap()
-        ) {
-            assertThrows(IllegalArgumentException::class.java) {
-                GuideCatalogVariants.derive(base, from, "new", entries, drop, rename)
-            }
-        }
-        rejects(rename = mapOf("new.b" to "new.d"))
-        rejects(entries = listOf(added), rename = mapOf("new.typo" to "new.d"))
-        rejects(from = "other")
-        rejects(drop = setOf("new.typo"))
-        rejects(entries = listOf(replacement, replacement))
-        rejects(entries = listOf(base.first()))
-        rejects(entries = listOf(replacement), drop = setOf("new.b"))
     }
 }

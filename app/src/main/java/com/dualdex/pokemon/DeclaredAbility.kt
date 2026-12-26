@@ -34,3 +34,7 @@ sealed class DeclaredAbility {
      */
     object Absent : DeclaredAbility()
 }
+
+/** An extension because [GameDataPack] lives in `:app` while [ParsedPokemon] is in `:core-domain`. */
+fun ParsedPokemon.declaredAbility(pack: GameDataPack): DeclaredAbility =
+    if (abilitySlotKnown) pack.getDeclaredAbilityForSlot(species, abilitySlot) else DeclaredAbility.Absent

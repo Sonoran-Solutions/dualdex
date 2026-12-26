@@ -1,5 +1,6 @@
 package com.dualdex.emulator.storage
 
+import com.dualdex.json.JsonDepthGuard
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

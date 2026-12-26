@@ -6,6 +6,7 @@ import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.storage.AtomicSaveFile
 import com.dualdex.nuzlocke.NuzlockeRunState
 import com.dualdex.nuzlocke.NuzlockeStore
+import com.dualdex.nuzlocke.NuzlockeStoreTestApi
 import com.dualdex.nuzlocke.NuzlockeWriteQueue
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -25,6 +26,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /** A restored Nuzlocke run against writes the app had already queued for the run it replaces. */
+@OptIn(NuzlockeStoreTestApi::class)
 class NuzlockeRestoreRaceTest {
     @get:Rule val temp = TemporaryFolder()
     private lateinit var tree: BackupTestTree
@@ -186,7 +188,7 @@ class NuzlockeRestoreRaceTest {
     }
 
     @Test fun editsAreAcceptedAgainAfterAReplacementThatThrew() {
-        val queue = NuzlockeWriteQueue()
+        val queue = NuzlockeWriteQueue.sharedFor(disk)
         assertTrue(runCatching { queue.replaceForRestore(romA) { throw IOException("disk full") } }.isFailure)
         assertEquals(0L, queue.snapshotForRom(romA).restoreEpoch)
         assertEquals(1L, queue.enqueueLatest(disk, romA, run(romA, 20)))
@@ -195,7 +197,7 @@ class NuzlockeRestoreRaceTest {
     }
 
     @Test fun failedRestoreKeepsTheQueuedRevision() {
-        val queue = NuzlockeWriteQueue()
+        val queue = NuzlockeWriteQueue.sharedFor(disk)
         failMoves = true
         queue.enqueueLatest(appStore, romA, run(romA, 20))
         assertTrue(queue.awaitIdle())

@@ -524,20 +524,23 @@ object CalcInputPreparation {
      */
     fun statusNameOf(parsed: ParsedPokemon): String? = statusNameOfWord(parsed.statusCondition)
 
-    fun statusNameOfWord(statusCondition: Long): String? {
-        // Bits 8..11 count Toxic turns and only mean something while badly poisoned.
-        val toxic = statusCondition and 0x80L != 0L
-        return when (if (toxic) statusCondition and 0xF00L.inv() else statusCondition) {
-            0L -> null
-            in 1L..7L -> "slp"
-            0x08L -> "psn"
-            0x10L -> "brn"
-            0x20L -> "frz"
-            0x40L -> "par"
-            0x80L -> "tox"
-            else -> UNKNOWN_STATUS
-        }
+    /**
+     * Names a raw status1 word only when the whole word is one status the engine can produce: a sleep
+     * turn count, a single status bit, or Toxic with its turn counter (bits 8-11). Combined statuses and
+     * stray bits are [UNKNOWN_STATUS], so a corrupt read is refused rather than named after one of its
+     * bits.
+     */
+    fun statusNameOfWord(statusCondition: Long): String? = when (statusCondition) {
+        0L -> null
+        in 1L..7L -> "slp"
+        1L shl 3 -> "psn"
+        1L shl 4 -> "brn"
+        1L shl 5 -> "frz"
+        1L shl 6 -> "par"
+        else -> if (statusCondition and TOXIC_COUNTER_MASK.inv() == 1L shl 7) "tox" else UNKNOWN_STATUS
     }
+
+    private const val TOXIC_COUNTER_MASK: Long = 0xF00L
 
     /** The sentinel a live read uses for an empty held-item slot. */
     const val NO_ITEM: String = "None"
@@ -567,7 +570,9 @@ object CalcInputPreparation {
         unknownFields = unknownFields,
         partySlot = partySlot,
         abilityId = abilityId,
-        itemId = itemId,
+        // The sentinel is dropped from [item] because the engines do not know that name, so a manual
+        // "no item" is carried as ITEM_NONE; otherwise it would read as an unstated item.
+        itemId = itemId ?: 0.takeIf { origin == CalcInputOrigin.MANUAL && item == NO_ITEM },
         itemProvenance = itemProvenance,
         itemOutOfDomain = itemOutOfDomain,
         unbound = unbound

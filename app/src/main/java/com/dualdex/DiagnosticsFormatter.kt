@@ -44,7 +44,8 @@ data class DiagnosticsSnapshot(
     val capabilities: CompanionCapabilitiesSummary,
     val coreVersion: String = CoreProvenance.diagnosticsSummary(),
     val activeRomTitle: String? = null,
-    val gitCommitSha: String = BuildInfo.gitCommitSha
+    val gitCommitSha: String = BuildInfo.gitCommitSha,
+    val androidBackupStatus: String = "not recorded"
 )
 
 /**
@@ -199,6 +200,7 @@ object DiagnosticsFormatter {
             appendLine("- **Profile:** $profileLine")
             appendLine("- **Compatibility:** $compatibilityLine")
             appendLine("- **Engine / Base Game:** $engineBaseLine")
+            appendLine("- **Android Backup:** ${redactField(snapshot.androidBackupStatus, "not recorded")}")
             appendLine("- **Capabilities:**")
             appendLine("  - Enabled: ${enabledCaps.ifEmpty { listOf("none") }.joinToString(", ")}")
             append("  - Disabled: ${disabledCaps.ifEmpty { listOf("none") }.joinToString(", ")}")

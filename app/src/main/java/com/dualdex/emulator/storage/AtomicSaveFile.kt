@@ -3,10 +3,13 @@ package com.dualdex.emulator.storage
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.util.UUID
 
 object AtomicSaveFile {
@@ -22,6 +25,14 @@ object AtomicSaveFile {
 
     @Volatile
     var syncHook: ((FileOutputStream) -> Unit)? = null
+
+    @Volatile
+    internal var directorySyncHook: ((File) -> Unit)? = null
+
+    internal fun syncDirectory(directory: File) {
+        directorySyncHook?.invoke(directory)
+        FileChannel.open(directory.toPath(), StandardOpenOption.READ).use { it.force(true) }
+    }
 
     @Volatile
     var backupHook: ((File, File) -> Boolean)? = null
@@ -53,6 +64,7 @@ object AtomicSaveFile {
 
     fun isInternalSidecarName(fileName: String): Boolean =
         fileName == ".migration_in_progress" ||
+            fileName == BatteryReplaceJournal.FILE_NAME ||
             fileName.endsWith(".tmp") ||
             fileName.endsWith(".bak") ||
             fileName.endsWith(".bak.mtime") ||
@@ -97,11 +109,14 @@ object AtomicSaveFile {
      * Copies [source] into the staged file [tmpFile], syncs it, and checks that exactly
      * [expectedSize] bytes arrived, so only a complete copy is ever moved into place.
      */
-    private fun copyToStaged(source: File, tmpFile: File, expectedSize: Long): Boolean {
+    private fun copyToStaged(source: File, tmpFile: File, expectedSize: Long, modifiedTime: Long? = null): Boolean {
         val copied = source.inputStream().use { input ->
             FileOutputStream(tmpFile).use { output ->
                 val count = input.copyTo(output)
                 output.flush()
+                if (modifiedTime != null && (modifiedTime <= 0L ||
+                    !applyLastModified(tmpFile, modifiedTime) || tmpFile.lastModified() != modifiedTime)
+                ) throw IOException("Cannot persist ordering timestamp for ${tmpFile.name}")
                 val hook = syncHook
                 if (hook != null) hook(output) else output.fd.sync()
                 count
@@ -217,6 +232,12 @@ object AtomicSaveFile {
         if (recordedMtime <= 0L || recordedSize != expectedSize) return null
         if (bakFile.lastModified() != recordedMtime) return null
         return recordedMtime
+    }
+
+    /** Whether restoring [targetFile]'s `.bak` now would make it eligible for automatic boot loading. */
+    internal fun hasVerifiedBackup(targetFile: File): Boolean {
+        val bakFile = File(targetFile.parentFile, "${targetFile.name}.bak")
+        return bakFile.isFile && readVerifiedBackupMtime(targetFile, bakFile, bakFile.length()) != null
     }
 
     /**
@@ -354,7 +375,9 @@ object AtomicSaveFile {
     }
 
     /**
-     * Atomically copy a staging file to targetFile with durability and previous-good backup (.bak).
+     * Copy and fsync staging, replace the target, then sync its parent before reporting success.
+     * A failed directory sync may leave the target replaced. [modifiedTime] orders new live saves
+     * and resume barriers before fsync, without restamping imported files.
      * When [markAutoLoadExcluded] is true (e.g. migrating an already excluded state), writes
      * `<target>.no_autoload` durably before committing [targetFile] and preserves it after commit.
      * When [expectedPriorSizes] is set and the existing [targetFile] has none of those sizes (e.g.
@@ -369,7 +392,8 @@ object AtomicSaveFile {
         markAutoLoadExcluded: Boolean = false,
         expectedPriorSizes: Set<Long>? = null,
         preserveSourceTimestampForAutoLoad: Boolean = false,
-        preserveSourceTimestamp: Boolean = false
+        preserveSourceTimestamp: Boolean = false,
+        modifiedTime: Long? = null
     ): Boolean {
         if (isReachedThroughLink(stagingFile)) {
             Log.e(TAG, "Refusing to copy ${stagingFile.name}: it is reached through a symbolic link")
@@ -397,23 +421,10 @@ object AtomicSaveFile {
             deleteLeftoverTemps(targetFile)
             tmpFile = createStagedFile(targetFile)
             // 1-2. Copy staging to temp file with fsync, and verify it
-            if (!copyToStaged(stagingFile, tmpFile, expectedSize)) {
+            val timestamp = if (preserveSourceTimestamp) sourceMtime else modifiedTime
+            if (!copyToStaged(stagingFile, tmpFile, expectedSize, timestamp)) {
                 tmpFile.delete()
                 return false
-            }
-
-            // 2b. When preserving source timestamp for freshness anchors (battery.sav / resume_barrier),
-            // apply and verify sourceMtime on tmpFile BEFORE rotating backups or publishing targetFile.
-            // Fails closed with no newly published canonical file if timestamp verification fails.
-            if (preserveSourceTimestamp) {
-                val timestampVerified = sourceMtime > 0L &&
-                    applyLastModified(tmpFile, sourceMtime) &&
-                    tmpFile.lastModified() == sourceMtime
-                if (!timestampVerified) {
-                    Log.e(TAG, "Aborting atomic staging copy: failed to verify original timestamp ($sourceMtime) on ${tmpFile.name}")
-                    tmpFile.delete()
-                    return false
-                }
             }
 
             // 3. Retain/rotate previous canonical file as .bak (FAIL CLOSED if backup cannot be created).
@@ -437,8 +448,13 @@ object AtomicSaveFile {
                 return false
             }
 
-            // 4. Atomically replace canonical
-            val moved = moveFileAtomically(tmpFile, targetFile)
+            // A fallback move could remove the previous barrier before its replacement is in place.
+            val moved = if (targetFile.name == SaveStateFiles.RESUME_BARRIER) {
+                moveAtomicallyOrThrow(tmpFile, targetFile)
+                true
+            } else {
+                moveFileAtomically(tmpFile, targetFile)
+            }
 
             // 5. Verify final file
             if (moved && targetFile.exists() && targetFile.length() == expectedSize) {
@@ -454,6 +470,7 @@ object AtomicSaveFile {
                 } else {
                     clearAutoLoadExcluded(targetFile)
                 }
+                syncDirectory(parent)
                 return true
             }
 

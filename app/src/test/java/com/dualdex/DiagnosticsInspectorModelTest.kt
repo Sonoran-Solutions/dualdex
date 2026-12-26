@@ -92,7 +92,7 @@ class DiagnosticsInspectorModelTest {
     @Test
     fun verifiedGameReportsIdentityTierDisplaysAndHardcoreState() {
         val model = DiagnosticsInspectorModel(
-            snapshot(), gba, fireRed, trust(),
+            snapshot().copy(androidBackupStatus = "restored saves imported"), gba, fireRed, trust(),
             RaSessionState(
                 account = RaAccountStatus.SIGNED_IN,
                 game = RaGameStatus.ACTIVE,
@@ -100,6 +100,7 @@ class DiagnosticsInspectorModelTest {
                 hardcorePolicy = RaHardcorePolicy(true)
             )
         )
+        assertEquals("restored saves imported", model.value("Build & device", "Android Backup"))
         assertEquals("3d0c79f16270", model.value("Game", "ROM SHA-256 (short)"))
         assertEquals("VERIFIED", model.value("Game", "Compatibility"))
         assertEquals("Pokemon FireRed (vanilla_firered)", model.value("Game", "Profile"))

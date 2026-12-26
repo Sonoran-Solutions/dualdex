@@ -42,7 +42,8 @@ class CompanionPresentation(
     private val onChooseSavesFolderRequested: (() -> Unit)? = null,
     private val onVisualStyleChanged: (() -> Unit)? = null,
     /** Builds the surface that takes this display over while it shows a DS screen. */
-    private val createNdsSurface: ((Context) -> EmulatorSurfaceView)? = null
+    private val createNdsSurface: ((Context) -> EmulatorSurfaceView)? = null,
+    private val onRestoredSavesImported: (() -> Unit)? = null
 ) : Presentation(context, display) {
 
     var companionScreenView: CompanionScreenView? = null
@@ -166,7 +167,8 @@ class CompanionPresentation(
             onPlayRomRequested = onPlayRomRequested,
             onStretchChanged = onStretchChanged,
             onChooseSavesFolderRequested = onChooseSavesFolderRequested,
-            onVisualStyleChanged = onVisualStyleChanged
+            onVisualStyleChanged = onVisualStyleChanged,
+            onRestoredSavesImported = onRestoredSavesImported
         )
         companionScreenView = screen
         if (ndsSurface != null) screen.visibility = View.GONE

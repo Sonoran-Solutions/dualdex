@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
+    <!--
+        DualDexBackupAgent handles backup. <device-transfer> is live: the agent delegates to the
+        platform walk that reads it. For cloud the agent sends only its compact snapshot, and
+        checks encryption itself; <cloud-backup> is the fallback policy if the agent is removed.
+    -->
     <!-- Cloud backup is allowed only when the transport supports encryption. -->
     <cloud-backup disableIfNoEncryptionCapabilities="true">
         <include domain="file" path="saves_v2/" />

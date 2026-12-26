@@ -7,6 +7,7 @@ import android.provider.OpenableColumns
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import com.dualdex.emulator.storage.AtomicSaveFile
+import com.dualdex.emulator.storage.BatteryReplaceJournal
 import com.dualdex.emulator.storage.BatterySaveFormat
 import com.dualdex.emulator.storage.LegacyCandidate
 import com.dualdex.emulator.storage.LegacySaveCatalog
@@ -31,6 +32,7 @@ import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.channels.FileChannel
@@ -240,6 +242,8 @@ open class SaveStateManager(
             _preservedAutoResume.value = null
             failedAutoResumePreservationGeneration = null
             if (identity.isValid) {
+                // First: which states may resume depends on whether an interrupted restore was completed.
+                settleInterruptedBatteryReplaceLocked(identity)
                 // A ROM can load straight into Hardcore, before this identity was known to the listener.
                 if (!coreCoordinator.raHardcorePolicy.mayLoadSaveState) eraseUndoSnapshot(identity)
                 migrateOldBranchDirIfPresent(identity)
@@ -248,6 +252,15 @@ open class SaveStateManager(
             }
             romSessionGeneration
         }
+
+    /** False when an interrupted battery replacement (see [BatteryReplaceJournal]) is still unsettled. */
+    private fun settleInterruptedBatteryReplaceLocked(identity: RomIdentity): Boolean {
+        if (isStorageSchemaReadOnly()) return true
+        if (refusesSaveFolder("settleInterruptedBatteryReplace", identity)) return false
+        return BatteryReplaceJournal.recover(canonicalRomDirPath(identity)).also { settled ->
+            if (!settled) Log.e(TAG, "Interrupted battery replacement for ${identity.storageKey} could not be settled")
+        }
+    }
 
     internal fun canonicalBaseDirPath(): File =
         File(customBaseDir ?: context?.filesDir ?: File("build/test_saves"), "saves_v2")
@@ -478,6 +491,19 @@ open class SaveStateManager(
         return false
     }
 
+    /** A later changed battery must also outrank live states written past a future-dated barrier. */
+    private fun copyLiveSave(stagingFile: File, targetFile: File, expectedPriorSizes: Set<Long>?): Boolean {
+        val timestamp = try {
+            SaveStateFiles.nextStateTimestamp(checkNotNull(targetFile.parentFile))
+        } catch (failure: IOException) {
+            Log.e(TAG, "Cannot order new save safely", failure)
+            return false
+        }
+        return AtomicSaveFile.copyFromStaging(
+            stagingFile, targetFile, expectedPriorSizes = expectedPriorSizes, modifiedTime = timestamp
+        )
+    }
+
     /** Serializes the core into [fileName] via staging; the previous file is kept as `.bak` by [AtomicSaveFile]. */
     private fun writeState(identity: RomIdentity, fileName: String): File? {
         // A state carries the live battery RAM, and boot resume would bring it back after a reload.
@@ -492,7 +518,7 @@ open class SaveStateManager(
         val canonicalFile = getCanonicalFile(identity, fileName)
         val expectedStateSize = nativeGetSaveStateSize().takeIf { it > 0 }
         return canonicalFile.takeIf {
-            AtomicSaveFile.copyFromStaging(
+            copyLiveSave(
                 stagingFile = stagingFile,
                 targetFile = it,
                 expectedPriorSizes = expectedStateSize?.let { size -> setOf(size) }
@@ -994,6 +1020,8 @@ open class SaveStateManager(
             Log.i(TAG, "Skipping saveAutoResume for ${identity.storageKey}: preserving skipped boot-resume state")
             return false
         }
+        // Until this is settled, the state on disk may be barred by mistake; do not rotate it away.
+        if (!settleInterruptedBatteryReplaceLocked(identity)) return false
         return writeState(identity, SaveStateFiles.AUTO_RESUME) != null
     }
 
@@ -1044,22 +1072,34 @@ open class SaveStateManager(
      * Manual slots stay on disk and remain loadable by hand.
      */
     fun clearAutoResume(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
+        if (!publishResumeBarrier(identity)) return false
+        deleteAutoResumeLocked(identity)
+        true
+    }
+
+    /** Called under globalSaveLock. A failed publication must never discard a resume state. */
+    private fun publishResumeBarrier(identity: RomIdentity): Boolean {
         if (!identity.isValid || isStorageSchemaReadOnly()) return false
-        if (refusesSaveFolder("clearAutoResume", identity, listOf(SaveStateFiles.RESUME_BARRIER))) return false
-        clearPreservedAutoResumeLocked(identity)
-        val dir = getCanonicalRomDir(identity)
-        val autoResumeFile = File(dir, SaveStateFiles.AUTO_RESUME)
-        autoResumeFile.delete()
-        AtomicSaveFile.autoLoadExcludedFile(autoResumeFile).delete()
-        AtomicSaveFile.backupProvenanceFile(autoResumeFile).delete()
-        val barrier = File(dir, SaveStateFiles.RESUME_BARRIER)
+        if (refusesStatePaths("publish", identity, SaveStateFiles.RESUME_BARRIER)) return false
+        if (!settleInterruptedBatteryReplaceLocked(identity)) return false
         return try {
-            barrier.writeText(System.currentTimeMillis().toString())
-            true
+            val dir = getCanonicalRomDir(identity)
+            val timestamp = SaveStateFiles.nextStateTimestamp(dir)
+            val staged = getStagingFile(identity, SaveStateFiles.RESUME_BARRIER)
+            staged.writeText(timestamp.toString())
+            AtomicSaveFile.copyFromStaging(staged, File(dir, SaveStateFiles.RESUME_BARRIER), modifiedTime = timestamp)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to write resume barrier: ${e.message}")
             false
         }
+    }
+
+    private fun deleteAutoResumeLocked(identity: RomIdentity) {
+        clearPreservedAutoResumeLocked(identity)
+        val autoResumeFile = canonicalFilePath(identity, SaveStateFiles.AUTO_RESUME)
+        autoResumeFile.delete()
+        AtomicSaveFile.autoLoadExcludedFile(autoResumeFile).delete()
+        AtomicSaveFile.backupProvenanceFile(autoResumeFile).delete()
     }
 
     // ---------------------------------------------------------
@@ -1479,7 +1519,7 @@ open class SaveStateManager(
         // battery.sav's mtime past the resume state written in between, or the next boot rejects it as stale.
         val unchanged = canonicalFile.isFile && canonicalFile.length() == stagingFile.length() &&
             canonicalFile.readBytes().contentEquals(stagingFile.readBytes())
-        val committed = unchanged || AtomicSaveFile.copyFromStaging(
+        val committed = unchanged || copyLiveSave(
             stagingFile = stagingFile,
             targetFile = canonicalFile,
             expectedPriorSizes = rotatableBatterySizes(batterySaveFormat())
@@ -1779,6 +1819,14 @@ open class SaveStateManager(
                     Log.e(TAG, "Import aborted: failed to capture reliable rollback backup of live SRAM")
                     return@executeExclusive false
                 }
+                val barrier = File(canonicalDir, SaveStateFiles.RESUME_BARRIER)
+                val newBarrier = Files.notExists(barrier.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                    Files.notExists(File(canonicalDir, BatteryReplaceJournal.FILE_NAME).toPath(), LinkOption.NOFOLLOW_LINKS)
+                // A state carries its own SRAM. Do not even load the candidate until the rename is durable.
+                if (!publishResumeBarrier(identity)) {
+                    Log.e(TAG, "Import aborted: resume barrier could not be durably published")
+                    return@executeExclusive false
+                }
                 val replaced = try {
                     Files.newOutputStream(
                         candidate.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE
@@ -1809,9 +1857,13 @@ open class SaveStateManager(
                         liveBatteryPersistenceBlocked = true
                         Log.e(TAG, "Import rollback: core refused its own previous battery save, kept as ${rollback.name}")
                     }
-                    restoreStoredBatterySave(canonicalFile, storedBefore, storedMtime)
+                    val restored = restoreStoredBatterySave(canonicalFile, storedBefore, storedMtime)
+                    // The states still belong to the restored battery. A refused live rollback
+                    // blocks all further persistence independently of boot resume eligibility.
+                    if (restored && newBarrier) barrier.delete()
                     return@executeExclusive false
                 }
+                deleteAutoResumeLocked(identity)
                 if (preImportBackupCreated) prunePreImportBatteryBackups(canonicalDir, MAX_PRE_IMPORT_BACKUPS)
                 liveBatteryPersistenceBlocked = false
                 nativeResetCore()
@@ -1833,8 +1885,6 @@ open class SaveStateManager(
         // Supersede any pending earlier share-export snapshot for this ROM so an older SRAM
         // flush can never overwrite a newly imported battery save.
         nextShareExportSeqLocked(identity)
-        // A resume state carries its own SRAM; booting into an older one would roll back this import.
-        clearAutoResume(identity)
         // The save is in place: a failing mirror must not report the import itself as failed.
         runCatching { safMirrorStore.mirrorFile(identity, SaveStateFiles.BATTERY, canonicalFile) }
             .onFailure { Log.w(TAG, "Mirroring imported battery save failed: ${it.message}") }
@@ -1848,50 +1898,25 @@ open class SaveStateManager(
     }
 
     /** Puts back what [canonicalFile] held before a failed import; does nothing when it still holds it. */
-    private fun restoreStoredBatterySave(canonicalFile: File, previous: ByteArray?, previousMtime: Long) {
-        try {
+    private fun restoreStoredBatterySave(canonicalFile: File, previous: ByteArray?, previousMtime: Long): Boolean {
+        return try {
             if (previous == null) {
-                Files.deleteIfExists(canonicalFile.toPath())
-            } else if (previous.isNotEmpty() && !(canonicalFile.isFile && canonicalFile.readBytes().contentEquals(previous))) {
+                if (!Files.deleteIfExists(canonicalFile.toPath())) return true
+            } else {
+                if (canonicalFile.isFile && canonicalFile.readBytes().contentEquals(previous)) return true
                 // An empty set of sizes keeps the failed import out of the `.bak`.
-                if (AtomicSaveFile.writeBytes(canonicalFile, previous, expectedPriorSizes = emptySet())) {
-                    canonicalFile.setLastModified(previousMtime)
-                } else {
+                if (!AtomicSaveFile.writeBytes(canonicalFile, previous, expectedPriorSizes = emptySet())) {
                     Log.e(TAG, "Import rollback: could not restore ${canonicalFile.name}; its backup is kept beside it")
+                    return false
                 }
+                if (!canonicalFile.setLastModified(previousMtime)) return false
             }
-        } catch (e: java.io.IOException) {
+            AtomicSaveFile.syncDirectory(checkNotNull(canonicalFile.parentFile))
+            true
+        } catch (e: IOException) {
             Log.e(TAG, "Import rollback: could not restore ${canonicalFile.name}: ${e.message}", e)
+            false
         }
-    }
-
-    private fun createPreImportBatteryBackupLocked(
-        canonicalDir: File,
-        canonicalFile: File,
-        nowMs: Long = System.currentTimeMillis()
-    ): File? {
-        if (!canonicalFile.isFile || canonicalFile.length() == 0L) return null
-        val existingBytes = runCatching { canonicalFile.readBytes() }.getOrNull()
-        if (existingBytes == null || existingBytes.isEmpty()) return null
-        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(nowMs))
-        val highestSuffixForStamp = canonicalDir.listFiles { file ->
-            file.isFile && isPreImportBatteryBackupName(file.name)
-        }.orEmpty().mapNotNull { file ->
-            val match = PRE_IMPORT_BACKUP_REGEX.matchEntire(file.name) ?: return@mapNotNull null
-            if (match.groupValues[1] != stamp) return@mapNotNull null
-            match.groupValues[2].toIntOrNull() ?: 1
-        }.maxOrNull() ?: 0
-
-        val nextSuffix = highestSuffixForStamp + 1
-        val targetName = if (nextSuffix <= 1) {
-            "battery.pre-import-$stamp.sav"
-        } else {
-            "battery.pre-import-$stamp-${nextSuffix.toString().padStart(2, '0')}.sav"
-        }
-        val target = File(canonicalDir, targetName)
-        if (target.exists()) return null
-        val written = AtomicSaveFile.writeBytes(targetFile = target, bytes = existingBytes)
-        return target.takeIf { written && it.isFile && it.length() == existingBytes.size.toLong() }
     }
 
     fun exportBatterySave(identity: RomIdentity, outputStream: OutputStream): Boolean = synchronized(globalSaveLock) {
@@ -1936,7 +1961,7 @@ open class SaveStateManager(
 
             // 2. Commit newly captured SRAM to canonical internal store
             val canonicalFile = getCanonicalFile(identity, "battery.sav")
-            val committed = AtomicSaveFile.copyFromStaging(
+            val committed = copyLiveSave(
                 stagingFile = stagingFile,
                 targetFile = canonicalFile,
                 expectedPriorSizes = rotatableBatterySizes(batterySaveFormat())
@@ -2004,9 +2029,12 @@ open class SaveStateManager(
             val format = batterySaveFormat()
             if (format == null || !canImport(format)) return false
             val (name, bytes) = saveShareStore.readShared(identity, maxImportBytes(format)) ?: return false
-            val canonicalFile = getCanonicalFile(identity, "battery.sav")
-            if (flushBatterySaveCanonicalOnlyLocked(identity) !is SaveWriteResult.Success) return false
-            if (!saveShareStore.writeBackup(identity, canonicalFile, name.substringAfterLast('.', "sav"))) return false
+            if (validateBatteryCaptureLocked(identity) != null) return false
+            // Back up live SRAM from staging, without committing a flush before the import barrier
+            // or holding the core lock while the external document provider writes the backup.
+            val live = getStagingFile(identity, SaveStateFiles.BATTERY)
+            if (!nativeFlushSaveRam(live.absolutePath) || live.length() != format.canonicalBytes) return false
+            if (!saveShareStore.writeBackup(identity, live, name.substringAfterLast('.', "sav"))) return false
             if (!importBatterySaveDetailedLocked(identity, bytes.inputStream()).success) return false
             saveShareStore.markInSync(getCanonicalRomDir(identity), bytes)
             true
@@ -2365,8 +2393,11 @@ open class SaveStateManager(
         if (isStorageSchemaReadOnly() || refusesSaveFolder("assignLegacyCandidate", targetIdentity)) {
             return MigrationResult.FAILURE
         }
-        val canonicalDir = getCanonicalRomDir(targetIdentity)
-        return legacyCatalog.assignCandidateToRom(candidate, targetIdentity, canonicalDir)
+        val battery = candidate.targetFileName == SaveStateFiles.BATTERY
+        if (battery && !publishResumeBarrier(targetIdentity)) return MigrationResult.FAILURE
+        val result = legacyCatalog.assignCandidateToRom(candidate, targetIdentity, getCanonicalRomDir(targetIdentity))
+        if (battery && result.isSuccess) deleteAutoResumeLocked(targetIdentity)
+        return result
     }
 
     fun checkAndMigrateLegacySavesOnFirstOpen(): LegacyMigrationResult = synchronized(globalSaveLock) {
@@ -2454,7 +2485,7 @@ open class SaveStateManager(
         private const val TAG = "SaveStateManager"
         private const val METADATA = "metadata.json"
         private const val MAX_SUPPORTED_SRAM_BYTES = 512 * 1024L
-        private const val MAX_SUPPORTED_RTC_FOOTER_BYTES = 48L
+        internal const val MAX_SUPPORTED_RTC_FOOTER_BYTES = BatterySaveFormat.MGBA_RTC_FOOTER_BYTES
         private const val BACKUP_STREAM_BUFFER_SIZE = 16 * 1024
 
         /** Import read limit: the largest valid save, with room to recognize a foreign footer. */
@@ -2472,6 +2503,36 @@ open class SaveStateManager(
 
         internal fun isPreImportBatteryBackupName(fileName: String): Boolean =
             PRE_IMPORT_BACKUP_REGEX.matches(fileName)
+
+        /** Copies [canonicalFile] next to itself under a new pre-import name. Null when that failed. */
+        internal fun createPreImportBatteryBackupLocked(
+            canonicalDir: File,
+            canonicalFile: File,
+            nowMs: Long = System.currentTimeMillis()
+        ): File? {
+            if (!canonicalFile.isFile || canonicalFile.length() == 0L) return null
+            val existingBytes = runCatching { canonicalFile.readBytes() }.getOrNull()
+            if (existingBytes == null || existingBytes.isEmpty()) return null
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(nowMs))
+            val highestSuffixForStamp = canonicalDir.listFiles { file ->
+                file.isFile && isPreImportBatteryBackupName(file.name)
+            }.orEmpty().mapNotNull { file ->
+                val match = PRE_IMPORT_BACKUP_REGEX.matchEntire(file.name) ?: return@mapNotNull null
+                if (match.groupValues[1] != stamp) return@mapNotNull null
+                match.groupValues[2].toIntOrNull() ?: 1
+            }.maxOrNull() ?: 0
+
+            val nextSuffix = highestSuffixForStamp + 1
+            val targetName = if (nextSuffix <= 1) {
+                "battery.pre-import-$stamp.sav"
+            } else {
+                "battery.pre-import-$stamp-${nextSuffix.toString().padStart(2, '0')}.sav"
+            }
+            val target = File(canonicalDir, targetName)
+            if (target.exists()) return null
+            val written = AtomicSaveFile.writeBytes(targetFile = target, bytes = existingBytes)
+            return target.takeIf { written && it.isFile && it.length() == existingBytes.size.toLong() }
+        }
 
         internal fun prunePreImportBatteryBackups(
             canonicalDir: File,

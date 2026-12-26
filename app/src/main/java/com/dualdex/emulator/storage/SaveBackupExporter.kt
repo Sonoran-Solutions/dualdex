@@ -119,9 +119,11 @@ object SaveBackupExporter {
     /**
      * Collects eligible canonical save files while rejecting symlinks, path-traversal components,
      * and unreadable directories so incomplete coverage never silently reports success.
+     * Empty files hold nothing to export and are skipped, unless [includeEmpty] asks for them so
+     * the caller can report a save that was truncated to nothing.
      */
     @Throws(IOException::class)
-    fun collectBackupFiles(canonicalBaseDir: File): List<Pair<String, File>> {
+    fun collectBackupFiles(canonicalBaseDir: File, includeEmpty: Boolean = false): List<Pair<String, File>> {
         val rootPath = canonicalBaseDir.toPath()
         if (Files.isSymbolicLink(rootPath)) {
             throw IOException("Refusing symlink saves root directory")
@@ -134,7 +136,7 @@ object SaveBackupExporter {
         }
         val canonicalRootRealPath = rootPath.toRealPath()
         return openSecureDirectoryStream(canonicalRootRealPath).use { secureRoot ->
-            collectBackupFilesFromSecureRoot(canonicalRootRealPath, secureRoot).map { item ->
+            collectBackupFilesFromSecureRoot(canonicalRootRealPath, secureRoot, includeEmpty).map { item ->
                 item.romKey to canonicalRootRealPath.resolve(item.romKey).resolve(item.fileName).toFile()
             }
         }
@@ -149,7 +151,8 @@ object SaveBackupExporter {
     @Throws(IOException::class)
     private fun collectBackupFilesFromSecureRoot(
         canonicalRootRealPath: Path,
-        secureRoot: SecureDirectoryStream<Path>
+        secureRoot: SecureDirectoryStream<Path>,
+        includeEmpty: Boolean = false
     ): List<CollectedBackupFile> {
         val fs = canonicalRootRealPath.fileSystem
         val romDirs = ArrayList<String>()
@@ -206,7 +209,7 @@ object SaveBackupExporter {
                     if (AtomicSaveFile.isInternalSidecarName(fileName) || !isBackupIncludedFile(fileName)) {
                         continue
                     }
-                    if (fileAttrs.size() > 0L) {
+                    if (includeEmpty || fileAttrs.size() > 0L) {
                         romFiles += CollectedBackupFile(
                             romKey = romKey,
                             fileName = fileName,

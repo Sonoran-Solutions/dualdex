@@ -37,6 +37,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.dualdex.adaptive.*
+import com.dualdex.backup.CloudBackupRestoreCoordinator
+import com.dualdex.backup.CloudRestoreUiModel
 import com.dualdex.calculator.DamageCalculator
 import com.dualdex.community.CommunityManifestRegistry
 import com.dualdex.community.CommunityManifestStore
@@ -1238,6 +1240,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 // The holder flushes at termination, after this activity is gone: hand it the
                 // process-wide save manager, never anything that captures the activity.
                 session.flushBatterySave = { identity -> saves.flushBatterySave(identity, mirrorSafAsync = true) }
+                importRestoredSavesOnStartup()
             }
 
             // 4. Register DisplayManager listener for AYN Thor secondary display
@@ -1415,6 +1418,26 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    /** Runs before the library scan and any ROM load; captures only the session and application context. */
+    private fun importRestoredSavesOnStartup() {
+        val holder = session
+        val app = applicationContext
+        holder.startupRestoreImport = holder.sessionScope.launch {
+            val outcome = CloudBackupRestoreCoordinator.create(app).importNonConflictingOnStartup()
+            if (outcome.imported == 0) return@launch
+            withContext(Dispatchers.Main) {
+                holder.onScanLibrary?.invoke()
+                Toast.makeText(app, CloudRestoreUiModel.resultMessage(outcome), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun onRestoredSavesImported() {
+        scanCurrentLibrary()
+        companionPresentation?.refreshSavesTab()
+        currentCompanionScreenView?.refreshSavesTab()
+    }
+
     /** After process death the session is empty: reload the ROM that was running, with auto-resume. */
     private fun restoreRomFromSavedState(state: Bundle?) {
         if (state == null) return
@@ -1480,6 +1503,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val prefs = settingsManager
         val loadTicket = holder.beginRomLoad(uri.toString(), preferredTitle, isDurable)
         holder.sessionScope.launch {
+            holder.startupRestoreImport?.join()
             var pause: PauseTicket? = null
             val result = manager.switchRom(
                 uri = uri,
@@ -1965,6 +1989,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             },
             onChooseSavesFolderRequested = { chooseSavesFolderLauncher.launch(null) },
             onVisualStyleChanged = ::rebuildCompanionForStyleChange,
+            onRestoredSavesImported = ::onRestoredSavesImported,
             onCloseOrCollapseRequested = {
                 if (root.localCompanionVisible) toggleCompanion()
             },
@@ -2024,7 +2049,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 },
                 onChooseSavesFolderRequested = { chooseSavesFolderLauncher.launch(null) },
                 onVisualStyleChanged = ::rebuildCompanionForStyleChange,
-                createNdsSurface = ::createSecondNdsSurface
+                createNdsSurface = ::createSecondNdsSurface,
+                onRestoredSavesImported = ::onRestoredSavesImported
             ).apply {
                 setOnDismissListener {
                     runOnUiThread {

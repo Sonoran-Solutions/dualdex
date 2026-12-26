@@ -1,7 +1,10 @@
 package com.dualdex.emulator.storage
 
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -63,6 +66,18 @@ object SaveStateFiles {
     }
 
     const val BATTERY = "battery.sav"
+
+    /** Order live writes after the barrier and anything boot recovery could bring back, even on clock rollback. */
+    internal fun nextStateTimestamp(dir: File, nowMs: Long = System.currentTimeMillis()): Long {
+        val files = dir.listFiles() ?: throw IOException("Cannot inspect save timestamps")
+        val latest = files.asSequence()
+            .filter { it.name == RESUME_BARRIER || it.name == BATTERY || it.name.removeSuffix(".bak") in allResumeStateNames }
+            .map { Files.readAttributes(it.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }
+            .filter { it.isRegularFile }
+            .maxOfOrNull { it.lastModifiedTime().toMillis() } ?: 0L
+        if (latest == Long.MAX_VALUE) throw IOException("Save timestamp cannot advance")
+        return maxOf(nowMs, latest + 1)
+    }
 
     /** `<rom>.backup-<yyyyMMdd-HHmmss>.<ext>` */
     fun backupName(romBase: String, ext: String, timeMs: Long): String =

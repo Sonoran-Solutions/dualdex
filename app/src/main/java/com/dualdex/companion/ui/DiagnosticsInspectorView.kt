@@ -15,6 +15,7 @@ import com.dualdex.BuildInfo
 import com.dualdex.CompanionCapabilitiesSummary
 import com.dualdex.DiagnosticsSnapshot
 import com.dualdex.DisplayDescriptor
+import com.dualdex.backup.CloudBackupStatus
 import com.dualdex.emulator.BundledCoreProvenance
 import com.dualdex.system.SystemDescriptor
 import kotlinx.coroutines.CancellationException
@@ -165,7 +166,8 @@ class DiagnosticsInspectorView(
                 ),
                 coreVersion = BundledCoreProvenance.diagnosticsSummary(
                     app.applicationInfo?.nativeLibraryDir, system?.id, abi
-                )
+                ),
+                androidBackupStatus = CloudBackupStatus(app.filesDir).diagnosticsSummary()
             )
             return DiagnosticsInspectorModel(snapshot, system, profile, trust, session.achievements)
         }

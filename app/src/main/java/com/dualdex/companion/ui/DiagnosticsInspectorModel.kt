@@ -103,7 +103,8 @@ class DiagnosticsInspectorModel(
             snapshot.versionCode, snapshot.buildType, snapshot.gitCommitSha
         ),
         "Android" to "${snapshot.androidRelease} (SDK ${snapshot.androidSdkInt})",
-        "Device" to "${snapshot.deviceManufacturer} ${snapshot.deviceModel} (${snapshot.cpuAbi})"
+        "Device" to "${snapshot.deviceManufacturer} ${snapshot.deviceModel} (${snapshot.cpuAbi})",
+        "Android Backup" to snapshot.androidBackupStatus
     )
 
     private fun gameSection(): DiagnosticsSection {

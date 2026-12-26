@@ -386,6 +386,56 @@ class NuzlockeStoreTest {
         assertFalse(store.save("not-a-sha", stateB))
     }
 
+    @Test
+    fun strictValidationAcceptsOnlyCompleteWellTypedRuns() {
+        val store = NuzlockeStore(tempFolder.newFolder("strict"))
+        val full = NuzlockeRunState(
+            shaA, enabled = true, levelCap = 55,
+            encounters = mapOf("0:17" to AreaEncounter("0:17", "Route 102", 265, "Wurmple", 4, EncounterOutcome.CAUGHT, 1_700_000_000_000)),
+            fallen = mapOf("1:2" to FallenMon("1:2", 265, "Wurmple", "", 5, "Route 102", 0))
+        )
+        val valid = store.encode(full)
+        fun check(json: String) = NuzlockeStore.validateStrictJson(json, shaA)
+        assertTrue(check(valid))
+        assertTrue(check(store.encode(NuzlockeRunState(shaA))))
+        assertFalse(NuzlockeStore.validateStrictJson(valid, shaB))
+        fun with(path: List<Any>, value: Any?): String {
+            val root = org.json.JSONObject(valid)
+            var node: Any = root
+            for (step in path.dropLast(1)) node = if (node is org.json.JSONObject) node.get(step as String) else (node as org.json.JSONArray).get(step as Int)
+            (node as org.json.JSONObject).run { if (value == null) remove(path.last() as String) else put(path.last() as String, value) }
+            return root.toString()
+        }
+        val nil = org.json.JSONObject.NULL
+        val bad = listOf(
+            listOf("schemaVersion") to listOf(null, 2, "1"), listOf("romSha256") to listOf(null, shaB, 1),
+            listOf("enabled") to listOf(null, "true", 1, nil), listOf("dupesClause") to listOf(null, "false", nil),
+            listOf("levelCap") to listOf(null, 0, -1, "55", 5.5, true), listOf("encounters") to listOf(null, "bad", nil, 1),
+            listOf("fallen") to listOf(null, 42, "bad", nil), listOf("unknown") to listOf(1),
+            listOf("encounters", 0, "areaKey") to listOf(null, "", 1), listOf("encounters", 0, "outcome") to listOf(null, "WON", 1),
+            listOf("encounters", 0, "speciesId") to listOf(null, 0, "265"), listOf("encounters", 0, "level") to listOf(null, -1, "4"),
+            listOf("encounters", 0, "recordedAtMs") to listOf(null, -1, "1"), listOf("encounters", 0, "extra") to listOf(1),
+            listOf("fallen", 0, "monKey") to listOf(null, " ", 2), listOf("fallen", 0, "nickname") to listOf(null, 1, nil)
+        )
+        for ((path, values) in bad) for (value in values) assertFalse("$path = $value", check(with(path, value)))
+        // Entries that are not objects, a repeated key that decoding would merge, and trailing data.
+        assertFalse(check(org.json.JSONObject(valid).put("fallen", org.json.JSONArray("[1]")).toString()))
+        val twice = org.json.JSONObject(valid).apply { getJSONArray("fallen").run { put(getJSONObject(0)) } }
+        assertFalse(check(twice.toString()))
+        assertFalse(check("$valid {}"))
+        // Text `JSONTokener` reads as this same complete run although it is not JSON.
+        val lenient = listOf(
+            valid.replace("\"enabled\"", "enabled"), valid.replace("\"enabled\"", "'enabled'"), valid.replace("\"Wurmple\"", "'Wurmple'"),
+            valid.replace("\"Wurmple\"", "Wurmple"), "// run\n$valid", "$valid /* end */", valid.replace("true", "TRUE"),
+            valid.trimEnd().dropLast(1) + ",}", valid.replaceFirst(",", ";")
+        )
+        for (json in lenient) {
+            assertTrue(json != valid)
+            assertFalse(json, check(json))
+        }
+        assertFalse(check(""))
+    }
+
     private fun testMon(species: Int, pid: Long, level: Int = 5) = ParsedPokemon(
         isValid = true, isEmpty = false, pid = pid, tid = 123, sid = 456,
         nickname = "", otName = "Red", species = species, heldItem = 0,

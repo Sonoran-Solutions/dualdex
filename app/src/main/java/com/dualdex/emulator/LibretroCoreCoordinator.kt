@@ -184,6 +184,7 @@ open class LibretroCoreCoordinator(
 
     // Only RomSessionManager binds a successfully loaded image, inside its switch transaction.
     private var cheatRomSha256: String? = null
+    private var cheatRomSystem = SystemId.GBA
 
     /** A direct load is playable but remains unbound until RomSessionManager authorizes it. */
     private var romUnloaded = true
@@ -320,6 +321,8 @@ open class LibretroCoreCoordinator(
             rewindFrameCounter = 0L
         }
         syncRaHardcoreProtectedNative(isPolicyProtected(policy))
+        // Clear live cheats as soon as the session revokes cheat access, under the same core lock.
+        if (changed && !raSession.policy.mayUseCheats) cheatReset()
         if (changed && bridge == null) {
             onCoreThread { raHardcoreNative(active) }
         }
@@ -417,8 +420,9 @@ open class LibretroCoreCoordinator(
     @Volatile internal var romBindingGeneration = 0L
         private set
 
-    internal fun bindCheatRom(identity: RomIdentity) {
+    internal fun bindCheatRom(identity: RomIdentity, system: SystemId = SystemId.GBA) {
         check(ownsCore())
+        cheatRomSystem = system
         cheatRomSha256 = identity.sha256.takeIf { identity.isValid }?.lowercase()
     }
 
@@ -450,6 +454,9 @@ open class LibretroCoreCoordinator(
         check(ownsCore())
         return identity.isValid && cheatRomSha256 == identity.sha256.lowercase()
     }
+
+    /** System of the bound cheat ROM, or null when [identity] is not it. */
+    internal fun cheatSystem(identity: RomIdentity): SystemId? = cheatRomSystem.takeIf { isCheatRom(identity) }
 
     val isExclusiveLocked: Boolean
         get() = lock.isLocked

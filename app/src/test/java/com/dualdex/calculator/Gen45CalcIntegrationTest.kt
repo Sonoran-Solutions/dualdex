@@ -111,7 +111,7 @@ class Gen45CalcIntegrationTest {
     fun manualSinglesReproduceTheReferenceRollsInBothGenerations() {
         val gen4 = outcome(manual(CalcRuleset.GEN4_NDS, garchomp, mon("Metagross"), "Outrage"))
         val sent = json(ready(gen4))
-        assertEquals(setOf("gen", "attacker", "defender", "move", "field"), sent.keySet())
+        assertEquals(setOf("gen", "attacker", "defender", "move", "field"), sent.keys().asSequence().toSet())
         assertEquals(4, sent.getInt("gen"))
         assertEquals("Singles", sent.getJSONObject("field").getString("gameType"))
         assertEquals(100, sent.getJSONObject("attacker").getInt("level"))
@@ -344,7 +344,7 @@ class Gen45CalcIntegrationTest {
         assertTrue(sent.getJSONObject("move").getBoolean("isCustom"))
         assertEquals(
             listOf("Fairy", "Flying"),
-            sent.getJSONObject("attacker").getJSONObject("overrides").getJSONArray("types").toList()
+            sent.getJSONObject("attacker").getJSONObject("overrides").getJSONArray("types").let { a -> List(a.length()) { a.getString(it) } }
         )
         assertTrue(CalcLimitation.GEN45_FAIRY_VALUES_ASSUMED in ready(moonblast).verdict.limitations)
         assertEquals(
@@ -501,7 +501,7 @@ class Gen45CalcIntegrationTest {
             assertEquals(300, it.getJSONObject("liveStats").getInt("atk"))
             assertEquals(1, it.getJSONObject("boosts").getInt("atk"))
             assertEquals("Sand Veil", it.getString("ability"))
-            assertEquals(listOf("Dragon", "Ground"), it.getJSONObject("overrides").getJSONArray("types").toList())
+            assertEquals(listOf("Dragon", "Ground"), it.getJSONObject("overrides").getJSONArray("types").let { a -> List(a.length()) { i -> a.getString(i) } })
         }
         sent.getJSONObject("defender").let {
             assertEquals(400, it.getJSONObject("liveStats").getInt("hp"))
@@ -624,7 +624,7 @@ class Gen45CalcIntegrationTest {
         // Typed values keep meaning "computed" where they are blank.
         val typed = mon("Garchomp").copy(directStats = mapOf(Gen45Stat.ATK to "300"))
         val sent = json(ready(outcome(manual(CalcRuleset.GEN4_NDS, typed, mon("Metagross"), "Outrage"))))
-        assertEquals(setOf("atk"), sent.getJSONObject("attacker").getJSONObject("liveStats").keySet())
+        assertEquals(setOf("atk"), sent.getJSONObject("attacker").getJSONObject("liveStats").keys().asSequence().toSet())
     }
 
     @Test

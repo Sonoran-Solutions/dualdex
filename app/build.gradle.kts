@@ -177,6 +177,7 @@ android {
         // `./ci.sh source-check` both run the census and fail when the committed
         // artifacts are stale.
         unitTests.all {
+            it.maxHeapSize = "1536m"
             val upstreamCheck =
                 (project.findProperty("dualdex.hns.upstreamCheck") as String?) ?: "false"
             it.systemProperty("dualdex.hns.upstreamCheck", upstreamCheck)

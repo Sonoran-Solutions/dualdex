@@ -203,9 +203,8 @@ class NextWaveGbaHacksTest {
             assertTrue(profile.id, CalcLimitation.UNVERIFIED_PROFILE_MANUAL_ONLY in outcome.verdict.limitations)
             val response = execute(outcome)
             assertTrue("${profile.id}: ${response.error}", response.success)
-            // The Gen III engine reports [min, max]; both Tier-B engines report all sixteen rolls.
-            val expectedRolls = if (outcome.verdict.ruleset == CalcRuleset.VANILLA_GEN3) 2 else 16
-            assertEquals(profile.id, expectedRolls, response.range.size)
+            // With #311's full-roll parser, all three engines report all sixteen damage rolls.
+            assertEquals(profile.id, 16, response.range.size)
             assertTrue(profile.id, response.minDamage > 0)
         }
     }

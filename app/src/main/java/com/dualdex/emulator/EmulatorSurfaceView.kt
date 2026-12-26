@@ -455,7 +455,9 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     @Volatile var foldHinge: NdsRect? = null
 
     /** Where the DS screens are drawn; empty outside an NDS session. Written on the GL thread. */
-    @Volatile private var ndsPlacements: List<NdsPlacement> = emptyList()
+    @Volatile internal var ndsPlacements: List<NdsPlacement> = emptyList()
+        private set
+    internal var onNdsPlacementsChanged: (() -> Unit)? = null
     private val ndsVertexBuffer = newFloatBuffer(NDS_QUAD_FLOATS)
     private val ndsTexCoordBuffer = newFloatBuffer(NDS_QUAD_FLOATS)
     private val stylus = NdsStylusTracker { x, y, pressed ->
@@ -813,7 +815,10 @@ class EmulatorSurfaceView @JvmOverloads constructor(
         ndsVertexBuffer.position(0)
         ndsTexCoordBuffer.position(0)
         ndsPlacements = placements
-        post { stylus.cancel() }
+        post {
+            stylus.cancel()
+            onNdsPlacementsChanged?.invoke()
+        }
     }
 
     private fun publishGeometry(width: Int, height: Int, displayAspect: Float) {

@@ -1,7 +1,10 @@
 package com.dualdex.emulator
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -21,7 +24,10 @@ object ControllerInputRouter {
     // Serialize writes separately: physical updates must not wait on a core-lock acquisition
     // during exclusive macros, and leaf [lock] is never held across a core-lock wait.
     private val dispatchLock = Any()
+    // Everything held: [gamepadMask] or [touchMask]. The two sources are written under [lock].
     @Volatile private var physicalMask = 0
+    private var gamepadMask = 0
+    private var touchMask = 0
     private var automatedMask = 0
     private var automatedGeneration: Long? = null
     private var automatedCoordinator: LibretroCoreCoordinator? = null
@@ -36,6 +42,14 @@ object ControllerInputRouter {
     private var exclusive = false
     private var activeExclusiveToken: Any? = null
     private var activeExclusiveJob: Job? = null
+
+    // On-screen turbo, guarded by [lock]. [turboHeld] is the part of [physicalMask] held only by
+    // turbo touch buttons; [turboOutput] is the part of that which is pressed on this frame.
+    private val turboScheduler = TurboInputScheduler()
+    private var turboHeld = 0
+    private var turboOutput = 0
+    // Touches whose turbo Hardcore ended: no input until lifted. The gamepad's own hold still counts.
+    private var revokedTouchMask = 0
 
     private class ExclusiveAutomationToken(
         val token: Any
@@ -52,9 +66,65 @@ object ControllerInputRouter {
 
     class PhysicalButtonHeld : RuntimeException()
 
-    private fun physicalEffectiveMask() = if (exclusive) 0 else (physicalMask and latchedMask.inv())
+    private fun physicalEffectiveMask(): Int {
+        if (exclusive) return 0
+        val held = gamepadMask or (touchMask and revokedTouchMask.inv())
+        return ((held and turboHeld.inv()) or turboOutput) and latchedMask.inv()
+    }
 
     private fun effectiveMask() = physicalEffectiveMask() or automatedMask
+
+    /**
+     * Recomputes the turbo pulses for [held] at [frame]. The live Hardcore policy is read here, under
+     * [lock], every time pulses are about to be published: Hardcore activation sets the policy and
+     * then takes [lock] in [revokeAutomatedMaskAndSync], all under the core lock that frames need,
+     * so no frame can run with a pulse published after activation.
+     */
+    private fun updateTurboLocked(
+        held: Int, cadence: TurboCadence, coordinator: LibretroCoreCoordinator, frame: Long
+    ) {
+        if (held or turboHeld == 0) return
+        if (coordinator.raHardcorePolicy.isHardcoreActive) {
+            stopTurboLocked()
+            return
+        }
+        turboScheduler.config = TurboConfig(TurboConfig.ELIGIBLE_MASK, cadence)
+        turboHeld = held
+        turboOutput = turboScheduler.output(held, frame)
+    }
+
+    /** Touches that were pulsing stay released until pressed again; a new press is a normal hold. */
+    private fun stopTurboLocked() {
+        revokedTouchMask = revokedTouchMask or (turboHeld and touchMask)
+        turboHeld = 0
+        turboOutput = 0
+        turboScheduler.reset()
+    }
+
+    /** Runs turbo on [coordinator]'s completed frames until [scope] ends. */
+    fun driveTurbo(scope: CoroutineScope, coordinator: LibretroCoreCoordinator = coordinatorProvider()): Job =
+        // Unconfined resumes on the thread that completed the frame, which still holds the core lock,
+        // so every frame is seen exactly once and its successor cannot start before the new mask.
+        scope.launch(Dispatchers.Unconfined) {
+            coordinator.frameCompletions.collect { onFrameCompleted(coordinator, it) }
+        }
+
+    internal fun onFrameCompleted(coordinator: LibretroCoreCoordinator, frame: Long) {
+        synchronized(lock) {
+            // The pulse train pauses during an automated press, whose native writes are ordered
+            // separately; the write that ends the press republishes the current output.
+            if (turboHeld == 0 || exclusive || automatedMask != 0) return
+            val before = physicalEffectiveMask()
+            updateTurboLocked(turboHeld, turboScheduler.config.cadence, coordinator, frame)
+            val mask = physicalEffectiveMask()
+            if (mask == before) return
+            try {
+                coordinator.setInputButtons(mask)
+            } catch (_: UnsatisfiedLinkError) {
+                // Host JVM checks do not load the native library.
+            }
+        }
+    }
 
     internal fun markAutomatedNativeDirty(coordinator: LibretroCoreCoordinator) {
         synchronized(lock) {
@@ -70,11 +140,14 @@ object ControllerInputRouter {
      * [lock] preserves `core.lock -> lock`, totally orders generation revocation and Hardcore
      * activation with physical input updates, and guarantees the first replacement frame never
      * observes stale automated bits even when a timed release already cleared [automatedMask].
+     * Turbo pulses are input assistance too, so Hardcore activation ends them in the same write.
      */
     internal fun revokeAutomatedMaskAndSync(coordinator: LibretroCoreCoordinator): Int = synchronized(lock) {
         val matches = automatedCoordinator == null || automatedCoordinator === coordinator
         val hadAutomated = matches && automatedMask != 0
-        val needsNativeSync = hadAutomated || dirtyAutomatedAny || coordinator in dirtyAutomatedCores
+        val endsTurbo = turboHeld != 0 && coordinator.raHardcorePolicy.isHardcoreActive
+        if (endsTurbo) stopTurboLocked()
+        val needsNativeSync = hadAutomated || endsTurbo || dirtyAutomatedAny || coordinator in dirtyAutomatedCores
         if (matches) {
             automatedMask = 0
             automatedGeneration = null
@@ -168,11 +241,24 @@ object ControllerInputRouter {
         }
     }
 
-    fun setPhysicalMask(mask: Int) {
+    /**
+     * Publishes what the [gamepad] and the on-screen controls ([touch]) hold. [turbo] applies to
+     * touch only, and a button the gamepad also holds is a real hold and never pulses; see [driveTurbo].
+     */
+    fun setPhysicalMask(gamepad: Int, touch: Int = 0, turbo: TurboConfig = TurboConfig()) {
         val needsAutomatedDispatch: Boolean
         synchronized(lock) {
-            physicalMask = mask
-            latchedMask = latchedMask and mask
+            gamepadMask = gamepad
+            touchMask = touch
+            physicalMask = gamepad or touch
+            latchedMask = latchedMask and physicalMask
+            revokedTouchMask = revokedTouchMask and touch
+            // A revoked touch stays out of turbo even once Hardcore ends; only lifting it clears that.
+            val turboMask = touch and turbo.buttons and gamepad.inv() and revokedTouchMask.inv()
+            if (turboMask or turboHeld != 0) {
+                val core = automatedCoordinator ?: coordinatorProvider()
+                updateTurboLocked(turboMask, turbo.cadence, core, core.completedFrames)
+            }
             if (exclusive) return
             if (automatedMask == 0) {
                 val targetCore = automatedCoordinator ?: coordinatorProvider()
@@ -213,6 +299,7 @@ object ControllerInputRouter {
         }
     }
 
+    /** Everything held, with turbo buttons solid. */
     fun getPhysicalMask(): Int = physicalMask
     fun getEffectiveMask(): Int = synchronized(lock) { effectiveMask() }
 
@@ -507,6 +594,9 @@ object ControllerInputRouter {
         synchronized(dispatchLock) {
             synchronized(lock) {
                 physicalMask = 0
+                gamepadMask = 0
+                touchMask = 0
+                revokedTouchMask = 0
                 automatedMask = 0
                 automatedGeneration = null
                 automatedCoordinator = null
@@ -514,6 +604,9 @@ object ControllerInputRouter {
                 dirtyAutomatedCores.clear()
                 dirtyAutomatedAny = false
                 latchedMask = 0
+                turboHeld = 0
+                turboOutput = 0
+                turboScheduler.reset()
                 exclusive = false
                 activeExclusiveToken = null
                 activeExclusiveJob = null

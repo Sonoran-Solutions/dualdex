@@ -42,7 +42,6 @@ import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.TouchControlsGeometry
 import com.dualdex.emulator.TouchControlsLayoutEngine
-import com.dualdex.emulator.TouchControlsLayoutRequest
 import com.dualdex.emulator.TouchOverlayView
 import com.dualdex.emulator.TouchUtilityAction
 import com.dualdex.emulator.storage.UserFacingErrorMapper
@@ -353,20 +352,7 @@ class AdaptiveRootContainer(
         refreshQuickPill()
         val controls = layout.touchControlsRect
         val zones = if (controls == null) emptyList() else with(touchControlsLayer) {
-            TouchControlsLayoutEngine.compute(
-                TouchControlsLayoutRequest(
-                    widthPx = controls.width,
-                    heightPx = controls.height,
-                    density = resources.displayMetrics.density,
-                    layout = controlsLayout,
-                    videoViewport = videoViewportInView,
-                    touchSafeInsets = touchSafeInsetsInView,
-                    scale = controlsScale,
-                    utilityOnly = utilityOnlyMode,
-                    rewindAvailable = rewindAvailable,
-                    ergonomics = ergonomics
-                )
-            ).touchZones(controls)
+            TouchControlsLayoutEngine.compute(layoutRequest(controls.width, controls.height)).touchZones(controls)
         }
         quickPill.setArea(input.geometry.touchSafeRect, zones + listOfNotNull(layout.glanceHudRect))
     }

@@ -42,8 +42,8 @@ class RaScreenModelTest {
         val detail = RaScreenModel.modeDetail(state)
         val locked = detail.substringBefore('.')
         for (assist in listOf("Cheats", "Load State", "Rewind", "Touch Battle Controls", "Touch Turbo")) assertTrue(assist in locked)
-        assertFalse(locked.contains("turbo", ignoreCase = true))
-        assertTrue(detail.contains("turbo buttons stay available"))
+        assertFalse(locked.contains("fast-forward", ignoreCase = true))
+        assertTrue(detail.contains("physical turbo buttons stay available"))
     }
 
     @Test

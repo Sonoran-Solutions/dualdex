@@ -1,6 +1,7 @@
 package com.dualdex.emulator.storage
 
 import java.io.File
+import java.nio.file.Files
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -37,18 +38,22 @@ object SaveStateFiles {
      * pause path flushes the battery and writes the resume state within the same second.
      * Any state in [excludedNames] (for example, a backup recovered without establishing its
      * original modification timestamp) is excluded from automatic boot selection.
+     * Links are never followed: a linked state is ignored, and with a linked `battery.sav` nothing is chosen.
      */
     fun newestResumeState(
         dir: File,
         barrierMs: Long = 0L,
         excludedNames: Set<String> = emptySet()
     ): File? {
-        val batteryMs = File(dir, BATTERY).lastModified() // 0 when absent
+        val battery = File(dir, BATTERY)
+        if (Files.isSymbolicLink(battery.toPath())) return null
+        val batteryMs = battery.lastModified() // 0 when absent
         return allResumeStateNames
             .filter { it !in excludedNames }
             .map { File(dir, it) }
             .filter {
-                it.isFile &&
+                !Files.isSymbolicLink(it.toPath()) &&
+                    it.isFile &&
                     it.length() > 0L &&
                     !AtomicSaveFile.isAutoLoadExcluded(it) &&
                     it.lastModified() > barrierMs &&

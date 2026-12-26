@@ -24,6 +24,7 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +49,8 @@ object PatchFlow {
     sealed interface Status {
         data object Idle : Status
         data object Patching : Status
+        /** The patch is valid but names no base ROM (IPS): answer with [applyToBase] or [cancelBaseChoice]. */
+        data class ChooseBase(val patchName: String) : Status
         data class Failed(val reason: String) : Status
         data class Saved(
             val uri: Uri,
@@ -63,15 +66,52 @@ object PatchFlow {
     private val mutableStatus = MutableStateFlow<Status>(Status.Idle)
     val status = mutableStatus.asStateFlow()
 
+    /** A checked IPS patch waiting for the user to pick its base ROM. Owns [spool]. */
+    private class PendingPatch(val spool: File, val stem: String)
+    private val pendingPatch = AtomicReference<PendingPatch?>(null)
+
     /** Pass the picker result here from the Activity. A null URI means the picker was cancelled. */
     fun onPatchPicked(context: Context, uri: Uri?) {
         if (uri == null) return
         val previous = mutableStatus.value
         if (previous == Status.Patching || !mutableStatus.compareAndSet(previous, Status.Patching)) return
+        discardPendingPatch()
+        launchWork(context) { patch(it, uri) }
+    }
+
+    /** Applies the patch behind [Status.ChooseBase] to the ROM the user picked. */
+    fun applyToBase(context: Context, baseUri: Uri, baseFileName: String) {
+        val previous = mutableStatus.value
+        if (previous !is Status.ChooseBase || !mutableStatus.compareAndSet(previous, Status.Patching)) return
+        launchWork(context) { app ->
+            val pending = pendingPatch.getAndSet(null)
+                ?: return@launchWork Status.Failed("Choose the patch again.")
+            try {
+                val sizeHint = if (baseUri.scheme == "content") DocumentFile.fromSingleUri(app, baseUri)?.length() else null
+                val base = app.contentResolver.openInputStream(baseUri)
+                    ?.use { RomPatcher.readBaseRom(it, sizeHint) }
+                    ?: throw IOException("Could not open the base ROM.")
+                applyAndSave(app, linkedRoot(app), base, baseFileName, pending.spool, pending.stem)
+            } finally {
+                pending.spool.delete()
+            }
+        }
+    }
+
+    fun cancelBaseChoice() {
+        val previous = mutableStatus.value
+        if (previous is Status.ChooseBase && mutableStatus.compareAndSet(previous, Status.Idle)) discardPendingPatch()
+    }
+
+    private fun discardPendingPatch() {
+        pendingPatch.getAndSet(null)?.spool?.delete()
+    }
+
+    private fun launchWork(context: Context, work: (Context) -> Status) {
         val app = context.applicationContext
         scope.launch {
             mutableStatus.value = try {
-                patch(app, uri)
+                work(app)
             } catch (e: IllegalArgumentException) {
                 Status.Failed(e.message ?: "Invalid patch.")
             } catch (e: IOException) {
@@ -86,19 +126,30 @@ object PatchFlow {
         }
     }
 
+    private fun linkedRoot(context: Context): DocumentFile? =
+        SettingsManager(context).romsFolderUri?.let(Uri::parse)
+            ?.let { DocumentFile.fromTreeUri(context, it) }?.takeIf { it.isDirectory }
+
     private fun patch(context: Context, uri: Uri): Status {
-        val folder = SettingsManager(context).romsFolderUri?.let(Uri::parse)
-            ?: return Status.Failed("Choose a ROM folder containing the base ROM first.")
-        val root = DocumentFile.fromTreeUri(context, folder)?.takeIf { it.isDirectory }
-            ?: return Status.Failed("DualDex could not open the linked ROM folder.")
         val patchName = DocumentFile.fromSingleUri(context, uri)?.name.orEmpty()
         val stem = patchName.substringBeforeLast('.')
             .replace(Regex("""[\\/:*?"<>|\p{C}]"""), "_")
             .take(80).trim(' ', '.').ifEmpty { "Patched ROM" }
 
         val spoolFile = spoolPatch(context, uri)
+        var keepSpool = false
         try {
             val header = RomPatcher.inspect(spoolFile)
+            if (!header.format.identifiesSource) {
+                pendingPatch.set(PendingPatch(spoolFile, stem))
+                keepSpool = true
+                return Status.ChooseBase(patchName.ifBlank { "this patch" })
+            }
+            if (SettingsManager(context).romsFolderUri == null) {
+                return Status.Failed("Choose a ROM folder containing the base ROM first.")
+            }
+            val root = linkedRoot(context)
+                ?: return Status.Failed("DualDex could not open the linked ROM folder.")
             val candidates = romDocuments(root).map { doc ->
                 RomPatcher.BaseRomCandidate(doc, doc.length().takeIf { it > 0 }) {
                     context.contentResolver.openInputStream(doc.uri)
@@ -106,28 +157,39 @@ object PatchFlow {
             }
             val match = RomPatcher.findMatchingBaseRomWithBudget(header, candidates, spoolFile.length())
                 ?: return Status.Failed("No base ROM matched ${header.sourceSize} bytes and CRC32 %08x.".format(header.sourceCrc32))
-            // The patched ROM keeps the matched base ROM's system, so a .gbc base never becomes a .gba.
-            val extension = SystemDescriptor.canonicalExtensionFor(match.entry.name, SystemId.GBA)
-            val outputStem = normalizeOutputStem(stem, extension)
-            val result = when (val outcome = RomPatcher.apply(match.bytes, spoolFile)) {
-                is PatchOutcome.Failure -> return Status.Failed(outcome.reason)
-                is PatchOutcome.Success -> outcome
-            }
-            val compatibility = detectPatchedCompatibility(
-                outputBytes = result.outputBytes,
-                sha256 = result.sha256,
-                stem = outputStem,
-                extension = extension
-            ) { ProfileLoader.loadProfilesFromAssets(context) }
-            val linkedOutput = saveToFolder(context, root, outputStem, result.outputBytes, extension)
-            if (linkedOutput != null) {
-                return Status.Saved(linkedOutput.first, linkedOutput.second, folder, compatibility, nextSaveId.incrementAndGet())
-            }
-            val output = savePrivately(context, outputStem, result.outputBytes, extension)
-            return Status.Saved(Uri.fromFile(output), output.name, null, compatibility, nextSaveId.incrementAndGet())
+            return applyAndSave(context, root, match.bytes, match.entry.name, spoolFile, stem)
         } finally {
-            spoolFile.delete()
+            if (!keepSpool) spoolFile.delete()
         }
+    }
+
+    private fun applyAndSave(
+        context: Context,
+        root: DocumentFile?,
+        base: ByteArray,
+        baseFileName: String?,
+        spoolFile: File,
+        stem: String
+    ): Status {
+        // The patched ROM keeps the base ROM's system, so a .gbc base never becomes a .gba.
+        val extension = SystemDescriptor.canonicalExtensionFor(baseFileName, SystemId.GBA)
+        val outputStem = normalizeOutputStem(stem, extension)
+        val result = when (val outcome = RomPatcher.apply(base, spoolFile)) {
+            is PatchOutcome.Failure -> return Status.Failed(outcome.reason)
+            is PatchOutcome.Success -> outcome
+        }
+        val compatibility = detectPatchedCompatibility(
+            outputBytes = result.outputBytes,
+            sha256 = result.sha256,
+            stem = outputStem,
+            extension = extension
+        ) { ProfileLoader.loadProfilesFromAssets(context) }
+        val linkedOutput = root?.let { saveToFolder(context, it, outputStem, result.outputBytes, extension) }
+        if (linkedOutput != null) {
+            return Status.Saved(linkedOutput.first, linkedOutput.second, root.uri, compatibility, nextSaveId.incrementAndGet())
+        }
+        val output = savePrivately(context, outputStem, result.outputBytes, extension)
+        return Status.Saved(Uri.fromFile(output), output.name, null, compatibility, nextSaveId.incrementAndGet())
     }
 
     private fun romDocuments(dir: DocumentFile, depth: Int = 0): Sequence<DocumentFile> = sequence {

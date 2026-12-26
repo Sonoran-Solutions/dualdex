@@ -1,9 +1,12 @@
 package com.dualdex.companion.ui
 
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Typeface
+import android.net.Uri
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -12,6 +15,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.contract.ActivityResultContracts
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.BackupStatus
 import com.dualdex.emulator.PreservedAutoResume
@@ -19,10 +26,13 @@ import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.SaveOpOutcome
 import com.dualdex.emulator.SaveSlotInfo
 import com.dualdex.emulator.SaveStateManager
+import com.dualdex.emulator.SaveStateThumbnailStore
+import com.dualdex.emulator.SaveStateUndoManager
 import com.dualdex.emulator.storage.LegacyCandidate
 import com.dualdex.emulator.storage.SaveBackupExporter
 import com.dualdex.emulator.storage.SaveShareStore
 import com.dualdex.emulator.storage.SaveStateFiles
+import com.dualdex.emulator.storage.UnifiedSaveArchive
 import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.settings.SettingsManager
@@ -44,6 +54,22 @@ data class PendingSlotOverwrite(
     val slotIndex: Int,
     val existingFormattedDate: String
 )
+
+/**
+ * Where a save screen registers its archive pickers, and under which keys.
+ *
+ * Both displays use the same Activity's registry, and while the companion moves between them both
+ * screens are attached for a moment. With shared keys the one going away would unregister the
+ * pickers of the one that stays.
+ */
+internal class ArchivePickerHost private constructor(val registry: ActivityResultRegistry, val keyPrefix: String) {
+    companion object {
+        /** [own] is the registry of the Activity the screen is in; [host] the one supplied to a second display. */
+        fun select(own: ActivityResultRegistry?, host: ActivityResultRegistry?): ArchivePickerHost? =
+            own?.let { ArchivePickerHost(it, "save_archive") }
+                ?: host?.let { ArchivePickerHost(it, "save_archive_secondary") }
+    }
+}
 
 /**
  * Pure-JVM state machine for inline `#178`-safe save-slot overwrite confirmations.
@@ -185,6 +211,9 @@ class SaveStateScreenView(
     }
 
     private val saveStateManager = SaveStateManager.getInstance(context)
+    private val settingsManager = SettingsManager(context)
+    private val undoManager = SaveStateUndoManager(saveStateManager)
+    private val thumbnailStore = SaveStateThumbnailStore(saveStateManager.canonicalBaseDirPath())
     private var viewScope: CoroutineScope? = null
     private val busyDependentButtons = mutableListOf<Pair<TextView, Boolean>>()
     private val activeOperationIds = mutableSetOf<Long>()
@@ -245,6 +274,19 @@ class SaveStateScreenView(
     private val batteryImportConfirmProceedBtn: TextView
     private val batteryImportConfirmCancelBtn: TextView
 
+    // Save archive (.sav + clock + checksums in one ZIP)
+    private val exportArchiveBtn: TextView
+    private val importArchiveBtn: TextView
+    private val archiveUnavailableView: TextView
+    private val archiveConfirmCard: LinearLayout
+    private val archiveConfirmMessageView: TextView
+    private val archiveConfirmProceedBtn: TextView
+    private val archiveConfirmCancelBtn: TextView
+    private var exportArchiveLauncher: ActivityResultLauncher<String>? = null
+    private var importArchiveLauncher: ActivityResultLauncher<Array<String>>? = null
+    private var pendingArchiveExportSha: String? = null
+    private var pendingArchive: UnifiedSaveArchive.Contents? = null
+
     // Storage Views
     private val storageCard: LinearLayout
     private val storageLocationView: TextView
@@ -262,7 +304,6 @@ class SaveStateScreenView(
     private val shareConfirmMessageView: TextView
     private val shareConfirmProceedBtn: TextView
     private val shareConfirmCancelBtn: TextView
-    private val settingsManager = SettingsManager(context)
 
     // Legacy Migration Views
     private val legacySection: LinearLayout
@@ -460,14 +501,13 @@ class SaveStateScreenView(
             }
             addView(actionStrips.strip(qSaveBtn, qLoadBtn))
 
-            undoLoadBtn = DualDexComponents.ghostControl(context, "Undo Last Load") {
+            undoLoadBtn = DualDexComponents.ghostControl(context, "Undo Last Quick-Load") {
                 val identity = getRomIdentity() ?: return@ghostControl
                 performDetailedOperation(
                     "Restored the game from before the last load",
                     UserFacingErrorMapper.ErrorOperation.LOAD_SAVE_STATE
                 ) {
-                    val ok = saveStateManager.undoLoad(identity)
-                    SaveOpOutcome(ok, if (ok) null else UserFacingErrorMapper.invalidOrIncompatibleSaveState("previous state"))
+                    undoManager.undoLastLoad(identity)
                 }
             }
             addView(undoLoadBtn, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -570,6 +610,65 @@ class SaveStateScreenView(
             })
         }
         content.addView(batterySaveCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(DualDexTheme.Spacing.section)
+        })
+
+        // 5b. One-game save archive
+        val archiveCard = DualDexComponents.surfaceCard(context, elevated = false).apply {
+            addView(DualDexComponents.sectionTitle(context, "Save Archive (.zip)"))
+            addView(TextView(context).apply {
+                text = "This game's battery save, its clock file if it has one, and checksums in one file. " +
+                    "An archive is checked in full before anything is replaced."
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.meta
+                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.compact))
+            })
+            exportArchiveBtn = DualDexComponents.secondaryButton(context, "Export Save Archive") {
+                val identity = getRomIdentity() ?: return@secondaryButton
+                pendingArchiveExportSha = identity.sha256
+                launchPicker { exportArchiveLauncher?.launch(UnifiedSaveArchive.suggestedFileName(identity.displayName)) }
+            }
+            importArchiveBtn = DualDexComponents.secondaryButton(context, "Import Save Archive") {
+                // Providers label ZIPs inconsistently; the contents are what gets checked.
+                launchPicker { importArchiveLauncher?.launch(arrayOf("*/*")) }
+            }
+            addView(actionStrips.strip(exportArchiveBtn, importArchiveBtn))
+            archiveUnavailableView = TextView(context).apply {
+                text = "Save archives are not available on this screen."
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.compact
+                setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
+                visibility = View.GONE
+            }
+            addView(archiveUnavailableView)
+
+            archiveConfirmCard = DualDexComponents.surfaceCard(context, elevated = true).apply {
+                visibility = View.GONE
+                archiveConfirmMessageView = TextView(context).apply {
+                    setTextColor(DualDexTheme.Color.warning)
+                    textSize = DualDexTheme.Type.meta
+                    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                    setPadding(0, 0, 0, context.dp(DualDexTheme.Spacing.compact))
+                }
+                addView(archiveConfirmMessageView)
+                archiveConfirmProceedBtn = DualDexComponents.destructiveButton(context, "Replace Save") {
+                    val contents = pendingArchive
+                    val identity = getRomIdentity()
+                    pendingArchive = null
+                    renderArchiveControls()
+                    if (contents != null && identity != null) importArchive(identity, contents)
+                }
+                archiveConfirmCancelBtn = DualDexComponents.secondaryButton(context, "Cancel") {
+                    pendingArchive = null
+                    renderArchiveControls()
+                }
+                addView(actionStrips.strip(archiveConfirmProceedBtn, archiveConfirmCancelBtn))
+            }
+            addView(archiveConfirmCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = context.dp(DualDexTheme.Spacing.compact)
+            })
+        }
+        content.addView(archiveCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
 
@@ -749,6 +848,95 @@ class SaveStateScreenView(
         batteryImportConfirmCancelBtn.isEnabled = !isBusy
     }
 
+    private fun renderArchiveControls() {
+        val identity = getRomIdentity()
+        val contents = pendingArchive?.takeIf { it.romSha256.equals(identity?.sha256, ignoreCase = true) }
+        pendingArchive = contents
+        val hasPicker = exportArchiveLauncher != null
+        exportArchiveBtn.isEnabled = !isBusy && identity != null && hasPicker
+        importArchiveBtn.isEnabled = !isBusy && identity != null && hasPicker
+        archiveUnavailableView.visibility = if (isAttachedToWindow && !hasPicker) View.VISIBLE else View.GONE
+        archiveConfirmCard.visibility = if (contents != null && !isBusy) View.VISIBLE else View.GONE
+        if (contents != null) {
+            val saved = SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault()).format(Date(contents.exportedAtMs))
+            archiveConfirmMessageView.text = "Replace this game's battery save with the archive from $saved " +
+                "(${contents.batterySav.size / 1024} KB${if (contents.rtc != null) " and clock" else ""})? " +
+                "The current save is backed up first and the game restarts."
+        }
+    }
+
+    private fun launchPicker(launch: () -> Unit) {
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            showInlineStatus("No file picker is available on this device.", isSuccess = false)
+        }
+    }
+
+    private fun registerArchivePickers() {
+        val activity = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<ComponentActivity>().firstOrNull()
+        val host = ArchivePickerHost.select(activity?.activityResultRegistry, hostPickerRegistry) ?: return
+        exportArchiveLauncher = host.registry.register(
+            "${host.keyPrefix}_export", ActivityResultContracts.CreateDocument("application/zip")
+        ) { uri -> if (uri != null) exportArchive(uri) }
+        importArchiveLauncher = host.registry.register(
+            "${host.keyPrefix}_import", ActivityResultContracts.OpenDocument()
+        ) { uri -> if (uri != null) inspectArchive(uri) }
+    }
+
+    private fun exportArchive(uri: Uri) {
+        val identity = getRomIdentity()
+        if (identity == null || !identity.sha256.equals(pendingArchiveExportSha, ignoreCase = true)) {
+            showInlineStatus("Active game changed; export the archive again.", isSuccess = false)
+            return
+        }
+        performDetailedOperation("Save archive exported", UserFacingErrorMapper.ErrorOperation.EXPORT_BATTERY_SAVE) {
+            // "wt": a longer file being replaced must not keep its old tail.
+            saveStateManager.exportSaveArchive(identity) { context.contentResolver.openOutputStream(uri, "wt") }
+        }
+    }
+
+    /** Checks the picked archive; nothing is changed until the inline confirmation is accepted. */
+    private fun inspectArchive(uri: Uri) {
+        val identity = getRomIdentity() ?: return
+        performDetailedOperation(
+            "Archive checked. Confirm below to replace the save.",
+            UserFacingErrorMapper.ErrorOperation.IMPORT_BATTERY_SAVE
+        ) {
+            val result = context.contentResolver.openInputStream(uri)?.use(UnifiedSaveArchive::read)
+            when {
+                result is UnifiedSaveArchive.ReadResult.Rejected -> SaveOpOutcome(false, result.reason)
+                result !is UnifiedSaveArchive.ReadResult.Valid -> SaveOpOutcome(false, "The archive could not be opened.")
+                !result.contents.romSha256.equals(identity.sha256, ignoreCase = true) ->
+                    SaveOpOutcome(false, "This archive belongs to a different game or ROM version.")
+                else -> {
+                    withContext(Dispatchers.Main) { pendingArchive = result.contents }
+                    SaveOpOutcome(true)
+                }
+            }
+        }
+    }
+
+    private fun importArchive(identity: RomIdentity, contents: UnifiedSaveArchive.Contents) {
+        performDetailedOperation(
+            "Save archive imported. The game restarted with it.",
+            UserFacingErrorMapper.ErrorOperation.IMPORT_BATTERY_SAVE
+        ) {
+            saveStateManager.importSaveArchive(identity, contents)
+        }
+    }
+
+    /** Decodes to about a tile's size, so an unexpectedly large picture cannot exhaust memory. */
+    private fun decodeThumbnail(image: ByteArray): Bitmap? = runCatching {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(image, 0, image.size, options)
+        options.inJustDecodeBounds = false
+        options.inSampleSize = 1
+        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > MAX_THUMBNAIL_EDGE_PX) options.inSampleSize *= 2
+        BitmapFactory.decodeByteArray(image, 0, image.size, options)
+    }.getOrNull()
+
     private fun renderShareConfirmation() {
         val currentSha = getRomIdentity()?.sha256
         val pending = sharePendingConfirmation
@@ -820,6 +1008,7 @@ class SaveStateScreenView(
             button.isEnabled = !isBusy && enabledWithoutBusy
         }
         renderBatteryImportConfirmation()
+        renderArchiveControls()
         renderShareConfirmation()
     }
 
@@ -977,11 +1166,13 @@ class SaveStateScreenView(
             val autoResumeModified = if (autoResumeFile.exists() && autoResumeFile.length() > 0L) autoResumeFile.lastModified() else 0L
 
             val slots = saveStateManager.getAllSlotsInfo(identity, SaveStateFiles.SLOT_COUNT, profile.name, profile.id)
-            val thumbs = slots.associate { slot ->
-                slot.slotIndex to saveStateManager.getSlotThumbnail(identity, slot.slotIndex)
-                    ?.let { runCatching { BitmapFactory.decodeFile(it.absolutePath) }.getOrNull() }
+            if (!settingsManager.isSchemaReadOnly) {
+                synchronized(SaveStateManager.globalSaveLock) { thumbnailStore.deleteOrphans(identity.storageKey) }
             }
-            val undoAvailable = saveStateManager.hasUndoLoad(identity)
+            val thumbs = slots.associate { slot ->
+                slot.slotIndex to thumbnailStore.read(identity.storageKey, slot.slotIndex)?.let(::decodeThumbnail)
+            }
+            val undoAvailable = undoManager.isAvailable(identity)
             val candidates = saveStateManager.discoverLegacyCandidates()
 
             withContext(Dispatchers.Main) {
@@ -1192,7 +1383,7 @@ class SaveStateScreenView(
                     return@setOnClickListener
                 }
                 performDetailedOperation(
-                    "Slot ${slot.slotIndex} loaded (Undo Last Load reverts)",
+                    "Slot ${slot.slotIndex} loaded (Undo Last Quick-Load reverts)",
                     UserFacingErrorMapper.ErrorOperation.LOAD_SAVE_STATE
                 ) {
                     saveStateManager.loadSlotDetailed(identity, slot.slotIndex, profile.name, profile.id)
@@ -1362,6 +1553,8 @@ class SaveStateScreenView(
                 saveStateManager.backupStatus.collectLatest { renderBackupStatus(it) }
             }
         }
+        // After the scope exists: a result picked while this view was detached is delivered during registration.
+        registerArchivePickers()
         renderBackupStatus(saveStateManager.backupStatus.value)
         refreshUI()
     }
@@ -1371,8 +1564,23 @@ class SaveStateScreenView(
         viewScope?.cancel()
         viewScope = null
         refreshGeneration++
+        exportArchiveLauncher?.unregister()
+        importArchiveLauncher?.unregister()
+        exportArchiveLauncher = null
+        importArchiveLauncher = null
+        pendingArchive = null
         activeOperationIds.clear()
         busyDependentButtons.clear()
         renderBusyState()
+    }
+
+    companion object {
+        private const val MAX_THUMBNAIL_EDGE_PX = 1024
+
+        /**
+         * Set by the Activity for the second-screen companion, whose window context does not lead
+         * back to an Activity. Cleared when that Activity is destroyed.
+         */
+        var hostPickerRegistry: ActivityResultRegistry? = null
     }
 }

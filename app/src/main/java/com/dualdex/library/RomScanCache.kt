@@ -10,18 +10,22 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 
-/** One scanned ROM's verdict. Valid only while [size] and [mtime] still match the file. */
+/**
+ * One scanned ROM's verdict. Valid only while [size], [mtime] and [fileName] still match the file:
+ * the name decides the system and can decide the profile, and a document keeps its URI when renamed.
+ */
 data class ScanVerdict(
     val path: String,
     val size: Long,
     val mtime: Long,
     val sha256: String,
     val status: RomCompatibilityStatus,
-    val profileName: String
+    val profileName: String,
+    val fileName: String
 )
 
 /**
- * Per-file scan verdicts keyed by path and invalidated by size+mtime, so a rescan only hashes
+ * Per-file scan verdicts keyed by path and invalidated by size, mtime or name, so a rescan only hashes
  * new or changed ROMs. Profile changes invalidate all verdicts. Persisted as one small JSON file.
  */
 class RomScanCache(private val file: File, profiles: List<RomHackProfile>) {
@@ -45,7 +49,8 @@ class RomScanCache(private val file: File, profiles: List<RomHackProfile>) {
                             o.getLong("mtime"),
                             o.getString("sha256"),
                             status,
-                            o.optString("profile")
+                            o.optString("profile"),
+                            o.getString("name")
                         )
                     }
                 }
@@ -53,8 +58,10 @@ class RomScanCache(private val file: File, profiles: List<RomHackProfile>) {
         }
     }
 
-    fun lookup(path: String, size: Long, mtime: Long): ScanVerdict? =
-        entries[path]?.takeIf { it.size == size && it.mtime == mtime }
+    fun lookup(path: String, size: Long, mtime: Long, fileName: String): ScanVerdict? =
+        entries[path]?.takeIf {
+            it.size == size && it.mtime == mtime && it.fileName.equals(fileName, ignoreCase = true)
+        }
 
     fun put(verdict: ScanVerdict) { entries[verdict.path] = verdict }
 
@@ -67,7 +74,7 @@ class RomScanCache(private val file: File, profiles: List<RomHackProfile>) {
         entries.values.forEach {
             json.put(it.path, JSONObject()
                 .put("size", it.size).put("mtime", it.mtime).put("sha256", it.sha256)
-                .put("status", it.status.name).put("profile", it.profileName))
+                .put("status", it.status.name).put("profile", it.profileName).put("name", it.fileName))
         }
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, file.name + ".tmp")
@@ -99,7 +106,8 @@ class RomScanCache(private val file: File, profiles: List<RomHackProfile>) {
                 .joinToString("") { "%02x".format(it) }
         }
 
-        const val FORMAT_VERSION = 1
+        /** 2: GB, GBC and NDS ROMs are no longer matched to GBA profiles, so older verdicts are dropped. Entries also need their file name. */
+        const val FORMAT_VERSION = 2
         const val MAX_DEPTH = 3
         fun isRomName(name: String): Boolean = SystemDescriptor.isSupportedRomFilename(name)
     }

@@ -84,6 +84,19 @@ class NdsDualScreenLayoutTest {
     }
 
     @Test
+    fun integerZoomUsesTheActualFrameAndKeepsStylusCoordinatesOnTheTouchScreen() {
+        val split = view(NdsLayoutMode.DS_TOP_BOTTOM_SPLIT, SECONDARY, secondary = true)!!
+        val touch = layout.placements(split, 1281, 961, stretch = true, integerScaleWidth = 512)
+        assertRect(128f, 96f, 1152f, 864f, touch.rectOf(BOTTOM))
+        assertNull(layout.pointerFor(touch, 127f, 480f))
+        assertNotNull(layout.pointerFor(touch, 128f, 480f))
+
+        val pair = layout.placements(NdsView(NdsArrangement.STACKED, TOP), 800, 800, integerScaleWidth = 256)
+        assertRect(144f, 16f, 656f, 400f, pair.rectOf(TOP))
+        assertRect(144f, 400f, 656f, 784f, pair.rectOf(BOTTOM))
+    }
+
+    @Test
     fun splitWithoutASecondSurfaceStillShowsTheTouchScreen() {
         val placements = layout.placements(view(NdsLayoutMode.DS_TOP_BOTTOM_SPLIT, secondary = false)!!, 1920, 1080)
         assertEquals(setOf(TOP, BOTTOM), placements.map { it.screen }.toSet())

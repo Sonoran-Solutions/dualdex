@@ -18,9 +18,11 @@ import com.dualdex.emulator.storage.SaveBackupExporter
 import com.dualdex.emulator.storage.SaveShareStore
 import com.dualdex.emulator.storage.SaveStateFiles
 import com.dualdex.emulator.storage.SaveWriteResult
+import com.dualdex.emulator.storage.UnifiedSaveArchive
 import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.settings.SettingsManager
 import com.dualdex.settings.StorageSchemaMigration
+import com.dualdex.system.SystemDescriptor
 import com.dualdex.system.SystemId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,6 +43,7 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -100,10 +103,17 @@ open class SaveStateManager(
     customCoordinator: LibretroCoreCoordinator? = null,
     private val customSettingsManager: SettingsManager? = null,
     private val customShareStore: SaveShareStore? = null,
-    private val customShareExportExecutor: ExecutorService? = null
+    private val customShareExportExecutor: ExecutorService? = null,
+    /** Replaces the PNG or JPEG capture of the current frame, which needs a device. */
+    private val customFrameCapture: (() -> ByteArray?)? = null
 ) {
     var coreCoordinator: LibretroCoreCoordinator = customCoordinator
         ?: (if (coreBridge != null) LibretroCoreCoordinator(coreBridge) else LibretroCoreCoordinator.defaultInstance)
+        set(value) {
+            field.removeHardcoreActivationListener(hardcoreActivationListener)
+            field = value
+            value.addHardcoreActivationListener(hardcoreActivationListener)
+        }
 
     var coreBridge: LibretroCoreBridge? = coreBridge
         set(value) {
@@ -135,14 +145,36 @@ open class SaveStateManager(
     /** [romSessionGeneration] of the game in the core, or null while none is loaded. */
     internal val loadedGameGeneration: Long?
         get() = if (activeIdentity != null) romSessionGeneration else null
-    private var undoCapturedGeneration: Long? = null
-    private var undoCapturedRomSha256: String? = null
+
+    private data class UndoCapture(val sessionGeneration: Long, val romSha256: String)
+
+    /** The load Undo can revert, or null. Set and used under the core lock, so Hardcore cannot start in between. */
+    @Volatile
+    private var undoCapture: UndoCapture? = null
+
+    /**
+     * Hardcore forbids returning to the state from before a load, for good: whichever way it starts,
+     * the capture is dropped and its files erased, whether or not any screen is open. Runs with the
+     * core lock held, so it must not take [globalSaveLock].
+     */
+    private val hardcoreActivationListener = Runnable {
+        undoCapture = null
+        activeIdentity?.let(::eraseUndoSnapshot)
+    }
+
     private val inMemoryPreservedResumeByRomKey = mutableMapOf<String, String>()
     private val _preservedAutoResume = MutableStateFlow<PreservedAutoResume?>(null)
     val preservedAutoResume: StateFlow<PreservedAutoResume?> = _preservedAutoResume.asStateFlow()
     private val _backupStatus = MutableStateFlow<BackupStatus?>(null)
     val backupStatus: StateFlow<BackupStatus?> = _backupStatus.asStateFlow()
     private var failedAutoResumePreservationGeneration: Long? = null
+
+    /**
+     * True after a failed import whose rollback the core refused: the running game may hold a save the
+     * player was told was not imported. Until a ROM load, a loaded battery save or a complete import
+     * replaces it, neither it nor a state containing it is written to disk. Guarded by [globalSaveLock].
+     */
+    private var liveBatteryPersistenceBlocked = false
     private val shareExportSeqByRom = ConcurrentHashMap<String, AtomicLong>()
 
     /**
@@ -156,10 +188,9 @@ open class SaveStateManager(
         set(value) {
             field = value
             if (value == null || !value.isValid ||
-                !undoCapturedRomSha256.equals(value.sha256, ignoreCase = true)
+                !undoCapture?.romSha256.equals(value.sha256, ignoreCase = true)
             ) {
-                undoCapturedGeneration = null
-                undoCapturedRomSha256 = null
+                undoCapture = null
             }
             if (value == null || !value.isValid ||
                 _preservedAutoResume.value?.romSha256?.equals(value.sha256, ignoreCase = true) != true
@@ -177,6 +208,13 @@ open class SaveStateManager(
         BatterySaveFormat.of(coreCoordinator.getSaveRamSize(), coreCoordinator.getRtcSize())
     }
 
+    private fun canImport(format: BatterySaveFormat): Boolean {
+        val maxSram = if (coreCoordinator.activeSystem == SystemId.NDS) {
+            SystemDescriptor.forSystem(SystemId.NDS).maxSaveBytes
+        } else MAX_SUPPORTED_SRAM_BYTES
+        return format.sramBytes <= maxSram && format.rtcBytes <= UnifiedSaveArchive.MAX_RTC_BYTES
+    }
+
     /** Sizes at which the existing `battery.sav` may become `.bak`; see [AtomicSaveFile.copyFromStaging]. */
     private fun rotatableBatterySizes(format: BatterySaveFormat?): Set<Long>? =
         if (batteryRejectedForSession) emptySet() else format?.acceptedBytes
@@ -185,19 +223,25 @@ open class SaveStateManager(
     private fun nativeLoadState(path: String): Boolean = coreCoordinator.loadState(path)
     private fun nativeResetCore() { coreCoordinator.resetCore() }
 
+    init {
+        coreCoordinator.addHardcoreActivationListener(hardcoreActivationListener)
+    }
+
     /** Records the game just loaded into the core and returns its new [romSessionGeneration]. */
     fun setActiveGame(identity: RomIdentity, profileName: String? = null, profileId: String? = null): Long =
         synchronized(globalSaveLock) {
             romSessionGeneration++
-            undoCapturedGeneration = null
-            undoCapturedRomSha256 = null
+            undoCapture = null
             batteryRejectedForSession = false
+            liveBatteryPersistenceBlocked = false
             activeIdentity = identity
             activeProfileName = profileName
             activeProfileId = profileId
             _preservedAutoResume.value = null
             failedAutoResumePreservationGeneration = null
             if (identity.isValid) {
+                // A ROM can load straight into Hardcore, before this identity was known to the listener.
+                if (coreCoordinator.raHardcorePolicy.isHardcoreActive) eraseUndoSnapshot(identity)
                 migrateOldBranchDirIfPresent(identity)
                 recordMetadata(identity, profileId)
                 restoreDurablePreservedAutoResumeLocked(identity)
@@ -227,10 +271,9 @@ open class SaveStateManager(
             if (!exists()) mkdirs()
         }
 
+    /** Only read from, so never created: creating it could follow a dangling link. */
     private val fallbackBaseDir: File
-        get() = File(customBaseDir ?: context?.filesDir ?: File("build/test_saves"), "saves_fallback").apply {
-            if (!exists()) mkdirs()
-        }
+        get() = File(customBaseDir ?: context?.filesDir ?: File("build/test_saves"), "saves_fallback")
 
     fun getCanonicalRomDir(identity: RomIdentity): File {
         return File(canonicalBaseDir, identity.storageKey).apply {
@@ -243,12 +286,16 @@ open class SaveStateManager(
     }
 
     fun getStagingFile(identity: RomIdentity, fileName: String): File {
-        return File(stagingDir, "${identity.storageKey}__$fileName")
+        return File(stagingDir, stagingName(identity, fileName))
     }
+
+    private fun stagingName(identity: RomIdentity, fileName: String) = "${identity.storageKey}__$fileName"
 
     fun isUsingSaf(): Boolean = safMirrorStore.isSafConfigured() && safMirrorStore.getSafFolder() != null
 
     fun getSafMirrorStatus(identity: RomIdentity, fileName: String = "battery.sav"): MirrorStatus {
+        // The check hashes the file, so it must not follow a link either.
+        if (refusesSaveFolder("getSafMirrorStatus", identity, listOf(fileName))) return MirrorStatus.UNAVAILABLE
         val canonicalFile = canonicalFilePath(identity, fileName)
         return safMirrorStore.checkMirrorStatus(identity, fileName, canonicalFile)
     }
@@ -272,13 +319,14 @@ open class SaveStateManager(
         explicitStatus: MirrorStatus? = null
     ) {
         if (!identity.isValid || isStorageSchemaReadOnly()) return
-        val metaFile = getCanonicalFile(identity, "metadata.json")
+        if (refusesSaveFolder("recordMetadata", identity, AtomicSaveFile.siblingNames(METADATA))) return
+        val metaFile = getCanonicalFile(identity, METADATA)
         val existing = if (metaFile.exists()) {
             RomSaveMetadata.fromJson(metaFile.readText())
         } else null
 
         val finalStatus = explicitStatus ?: if (safMirrorStore.isSafConfigured()) {
-            safMirrorStore.checkMirrorStatus(identity, "battery.sav", getCanonicalFile(identity, "battery.sav"))
+            getSafMirrorStatus(identity)
         } else {
             MirrorStatus.UNAVAILABLE
         }
@@ -303,8 +351,23 @@ open class SaveStateManager(
     // Old Branch Title+12Hash Migration
     // ---------------------------------------------------------
 
+    /** Why the existing old-branch folder [oldDir] may not be migrated, or null. Checks each folder from the legacy root down. */
+    private fun validateOldBranchDir(oldDir: File): String? {
+        val rootPath = fallbackBaseDir.toPath()
+        val dirPath = oldDir.toPath()
+        if (Files.isSymbolicLink(rootPath)) return "the legacy saves root is a symbolic link"
+        if (Files.isSymbolicLink(dirPath)) return "the legacy ROM folder is a symbolic link"
+        val rootRealPath = rootPath.toRealPath()
+        val dirRealPath = dirPath.toRealPath()
+        if (!dirRealPath.startsWith(rootRealPath) || dirRealPath == rootRealPath) {
+            return "the legacy ROM folder escapes the legacy saves root"
+        }
+        if (Files.isSymbolicLink(dirPath.resolve(".migration_in_progress"))) return "its progress marker is a symbolic link"
+        return null
+    }
+
     fun migrateOldBranchDirIfPresent(identity: RomIdentity): Boolean {
-        if (!identity.isValid || isStorageSchemaReadOnly()) return false
+        if (!identity.isValid || isStorageSchemaReadOnly() || refusesSaveFolder("migrateOldBranch", identity)) return false
         val canonicalDir = getCanonicalRomDir(identity)
 
         // Check fallbackBaseDir for <sanitizedTitle>__<shortHash>
@@ -312,6 +375,11 @@ open class SaveStateManager(
         val oldDir = File(fallbackBaseDir, oldKey)
         if (!oldDir.exists() || !oldDir.isDirectory) return false
 
+        // Before the marker is checked, created or deleted, or any file is listed.
+        validateOldBranchDir(oldDir)?.let { reason ->
+            Log.e(TAG, "Refusing old-branch migration for $oldKey: $reason")
+            return false
+        }
         val inProgressMarker = File(oldDir, ".migration_in_progress")
         val resumingIncomplete = inProgressMarker.exists()
 
@@ -321,9 +389,13 @@ open class SaveStateManager(
 
         if (canonicalHasSaves && !resumingIncomplete) return false
 
-        val oldFiles = oldDir.listFiles { f ->
-            f.isFile && !AtomicSaveFile.isInternalSidecarName(f.name)
-        } ?: return false
+        // Linked files are left where they are: a copy would turn outside content into a regular save file.
+        val (linkedFiles, oldFiles) = (oldDir.listFiles { f ->
+            !AtomicSaveFile.isInternalSidecarName(f.name) && (f.isFile || Files.isSymbolicLink(f.toPath()))
+        } ?: return false).partition { Files.isSymbolicLink(it.toPath()) }
+        for (file in linkedFiles) Log.e(TAG, "Not migrating ${file.name} from $oldKey: it is a symbolic link")
+        // Without the file that says how old a state may be, no migrated state is safe to resume by itself.
+        val freshnessUnknown = linkedFiles.any { it.name == SaveStateFiles.BATTERY || it.name == SaveStateFiles.RESUME_BARRIER }
 
         if (oldFiles.isEmpty()) return false
 
@@ -355,7 +427,7 @@ open class SaveStateManager(
             if (AtomicSaveFile.copyFromStaging(
                     stagingFile = file,
                     targetFile = target,
-                    markAutoLoadExcluded = sourceExcluded,
+                    markAutoLoadExcluded = sourceExcluded || (isStateFile && freshnessUnknown),
                     preserveSourceTimestampForAutoLoad = isStateFile,
                     preserveSourceTimestamp = isFreshnessAnchor
                 )
@@ -386,6 +458,14 @@ open class SaveStateManager(
     private fun isLoadedRom(identity: RomIdentity): Boolean =
         activeIdentity?.sha256.equals(identity.sha256, ignoreCase = true)
 
+    /**
+     * True when the running game's battery RAM is left over from a failed import and must never reach
+     * disk. Leaving the game then skips the usual flush; it could not succeed, and reloading is the way out.
+     */
+    fun mustDiscardLiveBattery(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
+        liveBatteryPersistenceBlocked && isLoadedRom(identity)
+    }
+
     private fun refuse(op: String, identity: RomIdentity): Boolean {
         if (!identity.isValid) {
             Log.e(TAG, "Refusing $op on invalid RomIdentity")
@@ -400,6 +480,12 @@ open class SaveStateManager(
 
     /** Serializes the core into [fileName] via staging; the previous file is kept as `.bak` by [AtomicSaveFile]. */
     private fun writeState(identity: RomIdentity, fileName: String): File? {
+        // A state carries the live battery RAM, and boot resume would bring it back after a reload.
+        if (liveBatteryPersistenceBlocked) {
+            Log.e(TAG, "Refusing to write $fileName: $LIVE_BATTERY_BLOCKED_MESSAGE")
+            return null
+        }
+        if (refusesStatePaths("write", identity, fileName)) return null
         val stagingFile = getStagingFile(identity, fileName)
         val ok = nativeSaveState(stagingFile.absolutePath)
         if (!ok || !stagingFile.exists() || stagingFile.length() == 0L) return null
@@ -428,6 +514,8 @@ open class SaveStateManager(
         allowRecovery: Boolean = true
     ): Boolean {
         if (!coreCoordinator.raHardcorePolicy.mayLoadSaveState) return false
+        // Before anything is recovered, cleaned up, read or staged: a link could lead outside the save folders.
+        if (refusesStatePaths("load", identity, fileName)) return false
         val readOnly = isStorageSchemaReadOnly()
         val canonicalFile = if (readOnly) {
             canonicalFilePath(identity, fileName)
@@ -449,27 +537,32 @@ open class SaveStateManager(
         val stagingFile = getStagingFile(identity, fileName)
         canonicalFile.copyTo(stagingFile, overwrite = true)
         if (!stagingFile.exists() || stagingFile.length() == 0L) return false
-        var undoCapturedForThisLoad = false
-        if (snapshotUndo) {
-            undoCapturedGeneration = null
-            undoCapturedRomSha256 = null
-            if (!readOnly) {
-                // Drop the previous undo first: if the new snapshot fails, the UI must not offer an
-                // undo that reverts to some older, unrelated point. The load itself still proceeds.
-                getCanonicalFile(identity, SaveStateFiles.UNDO_LOAD).delete()
-                if (writeState(identity, SaveStateFiles.UNDO_LOAD) == null) {
-                    Log.w(TAG, "Could not snapshot undo state before loading $fileName; no undo offered")
-                } else {
-                    undoCapturedForThisLoad = true
+        // One core transaction, so Hardcore starts either before it (and the load is refused) or after
+        // it (and the listener finds the finished snapshot to erase).
+        return coreCoordinator.executeExclusive {
+            if (!coreCoordinator.raHardcorePolicy.mayLoadSaveState) return@executeExclusive false
+            var captured = false
+            if (snapshotUndo) {
+                undoCapture = null
+                if (!readOnly) {
+                    // Drop the previous undo first: if the new snapshot fails, the UI must not offer an
+                    // undo that reverts to some older, unrelated point. The load itself still proceeds.
+                    getCanonicalFile(identity, SaveStateFiles.UNDO_LOAD).delete()
+                    captured = writeState(identity, SaveStateFiles.UNDO_LOAD) != null
+                    if (!captured) Log.w(TAG, "Could not snapshot undo state before loading $fileName; no undo offered")
                 }
             }
+            val loaded = nativeLoadState(stagingFile.absolutePath)
+            if (captured && loaded) undoCapture = UndoCapture(romSessionGeneration, identity.sha256.lowercase())
+            loaded
         }
-        val loaded = nativeLoadState(stagingFile.absolutePath)
-        if (snapshotUndo && undoCapturedForThisLoad && loaded) {
-            undoCapturedGeneration = romSessionGeneration
-            undoCapturedRomSha256 = identity.sha256.lowercase()
-        }
-        return loaded
+    }
+
+    /** Deletes the undo state with its backup, sidecars and staging copy, unless a newer app owns the storage. */
+    private fun eraseUndoSnapshot(identity: RomIdentity) {
+        if (!identity.isValid || isStorageSchemaReadOnly()) return
+        AtomicSaveFile.deleteWithSiblings(canonicalFilePath(identity, SaveStateFiles.UNDO_LOAD))
+        AtomicSaveFile.deleteWithSiblings(File(stagingDirPath(), stagingName(identity, SaveStateFiles.UNDO_LOAD)))
     }
 
     fun saveSlot(identity: RomIdentity, slotIndex: Int): Boolean = synchronized(globalSaveLock) {
@@ -519,46 +612,64 @@ open class SaveStateManager(
 
     private fun hasCurrentSessionUndoLocked(identity: RomIdentity): Boolean {
         if (!identity.isValid || isStorageSchemaReadOnly() || !isLoadedRom(identity)) return false
-        if (undoCapturedGeneration != romSessionGeneration ||
-            !undoCapturedRomSha256.equals(identity.sha256, ignoreCase = true)
-        ) {
-            return false
-        }
+        if (undoCapture != UndoCapture(romSessionGeneration, identity.sha256.lowercase())) return false
+        if (refusesStatePaths("check", identity, SaveStateFiles.UNDO_LOAD)) return false
         return canonicalFilePath(identity, SaveStateFiles.UNDO_LOAD).let { it.isFile && it.length() > 0L }
     }
 
     /** Reverts the most recent slot/quick load by restoring the state captured just before it. */
     fun undoLoad(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
-        if (refuse("undoLoad", identity) || !hasCurrentSessionUndoLocked(identity)) return false
-        return loadStateFile(identity, SaveStateFiles.UNDO_LOAD, snapshotUndo = false)
+        if (refuse("undoLoad", identity)) return false
+        return coreCoordinator.executeExclusive {
+            hasCurrentSessionUndoLocked(identity) &&
+                loadStateFile(identity, SaveStateFiles.UNDO_LOAD, snapshotUndo = false)
+        }
     }
 
     fun hasUndoLoad(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
         hasCurrentSessionUndoLocked(identity)
     }
 
-    fun getSlotThumbnail(identity: RomIdentity, slotIndex: Int): File? =
-        canonicalFilePath(identity, SaveStateFiles.slotThumbnail(slotIndex)).takeIf { it.isFile && it.length() > 0L }
-
-    /** Best effort: a missing thumbnail never fails the save. Skipped off-device (no context / native host). */
+    /**
+     * Best effort: a missing thumbnail never fails the save. The slot now holds another state, so when
+     * no picture of it can be stored the old one is deleted rather than shown for the wrong state.
+     */
     private fun writeThumbnail(identity: RomIdentity, slotIndex: Int) {
-        if (context == null) return
-        try {
+        val thumbnails = SaveStateThumbnailStore(canonicalBaseDirPath())
+        val image = if (customFrameCapture != null) runCatching(customFrameCapture).getOrNull() else captureFramePng()
+        if (image == null || !thumbnails.write(identity.storageKey, slotIndex, image)) {
+            thumbnails.delete(identity.storageKey, slotIndex)
+        }
+    }
+
+    /** The current frame as a PNG, or null when there is none (always off-device). */
+    private fun captureFramePng(): ByteArray? {
+        if (context == null) return null
+        return try {
             val buffer = java.nio.ByteBuffer.allocateDirect(CoreVideoGeometry.MAX_FRAME_BYTES)
             val meta = IntArray(4) // width, height, pitch, pixelFormat
-            if (!coreCoordinator.getVideoFrame(buffer, meta)) return
+            if (!coreCoordinator.getVideoFrame(buffer, meta)) return null
             val (w, h, pitch, fmt) = meta.toList()
-            if (w <= 0 || h <= 0 || pitch <= 0 || pitch.toLong() * h > buffer.capacity()) return
+            if (w <= 0 || h <= 0 || pitch <= 0 || pitch.toLong() * h > buffer.capacity()) return null
             val bytes = ByteArray(pitch * h).also { buffer.position(0); buffer.get(it) }
             val bitmap = android.graphics.Bitmap.createBitmap(
                 SaveStateFiles.opaqueArgb(bytes, w, h, pitch, fmt), w, h, android.graphics.Bitmap.Config.ARGB_8888
-            ) ?: return
-            val png = java.io.ByteArrayOutputStream()
-            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, png)
-            bitmap.recycle()
-            AtomicSaveFile.writeBytes(getCanonicalFile(identity, SaveStateFiles.slotThumbnail(slotIndex)), png.toByteArray())
+            ) ?: return null
+            // Both DS screens at 4x exceed the thumbnail store's limit even in a valid frame.
+            val longest = maxOf(w, h)
+            val thumbnail = if (longest > 512) {
+                android.graphics.Bitmap.createScaledBitmap(bitmap, w * 512 / longest, h * 512 / longest, true)
+            } else bitmap
+            try {
+                val png = ByteArrayOutputStream()
+                if (thumbnail.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, png)) png.toByteArray() else null
+            } finally {
+                if (thumbnail !== bitmap) thumbnail.recycle()
+                bitmap.recycle()
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "Slot thumbnail skipped: ${t.message}")
+            null
         }
     }
 
@@ -606,14 +717,8 @@ open class SaveStateManager(
     }
 
     private fun deleteDurablePreservedMarkerLocked(identity: RomIdentity) {
-        if (isStorageSchemaReadOnly()) return
-        val dir = getCanonicalRomDir(identity)
-        val markerFile = File(dir, SaveStateFiles.PRESERVED_AUTO_RESUME)
-        markerFile.delete()
-        File(dir, "${SaveStateFiles.PRESERVED_AUTO_RESUME}.bak").delete()
-        File(dir, "${SaveStateFiles.PRESERVED_AUTO_RESUME}.tmp").delete()
-        AtomicSaveFile.backupProvenanceFile(markerFile).delete()
-        AtomicSaveFile.autoLoadExcludedFile(markerFile).delete()
+        if (isStorageSchemaReadOnly() || refusesSaveFolder("deletePreservedMarker", identity)) return
+        AtomicSaveFile.deleteWithSiblings(canonicalFilePath(identity, SaveStateFiles.PRESERVED_AUTO_RESUME))
     }
 
     private fun clearPreservedAutoResumeLocked(identity: RomIdentity) {
@@ -634,7 +739,8 @@ open class SaveStateManager(
     private fun recoverResumeCandidatesLocked(dir: File, expectedSize: Long?): Set<String> {
         if (isStorageSchemaReadOnly()) {
             return SaveStateFiles.allResumeStateNames.filter { name ->
-                AtomicSaveFile.isAutoLoadExcluded(File(dir, name))
+                val candidate = File(dir, name)
+                AtomicSaveFile.isAutoLoadExcluded(candidate) || (expectedSize != null && candidate.length() != expectedSize)
             }.toSet()
         }
         val excluded = mutableSetOf<String>()
@@ -653,6 +759,17 @@ open class SaveStateManager(
         return excluded
     }
 
+    /**
+     * When the resume barrier was set, or 0 when there is none. A barrier that is a link says nothing
+     * about when it was set, so then no state is new enough to resume.
+     */
+    private fun resumeBarrierMsLocked(identity: RomIdentity): Long =
+        if (refusesSaveFolder("readResumeBarrier", identity, listOf(SaveStateFiles.RESUME_BARRIER))) {
+            Long.MAX_VALUE
+        } else {
+            canonicalFilePath(identity, SaveStateFiles.RESUME_BARRIER).lastModified()
+        }
+
     private fun isPreservedTargetValidLocked(
         identity: RomIdentity,
         dir: File,
@@ -660,31 +777,39 @@ open class SaveStateManager(
         readOnly: Boolean
     ): Boolean {
         if (fileName.isEmpty() || !SaveStateFiles.isResumeStateName(fileName)) return false
+        if (refusesSaveFolder("readPreservedState", identity, AtomicSaveFile.siblingNames(fileName))) return false
         val target = File(dir, fileName)
         val expectedSize = if (isLoadedRom(identity)) nativeGetSaveStateSize().takeIf { it > 0 } else null
         val isAutoLoadExcluded = if (!readOnly) {
             val outcome = AtomicSaveFile.recoverInterruptedDetailed(target, expectedSize)
+            if (outcome == AtomicSaveFile.RecoveryOutcome.UNAVAILABLE) return false
             outcome == AtomicSaveFile.RecoveryOutcome.RESTORED_WITHOUT_ORIGINAL_TIMESTAMP ||
                 AtomicSaveFile.isAutoLoadExcluded(target)
         } else {
             AtomicSaveFile.isAutoLoadExcluded(target)
         }
-        val barrier = File(dir, SaveStateFiles.RESUME_BARRIER).lastModified()
+        val barrier = resumeBarrierMsLocked(identity)
         val invalidatedByBarrier = barrier > 0L && (
             isAutoLoadExcluded || target.lastModified() <= barrier
             )
-        return target.isFile && target.length() > 0L && !invalidatedByBarrier
+        // Read-only storage is not recovered above, so the size is checked here for both.
+        val hasValidSize = if (expectedSize != null) target.length() == expectedSize else target.length() > 0L
+        return target.isFile && hasValidSize && !invalidatedByBarrier
     }
 
     private fun readDurablePreservedFileNameLocked(identity: RomIdentity): String? {
         if (!identity.isValid) return null
         val readOnly = isStorageSchemaReadOnly()
+        val markerNames = AtomicSaveFile.siblingNames(SaveStateFiles.PRESERVED_AUTO_RESUME)
+        if (refusesSaveFolder("readPreservedMarker", identity, markerNames)) {
+            // Dropped like any other unusable marker (a link is removed, not followed), or a new one could never be written.
+            if (!readOnly) deleteDurablePreservedMarkerLocked(identity)
+            return null
+        }
         val dir = if (readOnly) canonicalRomDirPath(identity) else getCanonicalRomDir(identity)
         if (readOnly && (!dir.exists() || !dir.isDirectory)) return null
         val markerFile = File(dir, SaveStateFiles.PRESERVED_AUTO_RESUME)
-        if (!readOnly) {
-            AtomicSaveFile.recoverInterrupted(markerFile)
-        }
+        if (!readOnly && !AtomicSaveFile.recoverInterrupted(markerFile)) return null
         if (!markerFile.isFile || markerFile.length() == 0L) return null
         val fileName = runCatching { markerFile.readText(Charsets.UTF_8).trim() }.getOrNull()
         if (fileName.isNullOrEmpty() || !isPreservedTargetValidLocked(identity, dir, fileName, readOnly)) {
@@ -763,6 +888,12 @@ open class SaveStateManager(
             _preservedAutoResume.value = record
             return PreserveAutoResumeResult.Preserved(record)
         }
+        if (refusesSaveFolder("preserveSkippedAutoResume", identity)) {
+            // Nothing in there can be resumed, and writeState refuses the folder too.
+            failedAutoResumePreservationGeneration = null
+            _preservedAutoResume.value = null
+            return PreserveAutoResumeResult.None
+        }
         val readOnly = isStorageSchemaReadOnly()
         val dir = if (readOnly) canonicalRomDirPath(identity) else getCanonicalRomDir(identity)
         if (readOnly && (!dir.exists() || !dir.isDirectory)) {
@@ -772,7 +903,7 @@ open class SaveStateManager(
         }
         val expectedSize = nativeGetSaveStateSize().takeIf { it > 0 }
         val excludedNames = recoverResumeCandidatesLocked(dir, expectedSize)
-        val barrier = File(dir, SaveStateFiles.RESUME_BARRIER).lastModified() // 0 when absent
+        val barrier = resumeBarrierMsLocked(identity)
         val newest = SaveStateFiles.newestResumeState(
             dir = dir,
             barrierMs = barrier,
@@ -886,13 +1017,13 @@ open class SaveStateManager(
      * Returns the loaded file name, or null when nothing was loaded (the game boots normally).
      */
     fun loadNewestResumeState(identity: RomIdentity): String? = synchronized(globalSaveLock) {
-        if (refuse("loadNewestResumeState", identity)) return null
+        if (refuse("loadNewestResumeState", identity) || !hasContainedSaveFolders(identity)) return null
         val readOnly = isStorageSchemaReadOnly()
         val dir = if (readOnly) canonicalRomDirPath(identity) else getCanonicalRomDir(identity)
         if (readOnly && (!dir.exists() || !dir.isDirectory)) return null
         val expectedSize = nativeGetSaveStateSize().takeIf { it > 0 }
         val excludedNames = recoverResumeCandidatesLocked(dir, expectedSize)
-        val barrier = File(dir, SaveStateFiles.RESUME_BARRIER).lastModified() // 0 when absent
+        val barrier = resumeBarrierMsLocked(identity)
         val newest = SaveStateFiles.newestResumeState(
             dir = dir,
             barrierMs = barrier,
@@ -914,6 +1045,7 @@ open class SaveStateManager(
      */
     fun clearAutoResume(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
         if (!identity.isValid || isStorageSchemaReadOnly()) return false
+        if (refusesSaveFolder("clearAutoResume", identity, listOf(SaveStateFiles.RESUME_BARRIER))) return false
         clearPreservedAutoResumeLocked(identity)
         val dir = getCanonicalRomDir(identity)
         val autoResumeFile = File(dir, SaveStateFiles.AUTO_RESUME)
@@ -956,6 +1088,7 @@ open class SaveStateManager(
      * was loaded meanwhile, is refused before it touches anything: neither callback runs, and a
      * newer game is not saved or unloaded. The checks, the callbacks, the saves, and the unload
      * share one [globalSaveLock] hold, so no ROM switch or other close can come between them.
+     * After a refused import rollback, [mustDiscardLiveBattery] requires unloading without saving.
      */
     fun closeGame(
         identity: RomIdentity,
@@ -972,23 +1105,25 @@ open class SaveStateManager(
         pauseEmulation()
         var unloaded = false
         try {
-            return !hasFailedAutoResumePreservationLocked(identity) &&
-                flushBatterySave(identity) is SaveWriteResult.Success &&
-                (hasPreservedAutoResume(identity) || saveAutoResume(identity)) &&
-                coreCoordinator.executeExclusive {
-                    try {
-                        coreCoordinator.unloadRom()
-                    } finally {
-                        // Ask the core: a throwing unload has usually dropped the ROM already.
-                        if (coreCoordinator.loadedRomSnapshotLocked().status == LoadedRomStatus.UNLOADED) {
-                            unloaded = true
-                            activeIdentity = null
-                            romSessionGeneration++
-                            onUnloading()
-                        }
+            if (!mustDiscardLiveBattery(identity)) {
+                if (hasFailedAutoResumePreservationLocked(identity)) return false
+                if (flushBatterySave(identity) !is SaveWriteResult.Success) return false
+                if (!hasPreservedAutoResume(identity) && !saveAutoResume(identity)) return false
+            }
+            return coreCoordinator.executeExclusive {
+                try {
+                    coreCoordinator.unloadRom()
+                } finally {
+                    // Ask the core: a throwing unload has usually dropped the ROM already.
+                    if (coreCoordinator.loadedRomSnapshotLocked().status == LoadedRomStatus.UNLOADED) {
+                        unloaded = true
+                        activeIdentity = null
+                        romSessionGeneration++
+                        onUnloading()
                     }
-                    true
                 }
+                true
+            }
         } finally {
             // Also when the core lock timed out: an unreturned pause would hold the game for good.
             if (!unloaded) resumeEmulation()
@@ -1037,20 +1172,24 @@ open class SaveStateManager(
 
     private fun getFileInfo(identity: RomIdentity, fileName: String, slotIndex: Int): SaveSlotInfo =
         synchronized(globalSaveLock) {
+            val refusal = if (fileName == SaveStateFiles.BATTERY) {
+                validateActiveSaveContainmentLocked(identity)
+            } else validateSaveTargetsLocked(identity, AtomicSaveFile.siblingNames(fileName))
+            if (refusal != null) {
+                Log.e(TAG, "Not reading $fileName info for ${identity.storageKey}: $refusal")
+                return missingFileInfo(slotIndex)
+            }
             val canonicalFile = canonicalFilePath(identity, fileName)
-            val validSizes = if (fileName == "battery.sav") {
+            val validSizes = if (fileName == SaveStateFiles.BATTERY) {
                 // Another ROM's save must not be judged (and replaced by its .bak) by this cartridge's sizes.
                 if (isLoadedRom(identity)) batterySaveFormat()?.acceptedBytes.orEmpty() else emptySet()
             } else if (fileName.endsWith(".state")) {
                 setOfNotNull(nativeGetSaveStateSize().takeIf { it > 0 })
             } else emptySet()
-            val refusal = if (fileName == SaveStateFiles.BATTERY) validateActiveSaveContainmentLocked(identity) else null
-            if (refusal != null) {
-                Log.e(TAG, "Not reading battery save info for ${identity.storageKey}: $refusal")
-            } else if (!isStorageSchemaReadOnly()) {
+            if (!isStorageSchemaReadOnly()) {
                 AtomicSaveFile.recoverInterrupted(canonicalFile, validSizes)
             }
-            if (refusal == null && canonicalFile.exists() && canonicalFile.length() > 0L) {
+            if (canonicalFile.exists() && canonicalFile.length() > 0L) {
                 val ts = canonicalFile.lastModified()
                 val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(ts))
                 SaveSlotInfo(
@@ -1061,15 +1200,17 @@ open class SaveStateManager(
                     sizeBytes = canonicalFile.length()
                 )
             } else {
-                SaveSlotInfo(
-                    slotIndex = slotIndex,
-                    exists = false,
-                    timestampMs = 0L,
-                    formattedDate = if (slotIndex == 0) "No .sav file" else "Empty",
-                    sizeBytes = 0L
-                )
+                missingFileInfo(slotIndex)
             }
         }
+
+    private fun missingFileInfo(slotIndex: Int) = SaveSlotInfo(
+        slotIndex = slotIndex,
+        exists = false,
+        timestampMs = 0L,
+        formattedDate = if (slotIndex == 0) "No .sav file" else "Empty",
+        sizeBytes = 0L
+    )
 
     // ---------------------------------------------------------
     // Cartridge Battery Save (.sav) Management
@@ -1084,8 +1225,8 @@ open class SaveStateManager(
         if (profileName != null) activeProfileName = profileName
         if (profileId != null) activeProfileId = profileId
 
-        // Before recovery, which writes the save and its sidecars, and before anything is read.
-        validateActiveSaveContainmentLocked(identity)?.let { reason ->
+        // Before anything is created, recovered, cleaned up or read: a link could lead outside the save folders.
+        validateBatteryPathsLocked(identity)?.let { reason ->
             Log.e(TAG, "Refusing battery save load for ${identity.storageKey}: $reason")
             batteryRejectedForSession = true
             return false
@@ -1115,6 +1256,7 @@ open class SaveStateManager(
 
         val loaded = nativeLoadSaveRam(stagingFile.absolutePath)
         batteryRejectedForSession = rejectedEarlier || !loaded
+        if (loaded) liveBatteryPersistenceBlocked = false
         return loaded
     }
 
@@ -1186,11 +1328,42 @@ open class SaveStateManager(
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    /** Why the ROM's save files may not be written, or null. [extraTargets] are file names checked like the battery's own. */
+    /** Why the ROM's battery files may not be written, or null. [extraTargets] are file names checked like the battery's own. */
     private fun validateActiveSaveContainmentLocked(
         identity: RomIdentity,
         extraTargets: List<String> = emptyList()
-    ): String? {
+    ): String? = validateSaveTargetsLocked(
+        identity,
+        AtomicSaveFile.siblingNames(SaveStateFiles.BATTERY) + AtomicSaveFile.siblingNames(UnifiedSaveArchive.RTC) + extraTargets
+    )
+
+    /** True, with a log entry, when the ROM's save folder or one of [targetNames] in it leads outside the saves root. */
+    private fun refusesSaveFolder(op: String, identity: RomIdentity, targetNames: List<String> = emptyList()): Boolean {
+        val reason = validateSaveTargetsLocked(identity, targetNames) ?: return false
+        Log.e(TAG, "Refusing $op for ${identity.storageKey}: $reason")
+        return true
+    }
+
+    /** Checks every path a load or write of the state [fileName] uses, its staging copy included. */
+    private fun refusesStatePaths(op: String, identity: RomIdentity, fileName: String): Boolean {
+        val reason = validateSaveTargetsLocked(identity, AtomicSaveFile.siblingNames(fileName))
+            ?: validateStagingContainmentLocked(identity, listOf(stagingName(identity, fileName)))
+            ?: return false
+        Log.e(TAG, "Refusing to $op $fileName for ${identity.storageKey}: $reason")
+        return true
+    }
+
+    /** False, with a log entry, when the ROM's save folder or the staging folder is a link: nothing may be resumed through it. */
+    fun hasContainedSaveFolders(identity: RomIdentity): Boolean = synchronized(globalSaveLock) {
+        val reason = validateSaveTargetsLocked(identity, emptyList())
+            ?: validateStagingContainmentLocked(identity, emptyList())
+            ?: return true
+        Log.e(TAG, "Save folders of ${identity.storageKey} are not usable: $reason")
+        return false
+    }
+
+    /** Why [targetNames] in the ROM's save folder may not be used, or null. Checks each folder from the saves root down. */
+    private fun validateSaveTargetsLocked(identity: RomIdentity, targetNames: List<String>): String? {
         if (!SaveBackupExporter.isSafeArchiveComponent(identity.storageKey)) {
             return "Unsafe ROM storage key"
         }
@@ -1216,16 +1389,7 @@ open class SaveStateManager(
                     return "Active ROM save directory escapes canonical saves root"
                 }
             }
-            val protectedTargets = listOf(
-                SaveStateFiles.BATTERY,
-                "${SaveStateFiles.BATTERY}.tmp",
-                "${SaveStateFiles.BATTERY}.bak",
-                "${SaveStateFiles.BATTERY}.bak.mtime",
-                "${SaveStateFiles.BATTERY}.bak.mtime.tmp",
-                "${SaveStateFiles.BATTERY}.no_autoload",
-                "${SaveStateFiles.BATTERY}.no_autoload.tmp"
-            ) + extraTargets
-            for (name in protectedTargets) {
+            for (name in targetNames) {
                 val targetPath = romDirPath.resolve(name)
                 if (Files.isSymbolicLink(targetPath)) {
                     return "Save target $name must not be a symbolic link"
@@ -1279,12 +1443,21 @@ open class SaveStateManager(
         return null
     }
 
+    /** Checks every path a load or capture of `battery.sav` uses. */
+    private fun validateBatteryPathsLocked(identity: RomIdentity): String? =
+        validateActiveSaveContainmentLocked(identity)
+            ?: validateStagingContainmentLocked(identity, listOf(stagingName(identity, SaveStateFiles.BATTERY)))
+
+    /** Why the live battery save may not be captured into `battery.sav`, or null. */
+    private fun validateBatteryCaptureLocked(identity: RomIdentity): String? =
+        LIVE_BATTERY_BLOCKED_MESSAGE.takeIf { liveBatteryPersistenceBlocked } ?: validateBatteryPathsLocked(identity)
+
     private fun flushBatterySaveCanonicalOnlyLocked(identity: RomIdentity): SaveWriteResult {
         // An activity can hold an identity captured before another entry point switched ROMs;
         // flushing then would write the loaded ROM's SRAM into this ROM's save.
         if (refuse("flushBatterySave", identity)) return SaveWriteResult.Failure("Not the loaded ROM")
         if (isStorageSchemaReadOnly()) return SaveWriteResult.Failure(SCHEMA_READ_ONLY_MESSAGE)
-        validateActiveSaveContainmentLocked(identity)?.let { reason ->
+        validateBatteryCaptureLocked(identity)?.let { reason ->
             Log.e(TAG, "Refusing battery save flush for ${identity.storageKey}: $reason")
             return SaveWriteResult.Failure(reason)
         }
@@ -1463,7 +1636,7 @@ open class SaveStateManager(
         try {
             // 1. Determine the cartridge's save sizes FIRST (FAIL CLOSED if not determinable)
             val format = batterySaveFormat()
-            if (format == null || format.sramBytes > MAX_SUPPORTED_SRAM_BYTES) {
+            if (format == null || !canImport(format)) {
                 Log.e(TAG, "Import rejected: loaded core SRAM size cannot be determined ($format)")
                 return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
             }
@@ -1515,134 +1688,180 @@ open class SaveStateManager(
                 )
             }
 
-            val sramBackupName = "${identity.storageKey}__import_rollback.sav"
-            val tempCandidateName = "${identity.storageKey}__import_candidate.tmp"
-            val stagingRoot = stagingDirPath()
-            val sramBackup = File(stagingRoot, sramBackupName)
-            val tempCandidate = File(stagingRoot, tempCandidateName)
-            val canonicalDir = getCanonicalRomDir(identity)
-            val canonicalFile = File(canonicalDir, SaveStateFiles.BATTERY)
-            var preImportBackupCreated = false
-            var stagingValidated = false
-
-            val transactionSuccess = try {
-                coreCoordinator.executeExclusive {
-                    validateActiveSaveContainmentLocked(identity)?.let { containmentReason ->
-                        Log.e(TAG, "Import aborted: active save containment failed for ${identity.storageKey}: $containmentReason")
-                        return@executeExclusive false
-                    }
-                    validateStagingContainmentLocked(identity, listOf(sramBackupName, tempCandidateName))?.let { stagingReason ->
-                        Log.e(TAG, "Import aborted: save staging containment failed for ${identity.storageKey}: $stagingReason")
-                        return@executeExclusive false
-                    }
-                    stagingValidated = true
-                    if (!stagingRoot.exists()) stagingRoot.mkdirs()
-
-                    // 4. Capture current SRAM from active core to rollback file before mutating
-                    val backupOk = nativeFlushSaveRam(sramBackup.absolutePath)
-                    if (!backupOk || !sramBackup.exists() || sramBackup.length() != expectedRamSize.toLong()) {
-                        Log.e(TAG, "Import aborted: failed to capture reliable rollback backup of live SRAM")
-                        return@executeExclusive false
-                    }
-
-                    // 5. Test load candidate into live core from temp file (never follow symlinks)
-                    val tempPath = tempCandidate.toPath()
-                    if (Files.isSymbolicLink(tempPath)) {
-                        Log.e(TAG, "Import aborted: staging candidate became a symbolic link")
-                        return@executeExclusive false
-                    }
-                    Files.deleteIfExists(tempPath)
-                    Files.newOutputStream(
-                        tempPath,
-                        java.nio.file.StandardOpenOption.CREATE_NEW,
-                        java.nio.file.StandardOpenOption.WRITE
-                    ).use { it.write(cleanBytes) }
-
-                    val loaded = nativeLoadSaveRam(tempCandidate.absolutePath)
-                    if (!loaded) {
-                        Log.e(TAG, "Import rejected: core failed to load candidate SRAM payload")
-                        nativeLoadSaveRam(sramBackup.absolutePath) // Rollback live SRAM
-                        return@executeExclusive false
-                    }
-
-                    // 5.5 Write bounded timestamped pre-import backup copy before replacing an
-                    // existing non-empty canonical battery.sav (preserving existing .bak behavior).
-                    if (canonicalFile.isFile && canonicalFile.length() > 0L) {
-                        val backupFile = createPreImportBatteryBackupLocked(canonicalDir, canonicalFile)
-                        if (backupFile == null) {
-                            Log.e(TAG, "Import aborted: failed to write pre-import battery backup")
-                            nativeLoadSaveRam(sramBackup.absolutePath) // Rollback live SRAM
-                            return@executeExclusive false
-                        }
-                        preImportBackupCreated = true
-                    }
-
-                    // 6. Commit candidate atomically to canonical store
-                    val committed = AtomicSaveFile.writeBytes(
-                        targetFile = canonicalFile,
-                        bytes = cleanBytes,
-                        expectedPriorSizes = rotatableBatterySizes(format)
-                    )
-                    if (!committed) {
-                        Log.e(TAG, "Import failed: atomic canonical commit failed, rolling back live SRAM")
-                        nativeLoadSaveRam(sramBackup.absolutePath) // Rollback live SRAM
-                        return@executeExclusive false
-                    }
-
-                    if (preImportBackupCreated) {
-                        prunePreImportBatteryBackups(canonicalDir, MAX_PRE_IMPORT_BACKUPS)
-                    }
-
-                    // 8. Reset core only after entire transaction succeeds
-                    nativeResetCore()
-                    true
-                }
-            } finally {
-                if (stagingValidated) {
-                    val tempPath = tempCandidate.toPath()
-                    runCatching {
-                        if (!Files.isSymbolicLink(tempPath) && Files.isRegularFile(tempPath, LinkOption.NOFOLLOW_LINKS)) {
-                            Files.deleteIfExists(tempPath)
-                        }
-                    }
-                    val backupPath = sramBackup.toPath()
-                    runCatching {
-                        if (!Files.isSymbolicLink(backupPath) && Files.isRegularFile(backupPath, LinkOption.NOFOLLOW_LINKS)) {
-                            Files.deleteIfExists(backupPath)
-                        }
-                    }
-                }
-            }
-
-            if (!transactionSuccess) {
-                return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
-            }
-
-            // Supersede any pending earlier share-export snapshot for this ROM so an older SRAM
-            // flush can never overwrite a newly imported battery save.
-            nextShareExportSeqLocked(identity)
-
-            // 7. Mirror to SAF and record metadata
-            safMirrorStore.mirrorFile(identity, "battery.sav", canonicalFile)
-            recordMetadata(identity, activeProfileId)
-            // A resume state carries its own SRAM; booting into an older one would roll back this import.
-            clearAutoResume(identity)
-
-            Log.i(TAG, "Import battery save succeeded for ${identity.storageKey} (${cleanBytes.size} bytes)")
-            return SaveOpOutcome(
-                success = true,
-                userMessage = if (preImportBackupCreated) {
-                    "Imported battery save (previous save backed up)!"
-                } else {
-                    null
-                }
-            )
+            return commitBatteryImportLocked(identity, format, cleanBytes)
         } catch (e: Exception) {
             Log.e(TAG, "Error importing battery save: ${e.message}", e)
             return SaveOpOutcome(
                 false,
                 UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.BATTERY_SAVE_IMPORT)
             )
+        }
+    }
+
+    /**
+     * Imports a validated [archive]: SRAM and clock are checked, joined into the one `.sav` the core
+     * reads and committed together by [commitBatteryImportLocked], so they never come from different saves.
+     */
+    fun importSaveArchive(identity: RomIdentity, archive: UnifiedSaveArchive.Contents): SaveOpOutcome =
+        synchronized(shareExportIoLock) {
+            synchronized(globalSaveLock) {
+                if (refuse("importSaveArchive", identity)) {
+                    return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
+                }
+                if (isStorageSchemaReadOnly()) return SaveOpOutcome(false, SCHEMA_READ_ONLY_MESSAGE)
+                if (!archive.romSha256.equals(identity.sha256, ignoreCase = true)) {
+                    return SaveOpOutcome(false, "This archive belongs to a different game or ROM version.")
+                }
+                try {
+                    val format = batterySaveFormat()
+                    if (format == null || !canImport(format)) {
+                        Log.e(TAG, "Archive import rejected: loaded core SRAM size cannot be determined ($format)")
+                        return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
+                    }
+                    val save = format.join(archive.batterySav, archive.rtc)
+                    if (save == null) {
+                        Log.e(TAG, "Archive import rejected: ${archive.batterySav.size} + ${archive.rtc?.size} bytes do not fit $format")
+                        val message = if (archive.rtc != null && archive.batterySav.size.toLong() == format.sramBytes) {
+                            "The archive's clock data does not fit this game. Nothing was changed."
+                        } else {
+                            UserFacingErrorMapper.invalidBatterySave(format.sramBytes.toInt(), archive.batterySav.size)
+                        }
+                        return SaveOpOutcome(false, message)
+                    }
+                    commitBatteryImportLocked(identity, format, save)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error importing save archive: ${e.message}", e)
+                    SaveOpOutcome(
+                        false,
+                        UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorOperation.IMPORT_BATTERY_SAVE)
+                    )
+                }
+            }
+        }
+
+    /**
+     * Replaces both the live and the stored battery save with [saveBytes], or leaves both as they
+     * were. Every path is checked before anything is changed, and the reset, the published copies and
+     * the resume state only follow a complete commit. Needs [shareExportIoLock] and [globalSaveLock].
+     */
+    private fun commitBatteryImportLocked(
+        identity: RomIdentity,
+        format: BatterySaveFormat,
+        saveBytes: ByteArray
+    ): SaveOpOutcome {
+        val token = UUID.randomUUID()
+        val rollback = File(stagingDirPath(), stagingName(identity, "import_rollback_$token.sav"))
+        val candidate = File(stagingDirPath(), stagingName(identity, "import_candidate_$token.tmp"))
+        val refusal = validateActiveSaveContainmentLocked(identity, listOf(SaveStateFiles.RESUME_BARRIER))
+            // Older releases used fixed names. Refuse links left there even though new transactions
+            // use unique paths so a later import cannot overwrite a refused rollback.
+            ?: validateStagingContainmentLocked(
+                identity, listOf(
+                    rollback.name, candidate.name,
+                    stagingName(identity, "import_rollback.sav"), stagingName(identity, "import_candidate.tmp")
+                )
+            )
+        if (refusal != null) {
+            Log.e(TAG, "Import refused for ${identity.storageKey}: $refusal")
+            return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
+        }
+        stagingDirPath().mkdirs()
+        val canonicalDir = getCanonicalRomDir(identity)
+        val canonicalFile = File(canonicalDir, SaveStateFiles.BATTERY)
+        var preImportBackupCreated = false
+        var rollbackRefused = false
+
+        val committed = try {
+            coreCoordinator.executeExclusive {
+                val storedBefore = if (canonicalFile.isFile) canonicalFile.readBytes() else null
+                val storedMtime = canonicalFile.lastModified()
+                if (!nativeFlushSaveRam(rollback.absolutePath) || rollback.length() != format.canonicalBytes) {
+                    Log.e(TAG, "Import aborted: failed to capture reliable rollback backup of live SRAM")
+                    return@executeExclusive false
+                }
+                val replaced = try {
+                    Files.newOutputStream(
+                        candidate.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE
+                    ).use { it.write(saveBytes) }
+                    if (!nativeLoadSaveRam(candidate.absolutePath)) {
+                        Log.e(TAG, "Import rejected: core failed to load candidate SRAM payload")
+                        false
+                    } else if (storedBefore != null && storedBefore.isNotEmpty() &&
+                        createPreImportBatteryBackupLocked(canonicalDir, canonicalFile) == null
+                    ) {
+                        Log.e(TAG, "Import aborted: failed to write pre-import battery backup")
+                        false
+                    } else {
+                        preImportBackupCreated = storedBefore != null && storedBefore.isNotEmpty()
+                        AtomicSaveFile.writeBytes(
+                            targetFile = canonicalFile,
+                            bytes = saveBytes,
+                            expectedPriorSizes = rotatableBatterySizes(format)
+                        )
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Import failed: ${e.message}", e)
+                    false
+                }
+                if (!replaced) {
+                    rollbackRefused = !runCatching { nativeLoadSaveRam(rollback.absolutePath) }.getOrDefault(false)
+                    if (rollbackRefused) {
+                        liveBatteryPersistenceBlocked = true
+                        Log.e(TAG, "Import rollback: core refused its own previous battery save, kept as ${rollback.name}")
+                    }
+                    restoreStoredBatterySave(canonicalFile, storedBefore, storedMtime)
+                    return@executeExclusive false
+                }
+                if (preImportBackupCreated) prunePreImportBatteryBackups(canonicalDir, MAX_PRE_IMPORT_BACKUPS)
+                liveBatteryPersistenceBlocked = false
+                nativeResetCore()
+                true
+            }
+        } finally {
+            // A refused rollback is the only copy of what the game held before the import.
+            for (file in listOfNotNull(candidate, rollback.takeUnless { rollbackRefused })) {
+                runCatching {
+                    if (!AtomicSaveFile.isReachedThroughLink(file) && Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                        Files.deleteIfExists(file.toPath())
+                    }
+                }
+            }
+        }
+        if (rollbackRefused) return SaveOpOutcome(false, LIVE_BATTERY_BLOCKED_MESSAGE)
+        if (!committed) return SaveOpOutcome(false, UserFacingErrorMapper.invalidBatterySave())
+
+        // Supersede any pending earlier share-export snapshot for this ROM so an older SRAM
+        // flush can never overwrite a newly imported battery save.
+        nextShareExportSeqLocked(identity)
+        // A resume state carries its own SRAM; booting into an older one would roll back this import.
+        clearAutoResume(identity)
+        // The save is in place: a failing mirror must not report the import itself as failed.
+        runCatching { safMirrorStore.mirrorFile(identity, SaveStateFiles.BATTERY, canonicalFile) }
+            .onFailure { Log.w(TAG, "Mirroring imported battery save failed: ${it.message}") }
+        recordMetadata(identity, activeProfileId)
+
+        Log.i(TAG, "Import battery save succeeded for ${identity.storageKey} (${saveBytes.size} bytes)")
+        return SaveOpOutcome(
+            success = true,
+            userMessage = if (preImportBackupCreated) "Imported battery save (previous save backed up)!" else null
+        )
+    }
+
+    /** Puts back what [canonicalFile] held before a failed import; does nothing when it still holds it. */
+    private fun restoreStoredBatterySave(canonicalFile: File, previous: ByteArray?, previousMtime: Long) {
+        try {
+            if (previous == null) {
+                Files.deleteIfExists(canonicalFile.toPath())
+            } else if (previous.isNotEmpty() && !(canonicalFile.isFile && canonicalFile.readBytes().contentEquals(previous))) {
+                // An empty set of sizes keeps the failed import out of the `.bak`.
+                if (AtomicSaveFile.writeBytes(canonicalFile, previous, expectedPriorSizes = emptySet())) {
+                    canonicalFile.setLastModified(previousMtime)
+                } else {
+                    Log.e(TAG, "Import rollback: could not restore ${canonicalFile.name}; its backup is kept beside it")
+                }
+            }
+        } catch (e: java.io.IOException) {
+            Log.e(TAG, "Import rollback: could not restore ${canonicalFile.name}: ${e.message}", e)
         }
     }
 
@@ -1679,6 +1898,11 @@ open class SaveStateManager(
         if (refuse("exportBatterySave", identity)) return false
 
         try {
+            validateBatteryCaptureLocked(identity)?.let { reason ->
+                Log.e(TAG, "Export aborted for ${identity.storageKey}: $reason")
+                return false
+            }
+
             if (isStorageSchemaReadOnly()) {
                 // Non-mutating live SRAM capture for the active ROM: never silently fall back to
                 // stale canonical bytes on disk if live SRAM capture fails.
@@ -1700,11 +1924,6 @@ open class SaveStateManager(
                 } finally {
                     runCatching { Files.deleteIfExists(tempLiveSram.toPath()) }
                 }
-            }
-
-            validateActiveSaveContainmentLocked(identity)?.let { reason ->
-                Log.e(TAG, "Export aborted: active save containment failed for ${identity.storageKey}: $reason")
-                return false
             }
 
             // 1. Capture current SRAM into staging
@@ -1742,6 +1961,34 @@ open class SaveStateManager(
     }
 
     /**
+     * Exports the current battery save and clock as a [UnifiedSaveArchive]. [openOutput] is only
+     * called once the archive is complete, so a failed capture leaves the destination alone.
+     */
+    fun exportSaveArchive(identity: RomIdentity, openOutput: () -> OutputStream?): SaveOpOutcome {
+        val failed = SaveOpOutcome(false, UserFacingErrorMapper.batterySaveExportFailed())
+        return try {
+            val archive = ByteArrayOutputStream()
+            synchronized(globalSaveLock) {
+                val save = ByteArrayOutputStream()
+                if (!exportBatterySave(identity, save)) return failed
+                val (sram, rtc) = batterySaveFormat()?.split(save.toByteArray()) ?: return failed
+                UnifiedSaveArchive.write(
+                    archive, UnifiedSaveArchive.Contents(identity.sha256, System.currentTimeMillis(), sram, rtc)
+                )
+            }
+            val output = openOutput() ?: return failed
+            output.use { it.write(archive.toByteArray()) }
+            SaveOpOutcome(true)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error exporting save archive: ${e.message}", e)
+            SaveOpOutcome(
+                false,
+                UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorOperation.EXPORT_BATTERY_SAVE)
+            )
+        }
+    }
+
+    /**
      * "LOAD SAVE" from the shared folder (#153): backs the current save up as
      * `<rom>.backup-<yyyyMMdd-HHmmss>.<ext>` beside it (aborting if that fails), then imports the
      * shared file through [importBatterySave] (size-validated, rollback-safe, clears auto-resume).
@@ -1755,7 +2002,7 @@ open class SaveStateManager(
         synchronized(globalSaveLock) {
             if (refuse("loadSharedSave", identity) || isStorageSchemaReadOnly()) return false
             val format = batterySaveFormat()
-            if (format == null || format.sramBytes > MAX_SUPPORTED_SRAM_BYTES) return false
+            if (format == null || !canImport(format)) return false
             val (name, bytes) = saveShareStore.readShared(identity, maxImportBytes(format)) ?: return false
             val canonicalFile = getCanonicalFile(identity, "battery.sav")
             if (flushBatterySaveCanonicalOnlyLocked(identity) !is SaveWriteResult.Success) return false
@@ -2115,7 +2362,9 @@ open class SaveStateManager(
     }
 
     fun assignLegacyCandidate(candidate: LegacyCandidate, targetIdentity: RomIdentity): MigrationResult = synchronized(globalSaveLock) {
-        if (isStorageSchemaReadOnly()) return MigrationResult.FAILURE
+        if (isStorageSchemaReadOnly() || refusesSaveFolder("assignLegacyCandidate", targetIdentity)) {
+            return MigrationResult.FAILURE
+        }
         val canonicalDir = getCanonicalRomDir(targetIdentity)
         return legacyCatalog.assignCandidateToRom(candidate, targetIdentity, canonicalDir)
     }
@@ -2203,6 +2452,7 @@ open class SaveStateManager(
 
     companion object {
         private const val TAG = "SaveStateManager"
+        private const val METADATA = "metadata.json"
         private const val MAX_SUPPORTED_SRAM_BYTES = 512 * 1024L
         private const val MAX_SUPPORTED_RTC_FOOTER_BYTES = 48L
         private const val BACKUP_STREAM_BUFFER_SIZE = 16 * 1024
@@ -2213,6 +2463,9 @@ open class SaveStateManager(
 
         internal const val MAX_PRE_IMPORT_BACKUPS = 3
         private val PRE_IMPORT_BACKUP_REGEX = Regex("""^battery\.pre-import-(\d{8}-\d{6})(?:-(\d+))?\.sav$""")
+        internal const val LIVE_BATTERY_BLOCKED_MESSAGE =
+            "The import failed and the game's previous save could not be put back. " +
+                "Saving is off until you close and reopen the game."
         internal const val SCHEMA_READ_ONLY_MESSAGE =
             "Saves were written by a newer version of DualDex; save modifications are disabled to protect your data."
         val globalSaveLock = Any()

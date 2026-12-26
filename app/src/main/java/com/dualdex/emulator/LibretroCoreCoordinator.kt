@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
+import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
@@ -266,12 +268,40 @@ open class LibretroCoreCoordinator(
         } catch (_: UnsatisfiedLinkError) {}
     }
 
+    /** Weak, so a save manager is not kept alive by the process-wide [defaultInstance]. */
+    private val hardcoreActivationListeners =
+        Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Runnable, Boolean>()))
+
+    /**
+     * Runs [listener] every time Hardcore becomes active, by toggle or by a ROM load, on the
+     * activating thread with [lock] held. It must not wait for another lock. Held weakly: the caller
+     * keeps the reference.
+     */
+    internal fun addHardcoreActivationListener(listener: Runnable) {
+        hardcoreActivationListeners.add(listener)
+    }
+
+    internal fun removeHardcoreActivationListener(listener: Runnable) {
+        hardcoreActivationListeners.remove(listener)
+    }
+
+    /** The only writer of [raHardcorePolicy], so no activation can be missed. */
+    private fun publishRaPolicy(policy: RaHardcorePolicy) {
+        val activated = policy.isHardcoreActive && !raHardcorePolicy.isHardcoreActive
+        _raHardcore.value = policy
+        if (!activated) return
+        val listeners = synchronized(hardcoreActivationListeners) { hardcoreActivationListeners.toList() }
+        for (listener in listeners) {
+            runCatching { listener.run() }.onFailure { Log.e(TAG, "Hardcore activation listener failed", it) }
+        }
+    }
+
     internal fun setRaHardcoreLocked(active: Boolean) {
         check(ownsCore())
         val changed = raHardcorePolicy.isHardcoreActive != active
         val policy = RaHardcorePolicy(active)
         if (changed) {
-            _raHardcore.value = policy
+            publishRaPolicy(policy)
             if (active) {
                 // Cancel any outstanding injected press and reconcile the native button mask
                 // before a reset starts a protected run.
@@ -297,7 +327,7 @@ open class LibretroCoreCoordinator(
         val rom = md5?.takeIf { it.length == 32 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
             ?.let { RaRom(it, stateGeneration, activeSystem ?: SystemId.GBA) }
         val policy = RaHardcorePolicy(raHardcoreArmed && rom != null)
-        _raHardcore.value = policy
+        publishRaPolicy(policy)
         rewindBuffer.enforceHardcorePolicy(policy)
         if (!policy.mayUseRewind) {
             rewindFrameCounter = 0L
@@ -812,6 +842,13 @@ open class LibretroCoreCoordinator(
                 false
             }
         }
+    }
+
+    /** Applies [dmgPalettePreset] to the running game. Waits for the core, so not for the main thread. */
+    fun applyDmgPalettePreset(): Boolean = executeExclusive {
+        if (activeSystem != null && activeSystem != SystemId.GB) return@executeExclusive false
+        val preset = dmgPalettePreset ?: return@executeExclusive false
+        onCoreThread { setCoreOptionNative(OPTION_GB_PALETTE, preset) }
     }
 
     fun getSaveStateSize(): Long = executeExclusive {

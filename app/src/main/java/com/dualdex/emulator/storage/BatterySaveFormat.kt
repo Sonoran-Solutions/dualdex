@@ -5,6 +5,9 @@ package com.dualdex.emulator.storage
  * sizes. Mirrors `libretro_rtc_classify_save_size()`: an MBC3 clock cartridge reads plain SRAM,
  * SRAM + 44 (VBA) and SRAM + 48 (mGBA), but always writes the last. Without an RTC only the plain
  * SRAM size is valid.
+ *
+ * SRAM and clock are only ever stored together, as one `.sav`. Anything that keeps them apart (a save
+ * archive) converts with [split] and [join].
  */
 data class BatterySaveFormat(val sramBytes: Long, val rtcBytes: Long) {
     /** Size of the file the core writes. */
@@ -16,6 +19,23 @@ data class BatterySaveFormat(val sramBytes: Long, val rtcBytes: Long) {
             .filter { it <= rtcBytes }
             .map { sramBytes + it }
             .toSet()
+
+    /** [save] as its SRAM and its clock (null when it has none), or null when the core would not load it. */
+    fun split(save: ByteArray): Pair<ByteArray, ByteArray?>? {
+        if (save.size.toLong() !in acceptedBytes) return null
+        val sram = sramBytes.toInt()
+        return save.copyOf(sram) to save.copyOfRange(sram, save.size).takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * The `.sav` made of [sram] and [rtc], or null when the core would not load it. Without [rtc],
+     * [sram] may already end with its clock.
+     */
+    fun join(sram: ByteArray, rtc: ByteArray?): ByteArray? {
+        if (rtc != null && (rtc.isEmpty() || sram.size.toLong() != sramBytes)) return null
+        val save = if (rtc != null) sram + rtc else sram
+        return save.takeIf { it.size.toLong() in acceptedBytes }
+    }
 
     companion object {
         const val VBA_RTC_FOOTER_BYTES = 44L

@@ -435,6 +435,7 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     private val vertexBuffer: FloatBuffer
     private val texCoordBuffer: FloatBuffer
     @Volatile private var stretchToFit: Boolean = false
+    @Volatile private var integerScaling: Boolean = false
     private var surfaceWidth: Int = 1920
     private var surfaceHeight: Int = 1080
 
@@ -600,35 +601,18 @@ class EmulatorSurfaceView @JvmOverloads constructor(
 
     fun isStretchToFit(): Boolean = stretchToFit
 
-    private fun updateVertices() {
-        val quadVertices = if (stretchToFit) {
-            // Stretch edge-to-edge (no letterbox/pillarbox)
-            floatArrayOf(
-                -1.0f, -1.0f,
-                 1.0f, -1.0f,
-                -1.0f,  1.0f,
-                 1.0f,  1.0f
-            )
-        } else {
-            // The core's display aspect (3:2 for GBA) letterboxed inside the surface
-            val videoAspect = geometryTracker.current.displayAspect
-            val screenAspect = if (surfaceHeight > 0) surfaceWidth.toFloat() / surfaceHeight.toFloat() else (16f / 9f)
-            val scaleX: Float
-            val scaleY: Float
-            if (screenAspect > videoAspect) {
-                scaleX = videoAspect / screenAspect
-                scaleY = 1.0f
-            } else {
-                scaleX = 1.0f
-                scaleY = screenAspect / videoAspect
-            }
-            floatArrayOf(
-                -scaleX, -scaleY,
-                 scaleX, -scaleY,
-                -scaleX,  scaleY,
-                 scaleX,  scaleY
-            )
+    /** Scale only by whole numbers, see [videoQuad]; takes precedence over [setStretchToFit]. */
+    fun setIntegerScaling(enabled: Boolean) {
+        integerScaling = enabled
+        queueEvent {
+            updateVertices()
         }
+    }
+
+    private fun updateVertices() {
+        val quadVertices = videoQuad(
+            surfaceWidth, surfaceHeight, geometryTracker.current, stretch = stretchToFit, integerScaling = integerScaling
+        )
         vertexBuffer.position(0)
         vertexBuffer.put(quadVertices)
         vertexBuffer.position(0)
@@ -753,7 +737,10 @@ class EmulatorSurfaceView @JvmOverloads constructor(
         val ndsView = ndsViewFor(frameMetadata[0], frameMetadata[1])
         updateNdsPlacements(
             ndsView?.let {
-                NdsDualScreenLayout.placements(it, surfaceWidth, surfaceHeight, foldHinge, stretchToFit)
+                NdsDualScreenLayout.placements(
+                    it, surfaceWidth, surfaceHeight, foldHinge, stretchToFit,
+                    integerScaleWidth = if (integerScaling) frameMetadata[0] else 0
+                )
             }.orEmpty()
         )
         // The second display belongs to the companion except while it shows a DS screen.
@@ -830,9 +817,8 @@ class EmulatorSurfaceView @JvmOverloads constructor(
     }
 
     private fun publishGeometry(width: Int, height: Int, displayAspect: Float) {
-        val previousAspect = geometryTracker.current.displayAspect
         geometryTracker.update(width, height, displayAspect)?.let { changed ->
-            if (changed.displayAspect != previousAspect) updateVertices()
+            updateVertices()
             post { onVideoGeometryChanged?.invoke(changed) }
         }
     }

@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /** One of the two NDS screens. In the core's stacked frame, [TOP] is the upper half. */
 enum class NdsScreen {
@@ -165,16 +166,32 @@ object NdsDualScreenLayout {
      * Screen rectangles of [view] on a [width] x [height] surface. Screens keep 4:3 and are centered
      * with bars unless [stretch]. [hinge] is the horizontal fold in surface pixels, kept clear by
      * [NdsArrangement.CLAMSHELL]; without a usable one the surface is split in half.
+     * Set [integerScaleWidth] to one screen's framebuffer width for whole-pixel zoom on both
+     * screens. This takes priority over stretch, with letterboxing if 1x does not fit.
      */
     fun placements(
         view: NdsView,
         width: Int,
         height: Int,
         hinge: NdsRect? = null,
-        stretch: Boolean = false
+        stretch: Boolean = false,
+        integerScaleWidth: Int = 0
     ): List<NdsPlacement> {
         if (width <= 0 || height <= 0) return emptyList()
         val surface = NdsRect(0f, 0f, width.toFloat(), height.toFloat())
+        fun place(area: NdsRect, aspect: Float, columns: Int = 1): NdsRect {
+            if (integerScaleWidth <= 0) return if (stretch) area else fit(area, aspect)
+            val baseWidth = integerScaleWidth * columns
+            val baseHeight = (baseWidth / aspect).roundToInt()
+            val scale = minOf(area.width.toInt() / baseWidth, area.height.toInt() / baseHeight)
+            if (scale < 1) return fit(area, aspect)
+            val w = baseWidth * scale
+            val h = baseHeight * scale
+            val left = floor(area.left + (area.width - w) / 2)
+            val top = floor(area.top + (area.height - h) / 2)
+            return NdsRect(left, top, left + w, top + h)
+        }
+
         val second = view.first.other
         val aspect = view.arrangement.aspect
         if (aspect == null) {
@@ -183,11 +200,17 @@ object NdsDualScreenLayout {
             val upper = surface.copy(bottom = fold?.top ?: middle)
             val lower = surface.copy(top = fold?.bottom ?: middle)
             return listOf(
-                NdsPlacement(view.first, if (stretch) upper else fit(upper, SCREEN_ASPECT)),
-                NdsPlacement(second, if (stretch) lower else fit(lower, SCREEN_ASPECT))
+                NdsPlacement(view.first, place(upper, SCREEN_ASPECT)),
+                NdsPlacement(second, place(lower, SCREEN_ASPECT))
             )
         }
-        val box = if (stretch) surface else fit(surface, aspect)
+        // The smaller screen in the hybrid arrangement is one third of the total width.
+        val columns = when (view.arrangement) {
+            NdsArrangement.SIDE_BY_SIDE -> 2
+            NdsArrangement.HYBRID -> 3
+            else -> 1
+        }
+        val box = place(surface, aspect, columns)
         return when (view.arrangement) {
             NdsArrangement.STACKED -> listOf(
                 NdsPlacement(view.first, box.part(0f, 0f, 1f, 0.5f)),

@@ -31,6 +31,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class RetroAchievementsTest {
+    /** Whether [AtomicSaveFile] is writing [name] in [dir] now; its temp names are not predictable. */
+    private fun isStaging(dir: File, name: String): Boolean =
+        dir.list().orEmpty().any { it.startsWith("$name.") && it.endsWith(".tmp") }
+
     @Test
     fun hardcoreUsesOneGateAndBlocksActualCoordinatorMutations() {
         val bridge = RecordingCore()
@@ -1174,9 +1178,8 @@ class RetroAchievementsTest {
             // Simulate a transient failure when persisting slot_1.state.no_autoload during migration,
             // while allowing battery.sav (and slot_1.state.tmp) to sync.
             val canonicalDir = ssm.getCanonicalRomDir(identity)
-            val slot1NoAutoloadTmp = File(canonicalDir, "${SaveStateFiles.slotState(1)}.no_autoload.tmp")
             AtomicSaveFile.syncHook = {
-                if (slot1NoAutoloadTmp.exists()) {
+                if (isStaging(canonicalDir, "${SaveStateFiles.slotState(1)}.no_autoload")) {
                     throw IOException("Simulated transient exclusion marker write failure during migration")
                 }
             }
@@ -1304,9 +1307,8 @@ class RetroAchievementsTest {
             assertTrue(coreA.loadVerifiedRom(romFileA.absolutePath, identityA))
 
             val canonicalDirA = ssmA.getCanonicalRomDir(identityA)
-            val slot2NoAutoloadTmp = File(canonicalDirA, "${SaveStateFiles.slotState(2)}.no_autoload.tmp")
             AtomicSaveFile.syncHook = {
-                if (slot2NoAutoloadTmp.exists()) {
+                if (isStaging(canonicalDirA, "${SaveStateFiles.slotState(2)}.no_autoload")) {
                     throw IOException("Transient failure during unmarked slot migration")
                 }
             }

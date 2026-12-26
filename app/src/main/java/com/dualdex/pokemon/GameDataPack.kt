@@ -1,6 +1,8 @@
 package com.dualdex.pokemon
 
 import com.dualdex.pokemon.hns.HeartAndSoul205DataPack
+import com.dualdex.pokemon.nds.Gen4DataPack
+import com.dualdex.pokemon.nds.Gen5DataPack
 import com.dualdex.pokemon.rowe.RoweDataPack
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.pokemon.unbound.UnboundSpeciesTable
@@ -61,6 +63,21 @@ interface GameDataPack {
         if (nationalDex > 0) nationalDex else null
 
     /**
+     * Highest National Dex number this pack can list. Packs without a dex of their own use the
+     * range of the shared database, capped at `#386` for Gen III.
+     */
+    val nationalDexMax: Int
+        get() = if (generation <= 3) PokedexSnapshot.GEN3_NATIONAL_MAX else SpeciesDatabase.nationalDexMax
+
+    /**
+     * True when [nationalDex] is in this game's National Dex. A pack backed by the shared database
+     * also answers [getSpeciesByNationalDex] for later species, so it is bounded by [nationalDexMax];
+     * a pack with its own table contains exactly the entries it resolves.
+     */
+    fun supportsNationalDex(nationalDex: Int): Boolean = nationalDex > 0 &&
+        if (allowGlobalFallback) nationalDex <= nationalDexMax else getSpeciesByNationalDex(nationalDex) != null
+
+    /**
      * Resolves a verified alternate-form species ID for a `(rawSpeciesId, rawFormId)` pair when
      * backed by a verified form table in this pack; returns `null` when form resolution is not
      * verified so callers keep non-zero forms explicitly unresolved rather than guessing form 0.
@@ -106,7 +123,30 @@ interface GameDataPack {
      * intentionally conservative: no pack pretends to know an ability it has not pinned.
      */
     fun getDeclaredAbilityForSlot(id: Int, slot: Int): DeclaredAbility = DeclaredAbility.Absent
+
+    /**
+     * The ability that replaces slot 0 of [id] while H&S's Legendary Abilities setting is on, or
+     * [DeclaredAbility.Absent] when the setting does not affect [id].
+     */
+    fun getLegendaryModeAbility(id: Int): DeclaredAbility = DeclaredAbility.Absent
+
+    /**
+     * Evolutions this build's source tables declare for a raw ROM species ID.
+     *
+     * `null` means the pack has no evolution data for the species, an empty list means the table
+     * says it does not evolve. Callers must not substitute another game's evolutions for `null`.
+     */
+    fun getEvolutions(romSpeciesId: Int): List<EvolutionRule>? = null
 }
+
+private const val GEN3_MOVE_MAX_ID = 354
+
+/**
+ * [GameDataPack.getMove] limited to moves the game itself has. The Gen III pack is backed by a
+ * shared later-generation list, so its [GameDataPack.getMove] also answers for IDs above 354.
+ */
+fun GameDataPack.getSupportedMove(id: Int): MoveInfo? =
+    if (allowGlobalFallback && generation <= 3 && id > GEN3_MOVE_MAX_ID) null else getMove(id)
 
 /**
  * Generation 3 (FireRed / Emerald) compatibility data pack:
@@ -217,6 +257,9 @@ object Gen3VanillaDataPack : GameDataPack {
     override fun hasVerifiedBaseStats(romSpeciesId: Int): Boolean = false
 
     override fun isMoveAuthoritative(id: Int): Boolean = id in authoritativeMoveIds
+
+    override fun getEvolutions(romSpeciesId: Int): List<EvolutionRule>? =
+        if (getSpeciesByRomSpeciesId(romSpeciesId) != null) Gen3Evolutions.get(romSpeciesId) else null
 }
 
 /**
@@ -260,6 +303,10 @@ class ProfileOverlayDataPack(
     override val hasStellarType: Boolean get() = basePack.hasStellarType
     override val hasPhysicalSpecialSplit: Boolean get() = basePack.hasPhysicalSpecialSplit
     override val allowGlobalFallback: Boolean get() = basePack.allowGlobalFallback
+    override val nationalDexMax: Int get() = basePack.nationalDexMax
+
+    override fun supportsNationalDex(nationalDex: Int): Boolean =
+        nationalDex in convertedSpecies || basePack.supportsNationalDex(nationalDex)
 
     private val convertedSpecies: Map<Int, SpeciesInfo> = customSpecies.mapValues { (id, override) ->
         SpeciesInfo(
@@ -330,10 +377,17 @@ class ProfileOverlayDataPack(
         if (id in convertedSpecies) return DeclaredAbility.Absent
         return basePack.getDeclaredAbilityForSlot(id, slot)
     }
+
+    override fun getLegendaryModeAbility(id: Int): DeclaredAbility =
+        if (id in convertedSpecies) DeclaredAbility.Absent else basePack.getLegendaryModeAbility(id)
+
+    /** As with abilities, a replaced species does not inherit the base pack's evolutions. */
+    override fun getEvolutions(romSpeciesId: Int): List<EvolutionRule>? =
+        if (romSpeciesId in convertedSpecies) null else basePack.getEvolutions(romSpeciesId)
 }
 
-/** No ROM-specific identities may escape when an exact data pack's hash is unproven. */
-private object UnverifiedDataPack : GameDataPack {
+/** No ROM-specific identities may escape when an exact pack's hash is unproven or no pack describes the game. */
+internal object UnverifiedDataPack : GameDataPack {
     override val id = "unverified"
     override val generation = 3
     override val hasFairyType = false
@@ -348,7 +402,12 @@ private object UnverifiedDataPack : GameDataPack {
 }
 
 object GameDataPackRegistry {
-    private val exactPackIds = setOf("hns_2_0_5", "heart_and_soul", "hns", "unbound_exact")
+    private val exactPackIds = setOf(
+        "hns_2_0_5", "heart_and_soul", "hns", "unbound_exact", "gen1_rby", "gen2_gsc",
+        Gen4DataPack.id, Gen5DataPack.id
+    )
+    /** Game Boy engines: no GBA-era pack describes them, so only an explicit pack id may supply data. */
+    private val gameBoyEngines = setOf("gen 1", "gen 2", "polished crystal", "prism")
     private val sha256Format = Regex("[0-9a-f]{64}")
 
     private data class RuntimeBinding(
@@ -436,14 +495,19 @@ object GameDataPackRegistry {
             !RoweDataPack.ROM_SHA256.equals(romSha256, ignoreCase = true)) {
             return UnverifiedDataPack
         }
+        if (customPackId.isNullOrBlank() && engine.trim().lowercase() in gameBoyEngines) {
+            return UnverifiedDataPack
+        }
         val basePack: GameDataPack = if (!customPackId.isNullOrBlank()) {
             when (customPackId.lowercase()) {
                 "hns_2_0_5", "heart_and_soul", "hns" -> HeartAndSoul205DataPack
                 "unbound_exact" -> UnboundDataPack
                 "rowe_2_1_9_1" -> RoweDataPack
+                Gen4DataPack.id -> Gen4DataPack
+                Gen5DataPack.id -> Gen5DataPack
                 "modern", "modern_cfru", "cfru" -> ModernDataPack
                 "gen3_vanilla", "vanilla" -> Gen3VanillaDataPack
-                else -> Gen3VanillaDataPack
+                else -> gen12DataPackOrNull(customPackId) ?: Gen3VanillaDataPack
             }
         } else if (engine.equals("Vanilla", ignoreCase = true) && !hasPhysSpecSplit) {
             Gen3VanillaDataPack

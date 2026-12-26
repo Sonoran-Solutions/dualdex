@@ -12,6 +12,7 @@ import com.dualdex.calculator.CalcRequestBoundary
 import com.dualdex.calculator.CalcRequestOutcome
 import com.dualdex.calculator.CalcSupport
 import com.dualdex.calculator.CalcCapabilityVerdict
+import com.dualdex.calculator.Gen12BattleKey
 import com.dualdex.calculator.HnsAbilityRequestDecision
 import com.dualdex.calculator.HnsItemRequestDecision
 import com.dualdex.pokemon.GameDataPackRegistry
@@ -19,6 +20,7 @@ import com.dualdex.pokemon.MoveCategory
 import com.dualdex.pokemon.MoveInfo
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.gen12.Gen12LiveBattle
 import com.dualdex.pokemon.hns.BattlerRuntimeObservation
 import com.dualdex.pokemon.hns.HnsBattlerRuntimeStateIds
 import com.dualdex.pokemon.hns.HnsBattlerRuntimeStatus
@@ -39,11 +41,15 @@ data class BattleHnsCalculationContext(
     val enemyBattlerState: BattlerRuntimeObservation?,
     val activeBattle: Boolean,
     /** Snapshot token prevents delayed Battle jobs from contaminating a later session. */
-    val coverageSession: Long? = null
+    val coverageSession: Long? = null,
+    /** Observed moves of the active non-H&S battler ([PartyMovePp.observedMoves]), null when unread. */
+    val livePlayerMoves: List<Int>? = null
 )
 
 /** Stable, value-based participant key (the ParsedPokemon move/PP fields are primitive arrays). */
 data class BattlePokemonPresentationKey(
+    /** Hidden Power is authorized only for the record whose personality matches the live battler. */
+    val pid: Long,
     val species: Int,
     val level: Int,
     val heldItem: Int,
@@ -54,11 +60,16 @@ data class BattlePokemonPresentationKey(
     val ivs: List<Int>,
     val evs: List<Int>,
     val moves: List<Int>,
-    val pp: List<Int>
+    val pp: List<Int>,
+    /** Gen 1/2 damage is computed from the observed stats, and Return/Frustration from happiness. */
+    val stats: List<Int>,
+    val friendship: Int,
+    val ivsEvsKnown: Boolean
 ) {
     companion object {
         fun from(mon: ParsedPokemon?): BattlePokemonPresentationKey? = mon?.let {
             BattlePokemonPresentationKey(
+                pid = it.pid,
                 species = it.species,
                 level = it.level,
                 heldItem = it.heldItem,
@@ -69,7 +80,10 @@ data class BattlePokemonPresentationKey(
                 ivs = listOf(it.hpIv, it.attackIv, it.defenseIv, it.spAttackIv, it.spDefenseIv, it.speedIv),
                 evs = listOf(it.hpEv, it.attackEv, it.defenseEv, it.spAttackEv, it.spDefenseEv, it.speedEv),
                 moves = it.moves.toList(),
-                pp = it.pp.toList()
+                pp = it.pp.toList(),
+                stats = listOf(it.attack, it.defense, it.spAttack, it.spDefense, it.speed),
+                friendship = it.friendship,
+                ivsEvsKnown = it.ivsEvsKnown
             )
         }
     }
@@ -89,7 +103,10 @@ data class BattleMovePresentationCacheKey(
     val activeEnemySlot: Int?,
     val challengeSettings: HnsChallengeSettingsSnapshot?,
     val playerBattlerState: BattlerRuntimeObservation?,
-    val enemyBattlerState: BattlerRuntimeObservation?
+    val enemyBattlerState: BattlerRuntimeObservation?,
+    val gen12Battle: Gen12BattleKey? = null,
+    val foeItem: FoeItemIntel? = null,
+    val livePlayerMoves: List<Int>? = null
 ) {
     companion object {
         fun from(
@@ -99,7 +116,9 @@ data class BattleMovePresentationCacheKey(
             runtimeTrust: RuntimeRomTrust,
             playerStages: StatStages?,
             enemyStages: StatStages?,
-            context: BattleHnsCalculationContext
+            context: BattleHnsCalculationContext,
+            gen12Battle: Gen12LiveBattle? = null,
+            foeItem: FoeItemIntel? = null
         ) = BattleMovePresentationCacheKey(
             attacker = BattlePokemonPresentationKey.from(attacker),
             defender = BattlePokemonPresentationKey.from(defender),
@@ -113,7 +132,10 @@ data class BattleMovePresentationCacheKey(
             activeEnemySlot = context.activeEnemySlot,
             challengeSettings = context.challengeSettings,
             playerBattlerState = context.playerBattlerState,
-            enemyBattlerState = context.enemyBattlerState
+            enemyBattlerState = context.enemyBattlerState,
+            gen12Battle = Gen12BattleKey.from(gen12Battle),
+            foeItem = foeItem,
+            livePlayerMoves = context.livePlayerMoves
         )
     }
 }
@@ -130,6 +152,7 @@ data class BattleHnsDamagePresentation(
     val minDamage: Int = 0,
     val maxDamage: Int = 0,
     val range: List<Int> = emptyList(),
+    val damageRolls: List<Int> = emptyList(),
     val koChanceText: String = "",
     val support: CalcSupport? = null,
     val limitations: List<CalcLimitation> = emptyList(),
@@ -270,7 +293,8 @@ object BattleHnsDamagePresenter {
                     ?: resolveCategory(moveInfo, profile, rules, requestTypePresentation.moveType)
                 if (outcome.verdict.support != CalcSupport.ESTIMATED ||
                     authorizedCategory == MoveCategory.STATUS ||
-                    (outcome.request.moveOverride?.basePower ?: moveInfo.power) <= 0
+                    // A damaging move may resolve to exactly 0 (Spit Up with no Stockpile); the engine says why.
+                    maxOf(moveInfo.power, outcome.request.moveOverride?.basePower ?: 0) <= 0
                 ) {
                     BattleHnsDamagePresentation(
                         category = authorizedCategory ?: category,
@@ -293,10 +317,13 @@ object BattleHnsDamagePresenter {
                             effectivenessConfidence = requestTypePresentation.effectivenessConfidence,
                             confidence = DamageConfidence.ESTIMATE,
                             repeatedStrike = response.repeatedStrike,
-                            damageScope = response.damageScope,
+                            damageScope = response.damageScope
+                                ?: com.dualdex.calculator.HnsPostBetaMoveAuthority.damageScopeCaveat(
+                                    moveInfo.id, outcome.verdict.request?.hnsLiveBattleState?.attackerTimesGotHit),
                             minDamage = response.minDamage,
                             maxDamage = response.maxDamage,
                             range = response.range,
+                            damageRolls = response.exactRolls,
                             koChanceText = response.koChanceText,
                             support = outcome.verdict.support,
                             limitations = outcome.verdict.limitations,
@@ -352,6 +379,11 @@ object BattleHnsDamagePresenter {
     ): HnsMoveTypePresentation {
         val pack = GameDataPackRegistry.getForProfile(profile)
         val pinnedMove = pack.getMoveByName(moveInfo.name) ?: return HnsMoveTypePresentation(null)
+        // Without an authorized request the data-pack type of these moves is only a placeholder, so it
+        // must not decide a type, a type-based category or an effectiveness label.
+        if (request == null && com.dualdex.calculator.HnsPostBetaMoveAuthority.hasDynamicType(pinnedMove.id)) {
+            return HnsMoveTypePresentation(null)
+        }
         val moveOverride = request?.moveOverride
             ?: CalcDataOverrides.buildHnsMoveOverride(moveInfo.name, profile, rules)
             ?: return HnsMoveTypePresentation(null)

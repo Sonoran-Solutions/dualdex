@@ -1,6 +1,10 @@
 package com.dualdex.emulator.storage
 
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -37,18 +41,22 @@ object SaveStateFiles {
      * pause path flushes the battery and writes the resume state within the same second.
      * Any state in [excludedNames] (for example, a backup recovered without establishing its
      * original modification timestamp) is excluded from automatic boot selection.
+     * Links are never followed: a linked state is ignored, and with a linked `battery.sav` nothing is chosen.
      */
     fun newestResumeState(
         dir: File,
         barrierMs: Long = 0L,
         excludedNames: Set<String> = emptySet()
     ): File? {
-        val batteryMs = File(dir, BATTERY).lastModified() // 0 when absent
+        val battery = File(dir, BATTERY)
+        if (Files.isSymbolicLink(battery.toPath())) return null
+        val batteryMs = battery.lastModified() // 0 when absent
         return allResumeStateNames
             .filter { it !in excludedNames }
             .map { File(dir, it) }
             .filter {
-                it.isFile &&
+                !Files.isSymbolicLink(it.toPath()) &&
+                    it.isFile &&
                     it.length() > 0L &&
                     !AtomicSaveFile.isAutoLoadExcluded(it) &&
                     it.lastModified() > barrierMs &&
@@ -58,6 +66,18 @@ object SaveStateFiles {
     }
 
     const val BATTERY = "battery.sav"
+
+    /** Order live writes after the barrier and anything boot recovery could bring back, even on clock rollback. */
+    internal fun nextStateTimestamp(dir: File, nowMs: Long = System.currentTimeMillis()): Long {
+        val files = dir.listFiles() ?: throw IOException("Cannot inspect save timestamps")
+        val latest = files.asSequence()
+            .filter { it.name == RESUME_BARRIER || it.name == BATTERY || it.name.removeSuffix(".bak") in allResumeStateNames }
+            .map { Files.readAttributes(it.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }
+            .filter { it.isRegularFile }
+            .maxOfOrNull { it.lastModifiedTime().toMillis() } ?: 0L
+        if (latest == Long.MAX_VALUE) throw IOException("Save timestamp cannot advance")
+        return maxOf(nowMs, latest + 1)
+    }
 
     /** `<rom>.backup-<yyyyMMdd-HHmmss>.<ext>` */
     fun backupName(romBase: String, ext: String, timeMs: Long): String =

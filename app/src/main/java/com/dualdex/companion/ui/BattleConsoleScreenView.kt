@@ -20,11 +20,20 @@ import com.dualdex.companion.CompanionViewModel
 import com.dualdex.calculator.CalcCapabilityPolicy
 import com.dualdex.calculator.CalcSupport
 import com.dualdex.pokemon.MoveCategory
-import com.dualdex.pokemon.MoveDatabase
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.gen12.Gen12LiveBattle
+import com.dualdex.pokemon.resolveMove
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RomCompatibilityMessages
+import com.dualdex.tactics.KoPlannerAssumptions
+import com.dualdex.tactics.KoPlannerAttack
+import com.dualdex.tactics.PublicOpponentObservation
+import com.dualdex.tactics.RevealedFoeMoveTracker
+import com.dualdex.tactics.SwitchInDangerInput
+import com.dualdex.tactics.SwitchInDangerPresenter
+import com.dualdex.tactics.TacticsRules
+import com.dualdex.tactics.TeamMatrixRequest
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 
@@ -74,7 +83,7 @@ class BattleConsoleScreenView(
     context: Context,
     private val viewModel: CompanionViewModel,
     private val onOpenCalculatorRequested: (() -> Unit)? = null
-) : LinearLayout(context) {
+) : LinearLayout(context), CompanionBackHandler {
 
     private var doublesTargetsKey = emptyList<Int>()
     private val doublesTargetSelector = ChipFlowLayout(
@@ -170,16 +179,21 @@ class BattleConsoleScreenView(
     private lateinit var speedBannerView: LinearLayout
     private lateinit var foeTeamRow: ChipFlowLayout
     private val foeTeamTracker = FoeTeamTracker()
+    private lateinit var foeIntelRow: ChipFlowLayout
     private lateinit var speedBannerTitle: TextView
     private lateinit var speedBannerDetail: TextView
     private val readOnlyNoticeView: LinearLayout
     private val readOnlyNoticeText: TextView
+    private val readOnlyNotice: LiveText
     private val actionFeedbackText: TextView
+    private val actionFeedback: LiveText
     private val moveHolders = ArrayList<MoveTileHolder>(4)
     // Inline long-press details. The companion screen is a presentation window, which cannot
     // host a Dialog (Window type mismatch crash), so details render in the view hierarchy.
     private val moveDetailsPanel: TextView
-    private var moveDetailsSlot: Int? = null
+    /** What the shown Gen 1/2 damage estimates leave out. */
+    private val damageCaveatView: TextView
+    private val moveDetails = MoveDetailsState()
     private val vanillaActionRow: LinearLayout
     private val bagActionButton: TextView
     private val runActionButton: TextView
@@ -190,12 +204,19 @@ class BattleConsoleScreenView(
     private val switchAdvisorHeaderBadge: TextView
     private val switchAdvisorToggleView: TextView
     private val switchAdvisorCard: LinearLayout
+    private val switchAdvisorCaveatView: TextView
     private val switchAdvisorRowHolders = ArrayList<SwitchAdvisorRowHolder>(MAX_SWITCH_RECOMMENDATIONS)
     private var isSwitchAdvisorExpanded = true
+    private val tacticsPanel: BattleTacticsPanelView
+    private val revealedFoeMoves = RevealedFoeMoveTracker()
+    /** The single active foe and its party slot, or null in doubles and while unresolved. */
+    private var tacticsFoe: Pair<Int, ParsedPokemon>? = null
     private var lastHeaderConfidenceTier: SwitchConfidenceTier? = null
 
     // Details elements
     private val statStageRows = ArrayList<StatStageRowHolder>(7)
+    private lateinit var trainingSection: LinearLayout
+    private lateinit var trainingRows: LinearLayout
     private lateinit var fieldStatusContainer: LinearLayout
     private lateinit var moveDetailsContainer: LinearLayout
 
@@ -205,14 +226,14 @@ class BattleConsoleScreenView(
     private val scopeController = AttachedScopeController()
     private val viewScope: CoroutineScope?
         get() = scopeController.currentScope
-    private var calculationJob: Job? = null
     private val damageCalculator: BattleDamageCalculator = CachingBattleDamageCalculator()
     private val switchAdvisorPresenter = SwitchAdvisorPresenter(calculator = damageCalculator)
+    private val switchInDangerPresenter = SwitchInDangerPresenter(damageCalculator)
     private var lastRenderedSwitchRecommendations: List<SwitchRecommendation>? = null
-    private var lastMovePresentationKey: BattleMovePresentationCacheKey? = null
-    private var latestMovePresentationKey: BattleMovePresentationCacheKey? = null
+    private val movePresenter = BattleMovePresenter()
     /** Indexed by source move slot (null = empty slot); empty while a calculation is pending. */
-    private var lastCachedMoves: List<MovePresentation?> = emptyList()
+    private val lastCachedMoves: List<MovePresentation?>
+        get() = movePresenter.presentations
 
     init {
         orientation = VERTICAL
@@ -235,6 +256,7 @@ class BattleConsoleScreenView(
         }
         titleRow.addView(DualDexComponents.screenTitle(context, "Battle"), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         titleRow.addView(DualDexComponents.ghostControl(context, "Calculator") {
+            viewModel.clearBattleCalcHandoff()
             onOpenCalculatorRequested?.invoke()
         })
         topChrome.addView(titleRow)
@@ -315,6 +337,20 @@ class BattleConsoleScreenView(
         liveBattleContainer.addView(foeTeamRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
+        foeIntelRow = ChipFlowLayout(
+            context, hGap = context.dp(DualDexTheme.Spacing.tight), vGap = context.dp(DualDexTheme.Spacing.tight)
+        ).apply { visibility = View.GONE }
+        liveBattleContainer.addView(foeIntelRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(DualDexTheme.Spacing.compact)
+        })
+        liveBattleContainer.addView(DualDexComponents.secondaryButton(context, "What-If → Calc") {
+            val problem = viewModel.sendBattleToCalc()
+            if (problem != null) showFeedback(problem) else onOpenCalculatorRequested?.invoke()
+        }.apply {
+            contentDescription = "What-If, open this matchup in the calculator"
+        }, LayoutParams(LayoutParams.WRAP_CONTENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
+            bottomMargin = context.dp(DualDexTheme.Spacing.section)
+        })
 
         // Read-only notice
         readOnlyNoticeView = LinearLayout(context).apply {
@@ -339,6 +375,7 @@ class BattleConsoleScreenView(
             textSize = DualDexTheme.Type.meta
             typeface = Typeface.DEFAULT_BOLD
         }
+        readOnlyNotice = LiveText(readOnlyNoticeText)
         readOnlyNoticeView.addView(readOnlyNoticeText)
         liveBattleContainer.addView(readOnlyNoticeView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.standard)
@@ -353,6 +390,7 @@ class BattleConsoleScreenView(
             visibility = View.GONE
             setPadding(0, 0, 0, context.dp(DualDexTheme.Spacing.compact))
         }
+        actionFeedback = LiveText(actionFeedbackText)
         liveBattleContainer.addView(actionFeedbackText)
 
         // Moves Section
@@ -375,6 +413,11 @@ class BattleConsoleScreenView(
             })
         }
 
+        damageCaveatView = createCaveatView()
+        liveBattleContainer.addView(damageCaveatView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(DualDexTheme.Spacing.compact)
+        })
+
         moveDetailsPanel = TextView(context).apply {
             setTextColor(DualDexTheme.Color.textPrimary)
             textSize = DualDexTheme.Type.meta
@@ -387,10 +430,12 @@ class BattleConsoleScreenView(
             )
             visibility = View.GONE
             isClickable = true
-            setOnClickListener {
-                moveDetailsSlot = null
-                visibility = View.GONE
-            }
+            // Named by its own text, which is the content the user opened it for.
+            isFocusable = true
+            isFocusableInTouchMode = false
+            AccessibilityHelpers.ensureMinTouchTarget(this)
+            DualDexComponents.applyFocusRing(this)
+            setOnClickListener { stepBack() }
         }
         liveBattleContainer.addView(moveDetailsPanel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.compact)
@@ -408,7 +453,7 @@ class BattleConsoleScreenView(
                 showFeedback("Refused: $reason")
                 return@secondaryButton
             }
-            showFeedback("Opening Bag...")
+            showFeedback("Opening Bag...", progress = true)
             scope.launch {
                 showTouchBattleOutcome(viewModel.openVanillaBag(), "Opened Bag")
             }
@@ -424,7 +469,7 @@ class BattleConsoleScreenView(
                 showFeedback("Refused: $reason")
                 return@secondaryButton
             }
-            showFeedback("Attempting to run...")
+            showFeedback("Attempting to run...", progress = true)
             scope.launch {
                 val (outcome, acceptedMessage) = viewModel.executeVanillaRun()
                 if (outcome == TouchBattleOutcome.Accepted && acceptedMessage != null) {
@@ -523,11 +568,19 @@ class BattleConsoleScreenView(
             switchAdvisorCard.addView(holder.root)
             switchAdvisorCard.addView(holder.divider, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(1)))
         }
+        switchAdvisorCaveatView = createCaveatView()
+        switchAdvisorCard.addView(switchAdvisorCaveatView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         switchAdvisorSection.addView(switchAdvisorCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(DualDexTheme.Spacing.tight)
         })
         liveBattleContainer.addView(switchAdvisorSection, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = context.dp(DualDexTheme.Spacing.compact)
+            bottomMargin = context.dp(DualDexTheme.Spacing.compact)
+        })
+
+        // Collapsed by default: KO plan, switch-in danger, and team types
+        tacticsPanel = BattleTacticsPanelView(context, ::updateTactics)
+        liveBattleContainer.addView(tacticsPanel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.compact)
         })
 
@@ -630,6 +683,7 @@ class BattleConsoleScreenView(
 
     fun selectMode(mode: BattleMode) {
         activeMode = mode
+        if (moveDetails.paneChanged(mode)) moveDetailsPanel.visibility = View.GONE
         modeSegmentedControl.setSelectedIndex(mode.ordinal)
         battleScrollView.visibility = if (mode == BattleMode.BATTLE) View.VISIBLE else View.GONE
         typeMatchupsView.visibility = if (mode == BattleMode.TYPE_MATCHUPS) View.VISIBLE else View.GONE
@@ -774,6 +828,8 @@ class BattleConsoleScreenView(
             setPadding(0, context.dp(2), 0, 0)
         }
         val hpTextView = TextView(context).apply {
+            // The bar beside it speaks the same value in full words.
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             setTextColor(DualDexTheme.Color.textSecondary)
             textSize = DualDexTheme.Type.compact
         }
@@ -874,6 +930,7 @@ class BattleConsoleScreenView(
         infoRow.addView(effectivenessView, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         content.addView(infoRow)
 
+        DualDexComponents.applyFocusRing(root)
         return MoveTileHolder(root, content, placeholderView, nameView, typeBadgeContainer, ppView, damageView, effectivenessView)
     }
 
@@ -905,9 +962,21 @@ class BattleConsoleScreenView(
         "Power: ${pres.powerDisplay} · Accuracy: ${pres.accuracyDisplay} · PP: ${pres.ppDisplay}",
         "Effectiveness: ${pres.effectiveness}",
         "Damage: ${MoveTileModels.fullDamageText(pres, defender?.maxHp)}",
+        pres.damageCaveat.orEmpty(),
         pres.description,
         "Tap to close"
     ).filter { it.isNotBlank() }.joinToString("\n")
+
+    private fun createCaveatView() = TextView(context).apply {
+        setTextColor(DualDexTheme.Color.warning)
+        textSize = DualDexTheme.Type.compact
+        visibility = View.GONE
+    }
+
+    private fun showCaveat(view: TextView, caveat: String?) {
+        view.text = caveat?.let { "Estimates: $it" }.orEmpty()
+        view.visibility = if (caveat == null) View.GONE else View.VISIBLE
+    }
 
     private fun createPartyRowHolder(): PartyMemberRowHolder {
         val root = LinearLayout(context).apply {
@@ -961,6 +1030,8 @@ class BattleConsoleScreenView(
         hpRow.addView(hpBar, LayoutParams(context.dp(80), context.dp(4)))
 
         val hpTextView = TextView(context).apply {
+            // The bar beside it speaks the same value in full words.
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             setTextColor(DualDexTheme.Color.textSecondary)
             textSize = DualDexTheme.Type.compact
             setPadding(context.dp(DualDexTheme.Spacing.compact), 0, 0, 0)
@@ -1135,14 +1206,13 @@ class BattleConsoleScreenView(
         tableHeader.addView(createTableCell("Opponent", isHeader = true), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.2f))
         statTable.addView(tableHeader)
 
-        val statNames = listOf("Attack", "Defense", "Speed", "Sp. Atk", "Sp. Def", "Accuracy", "Evasion")
         statStageRows.clear()
-        statNames.forEach { name ->
+        StatStages.rowNames(generation = 3).forEach { name ->
             val row = LinearLayout(context).apply {
                 orientation = HORIZONTAL
                 setPadding(0, context.dp(2), 0, context.dp(2))
             }
-            val nameCell = createTableCell(name)
+            val nameCell = createTableCell(name.orEmpty())
             val playerCell = createTableCell("0 (1.00×)")
             val enemyCell = createTableCell("0 (1.00×)")
             row.addView(nameCell, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
@@ -1152,6 +1222,29 @@ class BattleConsoleScreenView(
             statStageRows += StatStageRowHolder(nameCell, playerCell, enemyCell)
         }
         container.addView(statTable, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(DualDexTheme.Spacing.section)
+        })
+
+        // Gen 1/2 training values; hidden for every other game
+        trainingRows = LinearLayout(context).apply {
+            orientation = VERTICAL
+            background = DualDexComponents.surface(context)
+            setPadding(
+                context.dp(DualDexTheme.Spacing.standard),
+                context.dp(DualDexTheme.Spacing.compact),
+                context.dp(DualDexTheme.Spacing.standard),
+                context.dp(DualDexTheme.Spacing.compact)
+            )
+        }
+        trainingSection = LinearLayout(context).apply {
+            orientation = VERTICAL
+            visibility = View.GONE
+            addView(DualDexComponents.sectionTitle(context, "DVs & Stat Exp"), LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = context.dp(DualDexTheme.Spacing.compact) })
+            addView(trainingRows, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        container.addView(trainingSection, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
 
@@ -1206,6 +1299,7 @@ class BattleConsoleScreenView(
         scopeController.onAttach { scope ->
             scope.launch { viewModel.selectedMemberIndex.collectLatest { refreshUI() } }
             scope.launch { viewModel.hnsBattlers.collectLatest { refreshUI() } }
+            scope.launch { viewModel.gen12Battle.collectLatest { refreshUI() } }
             scope.launch { viewModel.selectedHnsEnemyBattler.collectLatest { refreshUI() } }
             scope.launch { viewModel.playerParty.collectLatest { refreshUI() } }
             scope.launch { viewModel.enemyParty.collectLatest { refreshUI() } }
@@ -1219,7 +1313,9 @@ class BattleConsoleScreenView(
             scope.launch { viewModel.challengeSettings.collectLatest { refreshUI() } }
             scope.launch { viewModel.playerBattlerState.collectLatest { refreshUI() } }
             scope.launch { viewModel.enemyBattlerState.collectLatest { refreshUI() } }
+            scope.launch { viewModel.livePlayerBattler.collectLatest { refreshUI() } }
             scope.launch { viewModel.battleUiSnapshot.collectLatest { refreshUI() } }
+            scope.launch { viewModel.foeIntel.collectLatest { refreshUI() } }
             scope.launch { viewModel.isInteractiveBattleControlsEnabled.collectLatest { refreshUI() } }
             scope.launch { viewModel.coreCoordinator.raHardcoreChanges.collectLatest { refreshUI() } }
             scope.launch { viewModel.isMoveTileDamageShown.collectLatest { refreshUI() } }
@@ -1239,25 +1335,53 @@ class BattleConsoleScreenView(
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         scopeController.onDetach {
-            calculationJob?.cancel()
-            calculationJob = null
+            movePresenter.cancel()
             switchAdvisorPresenter.cancel()
+            switchInDangerPresenter.cancel()
+            revealedFoeMoves.invalidateActiveBaseline()
             actionFeedbackResetJob?.cancel()
             actionFeedbackResetJob = null
+            hideFeedback() // Its timer is gone, so it would still be there on the next visit.
         }
     }
 
-    private fun showFeedback(msg: String, durationMs: Long = 2500L) {
+    /** isShown, not visibility: the panel stays VISIBLE inside a hidden pane or an ended battle. */
+    override val hasBackStep: Boolean get() = moveDetails.hasBackStep(moveDetailsPanel.isShown)
+
+    /** Closes the move details and returns to the tile they belong to. */
+    override fun stepBack() {
+        val origin = moveDetails.close()?.let(moveHolders::getOrNull)
+        moveDetailsPanel.visibility = View.GONE
+        origin?.root?.requestFocus()
+    }
+
+    /** [progress] marks text the outcome will replace; everything else must be heard in full. */
+    private fun showFeedback(msg: String, progress: Boolean = false, durationMs: Long = 2500L) {
         actionFeedbackMessage = msg
-        actionFeedbackText.text = msg
         actionFeedbackText.visibility = View.VISIBLE
+        actionFeedback.set(msg, important = !progress)
 
         actionFeedbackResetJob?.cancel()
         actionFeedbackResetJob = viewScope?.launch {
             delay(durationMs)
-            actionFeedbackMessage = null
-            actionFeedbackText.visibility = View.GONE
+            hideFeedback()
         }
+    }
+
+    private fun showReadOnlyNotice(msg: String) {
+        readOnlyNoticeView.visibility = View.VISIBLE
+        readOnlyNotice.set(msg)
+    }
+
+    private fun hideReadOnlyNotice() {
+        readOnlyNotice.clear()
+        readOnlyNoticeView.visibility = View.GONE
+    }
+
+    private fun hideFeedback() {
+        actionFeedbackMessage = null
+        actionFeedback.clear()
+        actionFeedbackText.visibility = View.GONE
     }
 
     fun refreshUI() {
@@ -1296,15 +1420,17 @@ class BattleConsoleScreenView(
         val enemyBattlerState = chosenDoublesEnemy ?: viewModel.enemyBattlerState.value
         val uiSnap = viewModel.battleUiSnapshot.value
 
+        // A Game Boy party record holds unmodified stats; the battle struct holds the real ones.
+        val gen12Battle = viewModel.gen12Battle.value
         val attacker: ParsedPokemon? = if (inBattle) {
-            party.getOrNull(activePlayerIdx)?.takeIf { !it.isEmpty && it.isValid }
+            (gen12Battle?.player ?: party.getOrNull(activePlayerIdx))?.takeIf { !it.isEmpty && it.isValid }
         } else {
             null
         }
         val defender: ParsedPokemon? = if (inBattle &&
             (enemyResolution.hasResolvedSlot || chosenDoublesEnemy != null)
         ) {
-            enemies.getOrNull(activeEnemyIdx)
+            gen12Battle?.enemy ?: enemies.getOrNull(activeEnemyIdx)
         } else {
             null
         }
@@ -1317,14 +1443,29 @@ class BattleConsoleScreenView(
             playerBattlerState = playerBattlerState,
             enemyBattlerState = enemyBattlerState,
             activeBattle = inBattle,
-            coverageSession = com.dualdex.coverage.HnsCoverage.sessionToken()
+            coverageSession = com.dualdex.coverage.HnsCoverage.sessionToken(),
+            livePlayerMoves = PartyMovePp.observedMoves(viewModel.livePlayerBattler.value, activePlayerIdx)
         )
 
         // Cache-aware move presentation calculation
-        ensureMovePresentations(attacker, defender, profile, runtimeTrust, playerStages, enemyStages, hnsCalculationContext)
+        ensureMovePresentations(
+            attacker, defender, profile, runtimeTrust, playerStages, enemyStages, hnsCalculationContext, gen12Battle
+        )
 
+        // Observed even while the Tactics section is closed, or earlier reveals would be missed.
+        if (inBattle) {
+            // Only the one resolved active foe can visibly use a move; doubles are not tracked.
+            val activeSlot = activeEnemyIdx.takeIf { enemyResolution.hasResolvedSlot && viewModel.hnsBattlers.value.isEmpty() }
+            // A one-off refresh while detached is not continuous observation and must not set a baseline.
+            if (viewScope != null) {
+                revealedFoeMoves.observe(viewModel.battleSessionId, activeSlot, activeSlot?.let(enemies::getOrNull))
+            }
+        } else revealedFoeMoves.reset()
         if (!inBattle) foeTeamTracker.reset()
+        if (moveDetails.battleChanged(inBattle)) moveDetailsPanel.visibility = View.GONE
         if (!inBattle || attacker == null) {
+            tacticsFoe = null
+            switchInDangerPresenter.cancel()
             switchAdvisorPresenter.clear()
             lastRenderedSwitchRecommendations = null
             switchAdvisorSection.visibility = View.GONE
@@ -1355,13 +1496,8 @@ class BattleConsoleScreenView(
 
             // Speed comparison
             if (defender != null) {
-                val speedComp = SpeedComparison.calculate(
-                    playerBaseSpeed = attacker.speed,
-                    playerStages = playerStages,
-                    playerParalyzed = (attacker.statusCondition and (1L shl 6)) != 0L,
-                    enemyBaseSpeed = defender.speed,
-                    enemyStages = enemyStages,
-                    enemyParalyzed = (defender.statusCondition and (1L shl 6)) != 0L
+                val speedComp = SpeedComparison.ofBattlers(
+                    attacker, playerStages, defender, enemyStages, viewModel.activeGameDataPack
                 )
                 speedBannerTitle.text = speedComp.orderLabel
                 speedBannerTitle.setTextColor(when {
@@ -1390,43 +1526,32 @@ class BattleConsoleScreenView(
             when {
                 vanillaSupported -> when {
                     hardcoreBlocked -> {
-                        readOnlyNoticeText.text =
-                            "Read-only: touch battle controls are disabled in RetroAchievements Hardcore mode."
-                        readOnlyNoticeView.visibility = View.VISIBLE
+                        showReadOnlyNotice("Read-only: touch battle controls are disabled in RetroAchievements Hardcore mode.")
                     }
                     !viewModel.isInteractiveBattleControlsEnabled.value -> {
-                        readOnlyNoticeText.text = "Read-only: touch battle controls are disabled in Settings."
-                        readOnlyNoticeView.visibility = View.VISIBLE
+                        showReadOnlyNotice("Read-only: touch battle controls are disabled in Settings.")
                     }
                     uiSnap.playerBattlerCount != 1 -> {
-                        readOnlyNoticeText.text = "Read-only: touch battle controls require a verified singles battle."
-                        readOnlyNoticeView.visibility = View.VISIBLE
+                        showReadOnlyNotice("Read-only: touch battle controls require a verified singles battle.")
                     }
                     uiSnap.state != BattleUiState.COMMAND_MENU && uiSnap.state != BattleUiState.MOVE_MENU -> {
-                        readOnlyNoticeText.text = "Read-only: waiting for battle command or move menu."
-                        readOnlyNoticeView.visibility = View.VISIBLE
+                        showReadOnlyNotice("Read-only: waiting for battle command or move menu.")
                     }
                     opponentNotice != null -> {
-                        readOnlyNoticeText.text = opponentNotice
-                        readOnlyNoticeView.visibility = View.VISIBLE
+                        showReadOnlyNotice(opponentNotice)
                     }
-                    else -> readOnlyNoticeView.visibility = View.GONE
+                    else -> hideReadOnlyNotice()
                 }
                 hardcoreBlocked && BattleInteractionPolicy.isInteractiveVerified(profile, runtimeTrust) -> {
-                    readOnlyNoticeText.text =
-                        "Read-only: interactive battle controls are disabled in RetroAchievements Hardcore mode."
-                    readOnlyNoticeView.visibility = View.VISIBLE
+                    showReadOnlyNotice("Read-only: interactive battle controls are disabled in RetroAchievements Hardcore mode.")
                 }
                 !uiSnap.inputSafe -> {
-                    readOnlyNoticeText.text = uiSnap.readOnlyReason
-                        ?: "Read-only: interactive battle controls are unavailable."
-                    readOnlyNoticeView.visibility = View.VISIBLE
+                    showReadOnlyNotice(uiSnap.readOnlyReason ?: "Read-only: interactive battle controls are unavailable.")
                 }
                 opponentNotice != null -> {
-                    readOnlyNoticeText.text = opponentNotice
-                    readOnlyNoticeView.visibility = View.VISIBLE
+                    showReadOnlyNotice(opponentNotice)
                 }
-                else -> readOnlyNoticeView.visibility = View.GONE
+                else -> hideReadOnlyNotice()
             }
 
             if (vanillaSupported) {
@@ -1467,6 +1592,8 @@ class BattleConsoleScreenView(
                 activeEnemyIdx.takeIf { enemyResolution.hasResolvedSlot || chosenDoublesEnemy != null }
             )
 
+            bindFoeIntel(viewModel.foeIntel.value[activeEnemyIdx]?.takeIf { defender != null }, profile)
+
             // Update Move Cards
             bindMoves(defender, uiSnap)
 
@@ -1477,7 +1604,7 @@ class BattleConsoleScreenView(
                 playerBattlerState?.state?.battlersCount == 4 ||
                 enemyBattlerState?.state?.battlersCount == 4 ||
                 uiSnap.playerBattlerCount == 2
-            val singleBattleOpponent = if (!isDoubles && enemyResolution.hasResolvedSlot) defender else null
+            val singleBattleOpponent = defender?.takeIf { !isDoubles && enemyResolution.hasResolvedSlot }
             ensureSwitchRecommendations(
                 party = party,
                 activePlayerIdx = activePlayerIdx,
@@ -1489,8 +1616,12 @@ class BattleConsoleScreenView(
                 challengeSettings = challengeSettings,
                 playerBattlerState = playerBattlerState,
                 enemyBattlerState = enemyBattlerState,
-                inBattle = inBattle
+                inBattle = inBattle,
+                gen12Battle = gen12Battle
             )
+
+            tacticsFoe = singleBattleOpponent?.let { activeEnemyIdx to it }
+            updateTactics()
 
             // Update Party Rows
             bindParty(party, activePlayerIdx, inBattle, uiSnap)
@@ -1547,6 +1678,40 @@ class BattleConsoleScreenView(
         }
     }
 
+    /** Only what the foe has shown so far; [FoeIntel] never holds anything else. */
+    private fun bindFoeIntel(intel: FoeIntel?, profile: RomHackProfile) {
+        foeIntelRow.visibility = if (intel == null) View.GONE else View.VISIBLE
+        if (intel == null) return
+        val pack = viewModel.activeGameDataPack
+        val item = intel.item?.let {
+            val name = BattleCalcHandoff.itemName(profile, it.itemId) ?: "Item #${it.itemId}"
+            if (it.held) "Item: $name" else "Item: $name (gone)"
+        }
+        val ability = intel.abilityId?.let {
+            "Ability: ${BattleCalcHandoff.abilityName(profile, it) ?: "#$it"}"
+        }
+        val labels = listOfNotNull(intel.seenMovesLabel { pack.resolveMove(it).name }, item, ability)
+        while (foeIntelRow.childCount < labels.size) {
+            foeIntelRow.addView(TextView(context).apply {
+                textSize = DualDexTheme.Type.compact
+                setTextColor(DualDexTheme.Color.textPrimary)
+                background = DualDexComponents.roundedDrawable(
+                    context, DualDexTheme.Color.elevatedSurface, DualDexTheme.Radius.pill, DualDexTheme.Color.border
+                )
+                setPadding(context.dp(DualDexTheme.Spacing.compact), context.dp(DualDexTheme.Spacing.tight),
+                    context.dp(DualDexTheme.Spacing.compact), context.dp(DualDexTheme.Spacing.tight))
+            })
+        }
+        for (i in 0 until foeIntelRow.childCount) {
+            val pill = foeIntelRow.getChildAt(i) as TextView
+            val label = labels.getOrNull(i)
+            pill.visibility = if (label == null) View.GONE else View.VISIBLE
+            if (label == null || pill.text.toString() == label) continue
+            pill.text = label
+            pill.contentDescription = "Foe ${label.replace("?", "not seen")}"
+        }
+    }
+
     private fun bindCombatant(holder: CombatantHolder, summary: BattleParticipantSummary, mon: ParsedPokemon?) {
         holder.nameView.text = summary.displayName
         holder.levelView.text = if (summary.level > 0) "Lv. ${summary.level}" else ""
@@ -1561,12 +1726,13 @@ class BattleConsoleScreenView(
         }
 
         DualDexComponents.updateHpBar(holder.hpBar, summary.currentHp, summary.maxHp)
-        holder.hpTextView.text = "${summary.currentHp}/${summary.maxHp}"
+        holder.hpTextView.text = SemanticBadges.hpText(summary.currentHp, summary.maxHp)
 
         // Status condition
         val statusCondition = StatusConditionDecoder.decode(mon?.statusCondition ?: 0L)
         if (statusCondition != StatusCondition.HEALTHY && statusCondition != StatusCondition.UNKNOWN) {
             holder.statusBadge.text = statusCondition.displayName
+            holder.statusBadge.contentDescription = "Status: ${statusCondition.displayName}"
             val isSevere = statusCondition == StatusCondition.BAD_POISON || statusCondition == StatusCondition.FREEZE
             val color = if (isSevere) DualDexTheme.Color.danger else DualDexTheme.Color.warning
             holder.statusBadge.setTextColor(color)
@@ -1579,7 +1745,7 @@ class BattleConsoleScreenView(
         // Active stat stages chips (e.g. +1 Atk, -1 Def)
         holder.statChipsRow.removeAllViews()
         // An absent participant has no stages to be unknown about; a present one with unread stages shows "?".
-        val chips = summary.statStages?.activeStageChips()
+        val chips = summary.statStages?.activeStageChips(viewModel.activeGameDataPack.generation)
             ?: if (summary.isEmpty) emptyList() else listOf("Stages" to null)
         chips.forEach { (stat, stage) ->
             val sign = StatStages.formatStage(stage)
@@ -1599,16 +1765,28 @@ class BattleConsoleScreenView(
         }
     }
 
+    /** [lastCachedMoves] as the player may see them: hidden foe items and abilities are never named. */
+    private fun shownMoves(): List<MovePresentation?> {
+        val intel = targetFoeIntel()
+        return lastCachedMoves.map { it?.spoilerSafe(intel) }
+    }
+
+    private fun targetFoeIntel(): FoeIntel? {
+        val foeSlot = viewModel.selectedHnsEnemyObservation()?.state?.partySlot ?: viewModel.activeEnemyMemberIndex.value
+        return viewModel.foeIntel.value[foeSlot]
+    }
+
     private fun bindMoves(defender: ParsedPokemon?, uiSnap: BattleUiSnapshot) {
         val hnsSelectable = uiSnap.inputSafe && uiSnap.capabilities.selectMove
         val availability = viewModel.currentVanillaTouchActionAvailability()
         val showDamage = viewModel.isMoveTileDamageShown.value
         val showEffectiveness = viewModel.isMoveTileEffectivenessShown.value
         val defenderMaxHp = defender?.maxHp?.takeIf { it > 0 }
+        val moves = shownMoves()
 
         for (i in 0 until 4) {
             val holder = moveHolders[i]
-            val pres = lastCachedMoves.getOrNull(i)?.takeIf { it.moveId > 0 }
+            val pres = moves.getOrNull(i)?.takeIf { it.moveId > 0 }
             val canSelectMove = hnsSelectable || availability.canSelectMove(i)
 
             if (pres == null) {
@@ -1671,7 +1849,7 @@ class BattleConsoleScreenView(
                 if (tile.damageText != null || tile.effectivenessText != null) View.VISIBLE else View.GONE
 
             holder.root.setOnLongClickListener {
-                moveDetailsSlot = if (moveDetailsSlot == i) null else i
+                moveDetails.toggle(i)
                 bindMoves(defender, viewModel.battleUiSnapshot.value)
                 true
             }
@@ -1686,7 +1864,7 @@ class BattleConsoleScreenView(
                             showFeedback("Selection unavailable: ${currentUi.readOnlyReason ?: "Read-only"}")
                             return@setOnClickListener
                         }
-                        showFeedback("Selecting ${pres.name}...")
+                        showFeedback("Selecting ${pres.name}...", progress = true)
                         scope.launch {
                             when (val result = viewModel.battleInputAdapter.executeSelectMove(i, currentUi)) {
                                 com.dualdex.battle.BattleInputResult.Success -> Unit
@@ -1702,7 +1880,7 @@ class BattleConsoleScreenView(
                             showFeedback("Selection unavailable: touch controls disabled")
                             return@setOnClickListener
                         }
-                        showFeedback("Selecting ${pres.name}...")
+                        showFeedback("Selecting ${pres.name}...", progress = true)
                         scope.launch {
                             showTouchBattleOutcome(viewModel.selectVanillaMove(i), "Selected ${pres.name}")
                         }
@@ -1712,14 +1890,17 @@ class BattleConsoleScreenView(
                 // setOnClickListener() re-enables clickable, so clear it afterwards.
                 holder.root.setOnClickListener(null)
                 holder.root.isClickable = false
-                holder.root.isFocusable = false
+                // Long-press details stay available, so the controller must still reach the tile.
+                holder.root.isFocusable = true
             }
         }
 
-        val detailsPres = moveDetailsSlot?.let { slot -> lastCachedMoves.getOrNull(slot)?.takeIf { it.moveId > 0 } }
+        showCaveat(damageCaveatView, if (showDamage) moves.firstNotNullOfOrNull { it?.damageCaveat } else null)
+
+        val detailsPres = moveDetails.slot?.let { slot -> moves.getOrNull(slot)?.takeIf { it.moveId > 0 } }
         if (detailsPres == null) {
             // Moves are briefly empty while a recalculation runs; keep the slot open through that.
-            if (lastCachedMoves.isNotEmpty()) moveDetailsSlot = null
+            if (moves.isNotEmpty()) moveDetails.close()
             moveDetailsPanel.visibility = View.GONE
         } else {
             moveDetailsPanel.text = moveDetailsText(detailsPres, defender)
@@ -1752,11 +1933,12 @@ class BattleConsoleScreenView(
             holder.nameView.text = mon.nickname.trim().ifEmpty { "Mon #${slot + 1}" }
             holder.levelView.text = "Lv. ${mon.level}"
             DualDexComponents.updateHpBar(holder.hpBar, mon.currentHp, mon.maxHp)
-            holder.hpTextView.text = "${mon.currentHp}/${mon.maxHp}"
+            holder.hpTextView.text = SemanticBadges.hpText(mon.currentHp, mon.maxHp)
 
             val statusCondition = StatusConditionDecoder.decode(mon.statusCondition)
             if (statusCondition != StatusCondition.HEALTHY && statusCondition != StatusCondition.UNKNOWN) {
                 holder.statusBadge.text = statusCondition.displayName
+            holder.statusBadge.contentDescription = "Status: ${statusCondition.displayName}"
                 holder.statusBadge.setTextColor(DualDexTheme.Color.warning)
                 holder.statusBadge.visibility = View.VISIBLE
             } else {
@@ -1769,6 +1951,7 @@ class BattleConsoleScreenView(
             when {
                 isActive -> {
                     holder.actionWidget.text = "Active"
+                    holder.actionWidget.contentDescription = null
                     holder.actionWidget.setTextColor(DualDexTheme.Color.accent)
                     holder.actionWidget.background = DualDexComponents.roundedDrawable(context, DualDexTheme.Color.surfaceSelected, DualDexTheme.Radius.control)
                     holder.actionWidget.isClickable = false
@@ -1776,6 +1959,7 @@ class BattleConsoleScreenView(
                 }
                 isFainted -> {
                     holder.actionWidget.text = "Fainted"
+                    holder.actionWidget.contentDescription = null
                     holder.actionWidget.setTextColor(DualDexTheme.Color.danger)
                     holder.actionWidget.background = DualDexComponents.roundedDrawable(context, DualDexTheme.Color.surfaceDisabled, DualDexTheme.Radius.control)
                     holder.actionWidget.isClickable = false
@@ -1783,6 +1967,7 @@ class BattleConsoleScreenView(
                 }
                 inBattle && uiSnap.inputSafe && uiSnap.capabilities.switchPokemon -> {
                     holder.actionWidget.text = "Switch In"
+                    holder.actionWidget.contentDescription = "Switch in ${holder.nameView.text}"
                     holder.actionWidget.setTextColor(DualDexTheme.Color.textPrimary)
                     holder.actionWidget.background = DualDexComponents.controlBackground(context, DualDexButtonStyle.SECONDARY, selected = false)
                     holder.actionWidget.isClickable = true
@@ -1794,7 +1979,7 @@ class BattleConsoleScreenView(
                             showFeedback("Switch unavailable: ${currentSnap.readOnlyReason ?: "Read-only"}")
                             return@setOnClickListener
                         }
-                        showFeedback("Switching to ${mon.nickname}...")
+                        showFeedback("Switching to ${mon.nickname}...", progress = true)
                         scope.launch {
                             val ok = viewModel.battleInputAdapter.switchPokemon(
                                 targetSlot = slot,
@@ -1810,13 +1995,14 @@ class BattleConsoleScreenView(
                 }
                 inBattle && viewModel.isVanillaSwitchEligible(uiSnap) -> {
                     holder.actionWidget.text = "Switch In"
+                    holder.actionWidget.contentDescription = "Switch in ${holder.nameView.text}"
                     holder.actionWidget.setTextColor(DualDexTheme.Color.textPrimary)
                     holder.actionWidget.background = DualDexComponents.controlBackground(context, DualDexButtonStyle.SECONDARY, selected = false)
                     holder.actionWidget.isClickable = true
                     holder.actionWidget.isFocusable = true
                     holder.actionWidget.setOnClickListener {
                         val scope = viewScope ?: return@setOnClickListener
-                        showFeedback("Switching to ${mon.nickname}...")
+                        showFeedback("Switching to ${mon.nickname}...", progress = true)
                         scope.launch {
                             showTouchBattleOutcome(
                                 viewModel.switchVanillaPokemon(mon.pid),
@@ -1827,6 +2013,7 @@ class BattleConsoleScreenView(
                 }
                 else -> {
                     holder.actionWidget.text = "In Party"
+                    holder.actionWidget.contentDescription = null
                     holder.actionWidget.setTextColor(DualDexTheme.Color.textSecondary)
                     holder.actionWidget.background = DualDexComponents.roundedDrawable(context, DualDexTheme.Color.surfaceDisabled, DualDexTheme.Radius.control)
                     holder.actionWidget.isClickable = false
@@ -1840,12 +2027,18 @@ class BattleConsoleScreenView(
         val playerStages = viewModel.playerStatStages.value
         val enemyStages = viewModel.enemyStatStages.value
         val inBattle = viewModel.isInBattle.value
-        val attacker = viewModel.playerParty.value.getOrNull(viewModel.activePlayerBattlerIndex.value)
-        val defender = viewModel.enemyParty.value.getOrNull(viewModel.activeEnemyMemberIndex.value)
+        val gen12Battle = viewModel.gen12Battle.value
+        val attacker = gen12Battle?.player
+            ?: viewModel.playerParty.value.getOrNull(viewModel.activePlayerBattlerIndex.value)
+        val defender = gen12Battle?.enemy
+            ?: viewModel.enemyParty.value.getOrNull(viewModel.activeEnemyMemberIndex.value)
         val profile = viewModel.activeProfile.value
         val runtimeTrust = viewModel.runtimeRomTrust.value
 
+        val generation = viewModel.activeGameDataPack.generation
+
         // Update Stat Stages Table
+        val stageNames = StatStages.rowNames(generation)
         val stagesList = listOf(
             playerStages?.atk to enemyStages?.atk,
             playerStages?.def to enemyStages?.def,
@@ -1858,6 +2051,8 @@ class BattleConsoleScreenView(
 
         stagesList.forEachIndexed { i, (pStage, eStage) ->
             val holder = statStageRows[i]
+            holder.statNameView.text = stageNames[i].orEmpty()
+            (holder.statNameView.parent as View).visibility = if (stageNames[i] == null) View.GONE else View.VISIBLE
             val isAccEva = i >= 5
             holder.playerValueView.text = StatStages.formatStageWithMultiplier(pStage, isAccEva)
             holder.playerValueView.setTextColor(when {
@@ -1876,6 +2071,13 @@ class BattleConsoleScreenView(
             })
         }
 
+        // Update DVs & Stat Exp
+        val training = if (inBattle) PartySlotModel.battleTrainingRows(attacker, defender, generation) else emptyList()
+        trainingSection.visibility = if (training.isEmpty()) View.GONE else View.VISIBLE
+        trainingRows.removeAllViews()
+        if (training.isNotEmpty()) addTrainingRow("Stat", "Player", "Opponent", isHeader = true)
+        training.forEach { (stat, player, opponent) -> addTrainingRow(stat, player, opponent) }
+
         // Update Field Status
         fieldStatusContainer.removeAllViews()
         val fieldData = FieldStatusBuilder.build(
@@ -1891,8 +2093,12 @@ class BattleConsoleScreenView(
         )
 
         addDetailRow(fieldStatusContainer, "Battle Status", if (inBattle) "Active Battle" else "Outside Battle")
-        val weatherDisplay = if (fieldData.weather == WeatherType.UNKNOWN) "Clear / Normal" else fieldData.weather.displayName
+        val weatherDisplay = if (generation == 2) "Not read; estimates assume none"
+            else if (fieldData.weather == WeatherType.UNKNOWN) "Clear / Normal" else fieldData.weather.displayName
         addDetailRow(fieldStatusContainer, "Weather", weatherDisplay)
+        if (generation <= 2) {
+            addDetailRow(fieldStatusContainer, "Reflect / Light Screen", "Not read; estimates assume none")
+        }
         addDetailRow(fieldStatusContainer, "Condition", fieldData.condition.displayName)
         if (inBattle && CalcCapabilityPolicy.isExactRuntimeVerified(profile, runtimeTrust)) {
             val fieldState = HnsFieldDiagnostics.observedFieldState(
@@ -1903,11 +2109,15 @@ class BattleConsoleScreenView(
         }
         addDetailRow(fieldStatusContainer, "ROM Profile", "${profile.name} (${if (profile.isVerified) "Verified" else "Unverified"})")
         addDetailRow(fieldStatusContainer, "Engine", profile.engine)
-        addDetailRow(fieldStatusContainer, "Phys/Spec Split", if (profile.hasPhysSpecSplit) "Enabled" else "Standard Gen 3")
+        addDetailRow(fieldStatusContainer, "Phys/Spec Split", when {
+            profile.hasPhysSpecSplit -> "Enabled"
+            generation <= 2 -> "By move type (Gen $generation)"
+            else -> "Standard Gen 3"
+        })
 
         // Update Detailed Move Calculations
         moveDetailsContainer.removeAllViews()
-        val knownMoves = lastCachedMoves.filterNotNull()
+        val knownMoves = shownMoves().filterNotNull()
         if (knownMoves.isEmpty()) {
             moveDetailsContainer.addView(TextView(context).apply {
                 text = "No move calculations available."
@@ -1952,12 +2162,23 @@ class BattleConsoleScreenView(
                 addDetailRow(card, "PP", pres.ppDisplay)
                 addDetailRow(card, "Type Matchup", pres.effectiveness)
                 addDetailRow(card, "Damage Formula", pres.damageDisplayText)
+                pres.damageCaveat?.let { addDetailRow(card, "Estimate", it) }
 
                 moveDetailsContainer.addView(card, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = context.dp(DualDexTheme.Spacing.compact)
                 })
             }
         }
+    }
+
+    private fun addTrainingRow(stat: String, player: String, opponent: String, isHeader: Boolean = false) {
+        trainingRows.addView(LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            setPadding(0, context.dp(2), 0, context.dp(2))
+            addView(createTableCell(stat, isHeader), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            addView(createTableCell(player, isHeader), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.2f))
+            addView(createTableCell(opponent, isHeader), LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.2f))
+        })
     }
 
     private fun addDetailRow(container: LinearLayout, label: String, value: String) {
@@ -1992,16 +2213,15 @@ class BattleConsoleScreenView(
         runtimeTrust: com.dualdex.romhack.RuntimeRomTrust,
         playerStages: StatStages?,
         enemyStages: StatStages?,
-        hnsCalculationContext: BattleHnsCalculationContext
+        hnsCalculationContext: BattleHnsCalculationContext,
+        gen12Battle: Gen12LiveBattle?
     ) {
         if (attacker == null || attacker.isEmpty) {
-            calculationJob?.cancel()
-            lastCachedMoves = emptyList()
-            lastMovePresentationKey = null
-            latestMovePresentationKey = null
+            movePresenter.clear()
             return
         }
 
+        val foeItem = targetFoeIntel()?.item
         val key = BattleMovePresentationCacheKey.from(
             attacker = attacker,
             defender = defender,
@@ -2009,50 +2229,93 @@ class BattleConsoleScreenView(
             runtimeTrust = runtimeTrust,
             playerStages = playerStages,
             enemyStages = enemyStages,
-            context = hnsCalculationContext
+            context = hnsCalculationContext,
+            gen12Battle = gen12Battle,
+            foeItem = foeItem
         )
-        if (key == lastMovePresentationKey) {
-            return
-        }
-        if (key == latestMovePresentationKey && calculationJob?.isActive == true) {
-            return
-        }
-
-        // Do not leave a previous frame's range or category visible while the new live state is
-        // being prepared. refreshUI binds this empty list before the background job completes.
-        lastCachedMoves = emptyList()
-        calculationJob?.cancel()
-        val scope = viewScope ?: return
-        latestMovePresentationKey = key
+        // A new key drops the previous frame's tiles at once; refreshUI binds the empty list until
+        // the background job completes.
         val dataPack = viewModel.activeGameDataPack
-        calculationJob = scope.launch {
-            val presentations = withContext(Dispatchers.Default) {
-                MoveTileModels.bySourceSlot(attacker.moves.asList()) { i, moveId ->
-                    BattlePresentationBuilder.build(
-                        moveInfo = MoveDatabase.get(moveId, dataPack),
-                        currentPp = attacker.pp.getOrNull(i)?.takeIf { it >= 0 },
-                        attacker = attacker,
-                        defender = defender,
-                        profile = profile,
-                        runtimeTrust = runtimeTrust,
-                        calculator = damageCalculator,
-                        attackerStages = playerStages,
-                        defenderStages = enemyStages,
-                        hnsCalculationContext = hnsCalculationContext,
-                        dataPack = dataPack
-                    )
-                }
-            }
-            if (latestMovePresentationKey != key) return@launch
-            lastMovePresentationKey = key
-            lastCachedMoves = presentations
-
+        movePresenter.requestUpdate(viewScope, key, compute = {
+            BattlePresentationBuilder.buildMoveSlots(
+                attacker = attacker,
+                defender = defender,
+                profile = profile,
+                runtimeTrust = runtimeTrust,
+                calculator = damageCalculator,
+                attackerStages = playerStages,
+                defenderStages = enemyStages,
+                context = hnsCalculationContext,
+                dataPack = dataPack,
+                gen12Battle = gen12Battle,
+                foeItem = foeItem
+            )
+        }, onResult = {
             if (activeMode == BattleMode.BATTLE) {
                 bindMoves(defender, viewModel.battleUiSnapshot.value)
+                updateTactics()
             } else if (activeMode == BattleMode.DETAILS) {
                 updateDetailsMode()
             }
+        })
+    }
+
+    /** Binds only the Tactics tab that is on screen; a collapsed section costs nothing. */
+    private fun updateTactics() {
+        val pack = viewModel.activeGameDataPack
+        val profile = viewModel.activeProfile.value
+        val settings = viewModel.challengeSettings.value
+        val foe = tacticsFoe
+        if (tacticsPanel.isShowing(BattleTacticsPanelView.Tab.KO_PLAN)) {
+            tacticsPanel.bindKoPlan(foe?.second?.let { koPlannerInput(it, TacticsRules.of(profile, pack, settings)) })
         }
+        if (tacticsPanel.isShowing(BattleTacticsPanelView.Tab.TEAM_TYPES)) {
+            tacticsPanel.bindTeamTypes(TeamMatrixRequest(viewModel.playerParty.value, profile, pack, settings, healthyOnly = true))
+        }
+        if (!tacticsPanel.isShowing(BattleTacticsPanelView.Tab.SWITCH_INS)) return
+        val scope = viewScope
+        val observation = foe?.let { (slot, mon) ->
+            PublicOpponentObservation.of(mon, viewModel.enemyStatStages.value, revealedFoeMoves.revealedMoves(slot))
+        }
+        if (observation == null || scope == null) {
+            switchInDangerPresenter.cancel()
+            tacticsPanel.bindSwitchIns(null, pack.generation, "Available when one active foe is identified.")
+            return
+        }
+        switchInDangerPresenter.request(scope, SwitchInDangerInput(
+            party = viewModel.playerParty.value,
+            activeSlot = viewModel.activePlayerBattlerIndex.value,
+            foe = observation,
+            profile = profile,
+            pack = pack,
+            trust = viewModel.runtimeRomTrust.value,
+            challengeSettings = settings,
+            hazards = tacticsPanel.hazards
+        ), ::bindSwitchIns)
+        bindSwitchIns()
+    }
+
+    private fun bindSwitchIns() = tacticsPanel.bindSwitchIns(
+        switchInDangerPresenter.report,
+        viewModel.activeGameDataPack.generation,
+        if (switchInDangerPresenter.isPending) "Checking switch-ins…" else "This foe's typing is unknown or randomized, so switch-ins cannot be judged."
+    )
+
+    /** Uses the same authorized rolls as the move tiles; moves without exact rolls are left out. */
+    private fun koPlannerInput(foe: ParsedPokemon, rules: TacticsRules?): KoPlannerInput? {
+        val types = rules?.typesOf(foe)?.ifEmpty { null } ?: return null
+        val moves = shownMoves().filterNotNull().mapNotNull { move -> KoPlannerAttack.of(move, rules.pack)?.let { move to it } }
+        if (moves.isEmpty()) return null
+        return KoPlannerInput(
+            attacks = moves.map { it.second },
+            currentHp = foe.currentHp,
+            maxHp = foe.maxHp,
+            defenderTypes = types,
+            generation = rules.chart.generation,
+            rockEffectiveness = rules.chart.effectiveness(PokemonType.ROCK, types),
+            visibleStatus = KoPlannerAssumptions.visibleStatus(StatusConditionDecoder.decode(foe.statusCondition)),
+            rollsAreEstimated = moves.any { it.first.damageConfidence != DamageConfidence.VERIFIED }
+        )
     }
 
     private fun ensureSwitchRecommendations(
@@ -2066,7 +2329,8 @@ class BattleConsoleScreenView(
         challengeSettings: com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot?,
         playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation?,
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation?,
-        inBattle: Boolean
+        inBattle: Boolean,
+        gen12Battle: Gen12LiveBattle?
     ) {
         val input = SwitchAdvisorInput(
             playerParty = party.toList(),
@@ -2080,8 +2344,9 @@ class BattleConsoleScreenView(
             challengeSettings = challengeSettings,
             playerBattlerState = playerBattlerState,
             enemyBattlerState = enemyBattlerState,
-            activeBattle = inBattle
-        )
+            activeBattle = inBattle,
+            gen12Battle = gen12Battle
+        ).withRevealedOpponent(activeEnemyIdx?.let { viewModel.foeIntel.value[it] })
         if (!inBattle || opponent == null || !input.hasHealthyBench()) {
             switchAdvisorPresenter.clear()
             bindSwitchAdvisor(emptyList())
@@ -2114,6 +2379,7 @@ class BattleConsoleScreenView(
             return
         }
         lastRenderedSwitchRecommendations = top
+        showCaveat(switchAdvisorCaveatView, top.firstNotNullOfOrNull { it.caveat })
 
         val headerTier = when {
             top.all { it.confidenceTier == SwitchConfidenceTier.VERIFIED } -> SwitchConfidenceTier.VERIFIED

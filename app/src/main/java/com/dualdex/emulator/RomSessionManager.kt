@@ -15,6 +15,7 @@ import com.dualdex.pokemon.RomIconTableSpec
 import com.dualdex.pokemon.RuntimeRomDataPack
 import com.dualdex.pokemon.RuntimeRomPackHydrator
 import com.dualdex.pokemon.RuntimeRomTableConfig
+import com.dualdex.romhack.ProfileMatchMethod
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
@@ -25,6 +26,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -52,7 +54,9 @@ open class RomSessionManager(
     private val customStreamOpener: ((Uri) -> java.io.InputStream?)? = null,
     runtimeTableConfigs: Map<String, RuntimeRomTableConfig> = emptyMap(),
     iconTableSpecs: Map<String, RomIconTableSpec> = emptyMap(),
-    regionMapSpecs: Map<String, Map<RegionId, RegionMapGraphicsSpec>> = emptyMap()
+    regionMapSpecs: Map<String, Map<RegionId, RegionMapGraphicsSpec>> = emptyMap(),
+    /** Where the bundled cores live; host tests without a [context] name their own or have none. */
+    private val nativeLibDir: File? = context?.applicationInfo?.nativeLibraryDir?.let(::File)
 ) {
     // Layout addresses belong to a specific build. Header/profile heuristics supply no spec.
     private val runtimeTableConfigs = runtimeTableConfigs.mapKeys { it.key.lowercase() }
@@ -84,6 +88,18 @@ open class RomSessionManager(
             if (!exists()) mkdirs()
         }
 
+    /** Private directories the core may query. Without a [context] (host tests) none are published. */
+    private fun publishCoreDirectories() {
+        val root = File(context?.filesDir ?: return, "libretro")
+        val system = File(root, "system").apply { mkdirs() }
+        val save = File(root, "save").apply { mkdirs() }
+        coreCoordinator.setDirectories(system.absolutePath, save.absolutePath)
+    }
+
+    /** See [SaveStateManager.preserveRejectedBatterySave]; with a read-only store battery.sav is never written either. */
+    private fun preserveRejectedBatterySave(identity: RomIdentity): Boolean =
+        settingsManager?.isSchemaReadOnly == true || saveStateManager.preserveRejectedBatterySave(identity)
+
     protected open fun openRomStream(uri: Uri): java.io.InputStream? {
         if (customStreamOpener != null) {
             return customStreamOpener.invoke(uri)
@@ -98,21 +114,22 @@ open class RomSessionManager(
     }
 
     /**
-     * Display name used to decide the ROM's system. A URI string that already names a ROM file is
-     * used as is; an opaque SAF `content://` URI (`.../document/msf%3A1234`) is resolved through
-     * its provider's display name. Falls back to the URI string, which routes to GBA.
+     * Source name used to decide the ROM's system and to match community manifests. A `content://`
+     * URI is always resolved through its provider's display name first: a document id is the
+     * provider's own and may end in `.gba` without being the file name. Falls back to the URI string,
+     * which may still identify a bundled game but is never file name evidence for a manifest.
      */
     protected open fun resolveSourceDisplayName(uri: Uri): String? {
-        val uriString = uri.toString()
-        if (SystemDescriptor.fromFilename(uriString) != null) return uriString
         if (uri.scheme.equals("content", ignoreCase = true)) {
-            val resolved = context?.let { ctx ->
-                runCatching { androidx.documentfile.provider.DocumentFile.fromSingleUri(ctx, uri)?.name }.getOrNull()
-            }
+            val resolved = runCatching { queryProviderDisplayName(uri) }.getOrNull()
             if (!resolved.isNullOrBlank()) return resolved
         }
-        return uriString
+        return uri.toString()
     }
+
+    /** The provider's `DISPLAY_NAME` for a `content://` [uri], or null when it reports none. */
+    internal open fun queryProviderDisplayName(uri: Uri): String? =
+        context?.let { androidx.documentfile.provider.DocumentFile.fromSingleUri(it, uri)?.name }
 
     /**
      * Executes a safe, serialized ROM switch transaction.
@@ -122,6 +139,9 @@ open class RomSessionManager(
      * 3. If old flush fails, switch aborts and old game remains active.
      * 4. Old game is unloaded before new game is loaded under core exclusive lock.
      * 5. New identity and profile are ONLY published after new ROM load succeeds.
+     *
+     * [onEmulationPause] runs before the old game is flushed and once more when the new one is
+     * loaded; [onEmulationResume] ends the latest of these pauses.
      */
     suspend fun switchRom(
         uri: Uri?,
@@ -171,6 +191,17 @@ open class RomSessionManager(
         )
     }
 
+    /**
+     * Restarts polling and the frame loop unless a Close Game has already unloaded the game. Under
+     * the save lock, so the resume cannot be requested in the middle of a close and outlive it.
+     */
+    private fun resumeLoadedGame(onEmulationResume: (() -> Unit)?) = synchronized(SaveStateManager.globalSaveLock) {
+        if (saveStateManager.activeIdentity != null) {
+            viewModel?.startPolling(100L)
+            onEmulationResume?.invoke()
+        }
+    }
+
     private suspend fun executeSwitch(
         streamProvider: () -> java.io.InputStream?,
         identifierStr: String,
@@ -183,6 +214,7 @@ open class RomSessionManager(
         isSessionAlive: () -> Boolean = { true }
     ): SwitchResult = withContext(Dispatchers.IO) {
         sessionMutex.withLock {
+            var paused = false
             var coreMutationStarted = false
             var installedRuntimePack: RuntimeRomDataPack? = null
             try {
@@ -198,6 +230,12 @@ open class RomSessionManager(
                     )
                 }
                 val isGba = targetSystem.id == SystemId.GBA
+                val isNds = targetSystem.id == SystemId.NDS
+                // The startup core plays GBA, GB and GBC, so only NDS depends on finding its own.
+                val coreFile = CoreLocator.locate(nativeLibDir, targetSystem.id)
+                if (isNds && coreFile == null) {
+                    return@withLock SwitchResult.Failure(UserFacingErrorMapper.missingNdsCore())
+                }
 
                 // 1. Prepare new ROM in cache before touching running session
                 val tmpIncoming = File(romCacheDir, "incoming_${System.currentTimeMillis()}.tmp")
@@ -246,10 +284,11 @@ open class RomSessionManager(
                     )
                 }
 
+                val incomingDigest = MessageDigest.getInstance("SHA-256")
                 val bytesCopied = try {
                     inputStream.use { input ->
                         outputStream.use { output ->
-                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            val buffer = ByteArray(RomIdentity.HASH_CHUNK_BYTES)
                             var total = 0L
                             while (true) {
                                 val read = try {
@@ -264,6 +303,7 @@ open class RomSessionManager(
                                 } catch (e: Exception) {
                                     throw LocalCacheWriteException(e)
                                 }
+                                incomingDigest.update(buffer, 0, read)
                                 total += read
                             }
                             output.flush()
@@ -322,11 +362,7 @@ open class RomSessionManager(
                     )
                 }
 
-                val hash = RomIdentity.calculateSha256(tmpIncoming)
-                if (hash.isEmpty() || hash.length != 64) {
-                    if (tmpIncoming.exists()) tmpIncoming.delete()
-                    return@withLock SwitchResult.Failure(UserFacingErrorMapper.invalidRom())
-                }
+                val hash = with(RomIdentity) { incomingDigest.hexDigest() }
 
                 val cachedRomFile = File(romCacheDir, cachedRomFileName(hash, sourceDisplayName, identifierStr))
                 if (!cachedRomFile.exists() || cachedRomFile.length() != incomingLength) {
@@ -362,7 +398,8 @@ open class RomSessionManager(
                 if (!cachedRomFile.exists() || cachedRomFile.length() != incomingLength) {
                     return@withLock SwitchResult.Failure(UserFacingErrorMapper.romCacheWriteFailed())
                 }
-                val finalHash = RomIdentity.calculateSha256(cachedRomFile)
+                val cachedIdentity = RomIdentity.fromFile(cachedRomFile)
+                val finalHash = cachedIdentity.sha256
                 if (!finalHash.equals(hash, ignoreCase = true)) {
                     return@withLock SwitchResult.Failure(UserFacingErrorMapper.romCacheWriteFailed())
                 }
@@ -371,7 +408,13 @@ open class RomSessionManager(
                     cachedRomFile, targetSystem, finalHash, loadedProfiles, preferredTitle, sourceDisplayName
                 )
                 val profile = detection.profile
-                val newIdentity = RomIdentity.fromFile(cachedRomFile, gameTitle)
+                profile.communityManifest?.let {
+                    Log.i(TAG, "ROM matched community manifest '${it.manifestId}' (${detection.status}); live memory stays disabled")
+                }
+                val newIdentity = cachedIdentity.copy(
+                    displayName = gameTitle.ifBlank { cachedIdentity.displayName }
+                )
+                val raHash = if (isNds) NdsRetroAchievementsHash.compute(cachedRomFile).orEmpty() else newIdentity.md5
 
                 if (!newIdentity.isValid || !newIdentity.sha256.equals(finalHash, ignoreCase = true) ||
                     !detection.sha256.equals(finalHash, ignoreCase = true)
@@ -399,6 +442,7 @@ open class RomSessionManager(
                 }
 
                 // 2. Pause emulation and memory polling
+                paused = true
                 onEmulationPause?.invoke()
                 audioDriver?.stop()
                 viewModel?.stopPolling()
@@ -409,9 +453,10 @@ open class RomSessionManager(
                 var switchAbortedDueToFlush = false
                 var switchFailureReason: String? = null
                 var switchAbortedDueToDeadSession = false
+                var sessionGeneration = 0L
 
                 val switchSuccess = synchronized(SaveStateManager.globalSaveLock) {
-                    coreCoordinator.executeExclusive {
+                    val loaded = coreCoordinator.executeExclusive {
                         // Re-checked under the exclusive lock: the session may have ended while
                         // this switch waited for it.
                         if (!isSessionAlive()) {
@@ -419,7 +464,9 @@ open class RomSessionManager(
                             return@executeExclusive false
                         }
                         val oldIdentity = saveStateManager.activeIdentity
-                        if (oldIdentity != null && oldIdentity.isValid) {
+                        if (oldIdentity != null && oldIdentity.isValid &&
+                            !saveStateManager.mustDiscardLiveBattery(oldIdentity)
+                        ) {
                             val flushResult = saveStateManager.flushBatterySave(oldIdentity)
                             if (flushResult !is com.dualdex.emulator.storage.SaveWriteResult.Success) {
                                 Log.e(TAG, "Failed to flush SRAM for previous game ${oldIdentity.displayName}. Aborting ROM switch!")
@@ -430,27 +477,50 @@ open class RomSessionManager(
                         }
 
                         coreMutationStarted = true
+                        // From here on the old game is gone, so a Close Game still waiting for it is
+                        // refused even if this load fails.
+                        saveStateManager.activeIdentity = null
                         oldIdentity?.let { GameDataPackRegistry.clearRuntimePack(it.sha256) }
                         coreCoordinator.unloadRom()
                         coreCoordinator.clearAudio()
 
-                        val ok = coreCoordinator.loadVerifiedRom(cachedRomFile.absolutePath, newIdentity)
+                        publishCoreDirectories()
+                        if (coreFile != null && !coreCoordinator.ensureCore(coreFile.absolutePath)) {
+                            Log.e(TAG, "Failed to load ${coreFile.name} for ${targetSystem.shortName}")
+                            switchFailureReason =
+                                if (isNds) UserFacingErrorMapper.missingNdsCore() else UserFacingErrorMapper.missingCore()
+                            return@executeExclusive false
+                        }
+                        val ok = coreCoordinator.loadVerifiedRom(
+                            cachedRomFile.absolutePath, newIdentity, targetSystem.id, raHash
+                        )
                         if (!ok) {
                             Log.e(TAG, "Core failed to load ROM: ${cachedRomFile.absolutePath}")
                             coreCoordinator.unloadRom()
                             return@executeExclusive false
                         }
 
-                        saveStateManager.setActiveGame(newIdentity, profile.name, profile.id)
+                        sessionGeneration = saveStateManager.setActiveGame(newIdentity, profile.name, profile.id)
                         val restoredSave = saveStateManager.loadBatterySave(newIdentity, profile.name, profile.id)
                         if (restoredSave) {
                             Log.i(TAG, "Restored existing battery save for ${newIdentity.storageKey}")
+                        } else if (!preserveRejectedBatterySave(newIdentity)) {
+                            Log.e(TAG, "Aborting ROM load for ${newIdentity.storageKey}: unreadable battery save could not be backed up")
+                            switchFailureReason = REJECTED_SAVE_BACKUP_FAILED_REASON
+                            coreCoordinator.unloadRom()
+                            saveStateManager.activeIdentity = null
+                            return@executeExclusive false
                         }
                         // #153: resume where the player left off (newest of auto-resume and manual states).
                         if (settingsManager?.isBootResumeEnabled != false) {
                             if (coreCoordinator.raHardcorePolicy.mayAutoResumeState) {
-                                saveStateManager.loadNewestResumeState(newIdentity)?.let {
-                                    Log.i(TAG, "Resumed ${newIdentity.storageKey} from $it")
+                                // A resume state is staged like the battery save, which a linked folder just refused.
+                                if (saveStateManager.hasContainedSaveFolders(newIdentity)) {
+                                    saveStateManager.loadNewestResumeState(newIdentity)?.let {
+                                        Log.i(TAG, "Resumed ${newIdentity.storageKey} from $it")
+                                    }
+                                } else {
+                                    Log.w(TAG, "Skipping boot resume for ${newIdentity.storageKey}: save folders are not contained")
                                 }
                             } else {
                                 when (val preserved = saveStateManager.preserveSkippedAutoResume(newIdentity)) {
@@ -475,8 +545,10 @@ open class RomSessionManager(
                             }
                         }
 
-                        coreCoordinator.bindCheatRom(newIdentity)
-                        cheatManager.applyCheats(newIdentity)
+                        coreCoordinator.bindCheatRom(newIdentity, targetSystem.id)
+                        // In Hardcore this only resets the core's cheats and dispatches none.
+                        val cheatResult = cheatManager.applyCheats(newIdentity)
+                        if (!cheatResult.accepted) Log.i(TAG, "Cheats not applied: ${cheatResult.message}")
                         val loadedRom = coreCoordinator.raRom
                         val loadToken = loadedRom.value
                         if (runtimePack != null && loadToken != null) {
@@ -489,6 +561,10 @@ open class RomSessionManager(
                         }
                         true
                     }
+                    // The pause above belongs to the previous game and ended with it, whether this
+                    // switch or a Close Game unloaded that. Hold the new game until it is published.
+                    if (loaded) onEmulationPause?.invoke()
+                    loaded
                 }
 
                 if (switchAbortedDueToDeadSession) {
@@ -499,8 +575,7 @@ open class RomSessionManager(
                 if (switchAbortedDueToFlush) {
                     if (!isSessionAlive()) return@withLock SwitchResult.Failure(SESSION_ENDED_REASON)
                     audioDriver?.start()
-                    viewModel?.startPolling(100L)
-                    onEmulationResume?.invoke()
+                    resumeLoadedGame(onEmulationResume)
                     return@withLock SwitchResult.Failure(UserFacingErrorMapper.romFlushBeforeSwitchFailed())
                 }
 
@@ -511,7 +586,7 @@ open class RomSessionManager(
                     return@withLock SwitchResult.Failure(
                         UserFacingErrorMapper.sanitizeUserMessage(
                             switchFailureReason,
-                            UserFacingErrorMapper.invalidRom()
+                            if (isNds) UserFacingErrorMapper.invalidNdsRom() else UserFacingErrorMapper.invalidRom()
                         )
                     )
                 }
@@ -555,18 +630,23 @@ open class RomSessionManager(
                     null
                 }
                 val headerTitle = if (isGba) readGbaHeaderTitle(cachedRomFile) else null
-                viewModel?.setRomSession(
+                val published = viewModel?.setRomSession(
                     compatibility = detection,
                     identity = newIdentity,
                     iconRomBytes = verifiedIconBytes,
                     iconTableSpec = if (verifiedIconBytes != null) iconSpec else null,
+                    romFile = cachedRomFile.takeIf { isGba },
+                    // The parent of rom_cache, so a symlinked rom_cache itself is refused too.
+                    romTrustedDir = romCacheDir.absoluteFile.parentFile,
                     headerTitle = headerTitle,
                     regionMapRomBytes = verifiedIconBytes,
-                    regionMapSpecs = if (verifiedIconBytes != null) regionMapSpecsForRom else emptyMap()
+                    regionMapSpecs = if (verifiedIconBytes != null) regionMapSpecsForRom else emptyMap(),
+                    sessionToken = sessionGeneration
                 )
+                // The view model was closed for good, or already shows a newer session.
+                if (published == false) return@withLock SwitchResult.Failure(SESSION_ENDED_REASON)
 
-                viewModel?.startPolling(100L)
-                onEmulationResume?.invoke()
+                resumeLoadedGame(onEmulationResume)
 
                 Log.i(TAG, "ROM switch completed successfully to ${newIdentity.displayName} (${newIdentity.storageKey})")
                 return@withLock SwitchResult.Success(newIdentity, profile)
@@ -579,6 +659,10 @@ open class RomSessionManager(
                     saveStateManager.activeIdentity = null
                     viewModel?.clearRomSession()
                     viewModel?.stopPolling()
+                } else if (paused && isSessionAlive()) {
+                    // As when the core lock timed out: the old game goes on.
+                    audioDriver?.start()
+                    resumeLoadedGame(onEmulationResume)
                 }
                 return@withLock SwitchResult.Failure(
                     reason = UserFacingErrorMapper.fromThrowable(e, UserFacingErrorMapper.ErrorContext.ROM_OPEN),
@@ -597,6 +681,9 @@ open class RomSessionManager(
         private const val TAG = "RomSessionManager"
         /** Failure reason when the owning session ended before or during the switch. */
         const val SESSION_ENDED_REASON = "The game session ended before the ROM could load."
+
+        internal const val REJECTED_SAVE_BACKUP_FAILED_REASON =
+            "The existing save could not be read or backed up, so the game was not started."
 
         /**
          * Reads a ROM file using a strictly capped chunked read so neither read volume nor
@@ -653,9 +740,13 @@ open class RomSessionManager(
 
         /**
          * Compatibility and session title for a verified cached ROM. GBA ROMs go through
-         * [RomHackDetector] exactly as before. Profiles and the 0xA0 header heuristics describe
-         * GBA cartridges only, so any other system is [RomCompatibility.unsupported] and titled by
-         * [preferredTitle] or its source file name, never matched to a GBA profile.
+         * [RomHackDetector]; when neither the bytes nor [preferredTitle] name a hack, the source file
+         * name may, because the cached file is named by hash. That covers a ROM opened from the
+         * document picker, and reopening it from Continue under its stored title. The session title
+         * never comes from a GBA source name, so save identity stays the same.
+         *
+         * Game Boy sessions match by hash or source name, DS sessions by hash or game code
+         * and source name. Both keep [preferredTitle] or the source title regardless of the detected profile.
          */
         internal fun detectSessionCompatibility(
             cachedRomFile: File,
@@ -665,22 +756,70 @@ open class RomSessionManager(
             preferredTitle: String?,
             sourceDisplayName: String?
         ): Pair<RomCompatibility, String> {
-            if (system.id == SystemId.GBA) {
-                val detection = RomHackDetector.detectCompatibility(cachedRomFile, loadedProfiles, preferredTitle)
-                return detection to sessionTitle(preferredTitle, detection)
+            val sourceName = sourceFileName(sourceDisplayName)
+            // A document id can look like a file name, but only a provider-reported name, local
+            // path or file URI can supply keyword evidence for a community manifest.
+            val source = sourceDisplayName.orEmpty().trimStart()
+            val manifestName = sourceName.takeUnless {
+                "://" in source && (source.startsWith("content://", ignoreCase = true) ||
+                    SystemDescriptor.fromFilename(source) == null)
             }
-            val title = preferredTitle?.takeIf { it.isNotBlank() }
-                ?: sourceTitleStem(sourceDisplayName)
-                ?: cachedRomFile.nameWithoutExtension
-            return RomCompatibility.unsupported(
+            if (system.id == SystemId.GBA) {
+                fun detect(title: String?) = RomHackDetector.detectCompatibility(
+                    cachedRomFile, loadedProfiles, title, system.id, sourceFileName = manifestName
+                )
+                val detection = detect(preferredTitle)
+                val hackBySourceName = if (detection.namesHackOrExactRom()) {
+                    null
+                } else {
+                    sourceName?.let { detect(it) }
+                        ?.takeIf { it.namesHackOrExactRom() }
+                }
+                return (hackBySourceName ?: detection) to sessionTitle(preferredTitle, detection)
+            }
+            val sourceTitle = sourceTitleStem(sourceDisplayName)
+            val requestedTitle = preferredTitle?.takeIf { it.isNotBlank() }
+            val header = if (system.id == SystemId.NDS) {
+                runCatching {
+                    val bytes = ByteArray(com.dualdex.library.RomInfo.HEADER_SIZE)
+                    java.io.DataInputStream(cachedRomFile.inputStream()).use { it.readFully(bytes) }
+                    bytes
+                }.getOrNull()
+            } else null
+            val detection = RomHackDetector.detectCompatibilityFromBytes(
+                headerBytes = header ?: ByteArray(0),
                 sha256 = sha256,
-                reason = "${system.displayName} ROMs have no DualDex game profiles; emulation only"
-            ) to title
+                profiles = loadedProfiles,
+                fileName = sourceName ?: requestedTitle.orEmpty(),
+                romLength = cachedRomFile.length(),
+                system = system.id,
+                sourceFileName = manifestName
+            )
+            return detection to (requestedTitle ?: sourceTitle ?: cachedRomFile.nameWithoutExtension)
         }
+
+        /**
+         * Extracts the filename segment from [sourceDisplayName]. URI strings (`scheme://...`)
+         * are decoded via [SystemDescriptor.lastNameSegment]; plain provider display names and
+         * filesystem paths preserve punctuation such as colons (`Pokemon: Prism.gbc`).
+         */
+        internal fun sourceFileName(sourceDisplayName: String?): String? {
+            val trimmed = sourceDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return if (trimmed.contains("://")) {
+                SystemDescriptor.lastNameSegment(trimmed)
+            } else {
+                trimmed.substringAfterLast('/').substringAfterLast('\\').trim().takeIf { it.isNotEmpty() }
+            }
+        }
+
+        /** True when detection is more specific than a base-game guess, so a file name cannot improve it. */
+        private fun RomCompatibility.namesHackOrExactRom(): Boolean =
+            matchMethod == ProfileMatchMethod.EXACT_SHA256 ||
+                detectedProfile?.let { !RomHackDetector.isVanillaProfile(it) } == true
 
         /** The source file name without a recognized ROM extension, or null when it names nothing. */
         internal fun sourceTitleStem(sourceDisplayName: String?): String? {
-            val segment = SystemDescriptor.lastNameSegment(sourceDisplayName) ?: return null
+            val segment = sourceFileName(sourceDisplayName) ?: return null
             val stem = if (SystemDescriptor.fromFilename(segment) != null) segment.substringBeforeLast('.') else segment
             return stem.trim().takeIf { it.isNotEmpty() }
         }

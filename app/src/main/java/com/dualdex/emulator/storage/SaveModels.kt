@@ -1,5 +1,6 @@
 package com.dualdex.emulator.storage
 
+import com.dualdex.json.JsonDepthGuard
 import org.json.JSONObject
 
 enum class MirrorStatus {
@@ -45,6 +46,7 @@ data class RomSaveMetadata(
 
     companion object {
         fun fromJson(jsonStr: String): RomSaveMetadata? {
+            if (!JsonDepthGuard.isSafe(jsonStr)) return null
             return try {
                 val obj = JSONObject(jsonStr)
                 RomSaveMetadata(
@@ -61,6 +63,8 @@ data class RomSaveMetadata(
                     }
                 )
             } catch (_: Exception) {
+                null
+            } catch (_: StackOverflowError) { // The guard already bounds nesting; never let a bad file end the app.
                 null
             }
         }

@@ -3,8 +3,12 @@ package com.dualdex.calculator
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.GameDataPackRegistry
 import com.dualdex.pokemon.Gen3VanillaDataPack
+import com.dualdex.pokemon.ModernDataPack
+import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.hasMoveByName
 import com.dualdex.pokemon.hasSpeciesByName
+import com.dualdex.pokemon.nextwave.CalcEngineFamily
+import com.dualdex.pokemon.nextwave.NextWaveHackCatalog
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.pokemon.unbound.UnboundSpeciesTable
 import com.dualdex.romhack.RomHackProfile
@@ -71,6 +75,28 @@ enum class CalcLimitation {
 
     /** Tier-B calculator authorization requires an exact SHA-256 verified ROM. */
     TIER_B_ROM_NOT_EXACT_VERIFIED,
+
+    /**
+     * The hack's ROM and memory layout are unverified, so only user-entered matchups are calculated
+     * and every live read is refused with [LIVE_INPUTS_NOT_VERIFIED].
+     */
+    UNVERIFIED_PROFILE_MANUAL_ONLY,
+
+    /** The hack limits EVs (Run & Bun removes them), so the supplied EVs were lowered to its cap. */
+    EV_CAP_ENFORCED,
+
+    /**
+     * The hack has the Fairy type or a per-move physical/special split, but is estimated with the
+     * vanilla Generation III engine, which has neither. Matchups that depend on them are refused with
+     * [VANILLA_GEN3_FAIRY_NOT_MODELLED] or [VANILLA_GEN3_CATEGORY_NOT_MODELLED].
+     */
+    VANILLA_GEN3_HACK_RULES_DIFFER,
+
+    /** A Fairy-type Pokemon or move in a hack whose Generation III engine has no Fairy type. */
+    VANILLA_GEN3_FAIRY_NOT_MODELLED,
+
+    /** The hack's per-move category for this move differs from the engine's type-based one. */
+    VANILLA_GEN3_CATEGORY_NOT_MODELLED,
 
     /** The move is outside the supported Tier-B ordinary-hit Singles schema. */
     TIER_B_MOVE_NOT_MODELLED,
@@ -622,7 +648,79 @@ enum class CalcLimitation {
      * [ROM_NOT_EXACT_VERIFIED]: this says the inputs were read but are not verified, not that a
      * field is missing and not that the ROM is unrecognised.
      */
-    LIVE_INPUTS_NOT_VERIFIED;
+    LIVE_INPUTS_NOT_VERIFIED,
+
+    /** Gen 1/2 results come from the bundled `@smogon/calc` RBY/GSC engine and stay estimates. */
+    GEN12_ESTIMATED_ENGINE,
+
+    /**
+     * Badge boosts were not observed (Gen 1 stat boosts) or are not modelled (Gen 2 per-type
+     * bonus), so none is applied: a badged player's real damage can be about 12% higher.
+     */
+    GEN12_BADGE_BOOST_UNOBSERVED,
+
+    /** The Game Boy battle readers do not expose weather or screens; none is assumed in a live battle. */
+    GEN12_LIVE_FIELD_UNREAD,
+
+    /** A status, multi-hit, one-hit-KO or state-dependent move the Gen 1/2 engine cannot answer for. */
+    GEN12_MOVE_NOT_MODELLED,
+
+    /** A held item in Gen 1, or one that does not exist in the running Gen 2 game. */
+    GEN12_ITEM_NOT_MODELLED,
+
+    /** A battler read from the game has no HP left, so it can neither attack nor be damaged. */
+    GEN12_BATTLER_FAINTED,
+
+    /** The battle's active Pokemon is not the party record it points at, so neither can be trusted. */
+    GEN12_IDENTITY_CONFLICT,
+
+    /** Conversion or a similar effect changed a battler's types; the engine only knows species types. */
+    GEN12_TYPE_CHANGED,
+
+    /** Return or Frustration without the happiness (0..255) that sets its power. */
+    GEN12_HAPPINESS_UNKNOWN,
+
+    /** Rollout, Fury Cutter or Rage by hand: the number is for the first use, later ones hit harder. */
+    GEN12_FIRST_USE_POWER_ASSUMED,
+
+    /** Gen 4/5 results come from the bundled `@smogon/calc` DPP/BW engine and stay estimates. */
+    GEN45_ESTIMATED_ENGINE,
+
+    /** A DS hack changes stats, types and moves, and only the values typed in by hand are used. */
+    GEN45_HACK_DATA_NOT_INCLUDED,
+
+    /** Fairy typings and Fairy moves use main-series values, which the hack may have changed. */
+    GEN45_FAIRY_VALUES_ASSUMED,
+
+    /** A manual Pokemon without an ability: none is applied. */
+    GEN45_ABILITY_NOT_SET,
+
+    /** Battle effects the Gen 4 reader does not decode, such as Charge or a suppressed ability. */
+    GEN45_LIVE_EFFECTS_UNREAD,
+
+    /** A status, one-hit-KO or state-dependent move the Gen 4/5 engine cannot answer for. */
+    GEN45_MOVE_NOT_MODELLED,
+
+    /** The move's damage depends on hits, power, happiness, IVs or an item that was not given. */
+    GEN45_MOVE_INPUT_MISSING,
+
+    /** The held item does not exist in this generation. */
+    GEN45_ITEM_NOT_IN_GAME,
+
+    /** The ability does not exist in this generation. */
+    GEN45_ABILITY_NOT_IN_GAME,
+
+    /** Fairy was asked for in a game that does not have it. */
+    GEN45_FAIRY_NOT_IN_GAME,
+
+    /** The target is behind a Substitute, which takes the hit instead. */
+    GEN45_SUBSTITUTE_UP,
+
+    /** A Pokemon read from the game has no HP left. */
+    GEN45_BATTLER_FAINTED,
+
+    /** No Gen 5 battle layout is known, so a running Gen 5 battle can never be read. */
+    GEN45_GEN5_BATTLE_UNAVAILABLE;
 
     /**
      * The one product disposition for every limitation. This exhaustive `when` is deliberately
@@ -635,11 +733,23 @@ enum class CalcLimitation {
             TIER_B_ESTIMATED_ENGINE,
             VANILLA_GEN3_HACK_ESTIMATED,
             VANILLA_LIVE_BADGE_BOOST_UNREAD,
+            UNVERIFIED_PROFILE_MANUAL_ONLY,
+            EV_CAP_ENFORCED,
+            VANILLA_GEN3_HACK_RULES_DIFFER,
             ROM_NOT_EXACT_VERIFIED,
             BUILDS_NOT_HASH_VERIFIED,
             ABILITY_NOT_MODELLED,
             ITEM_NOT_MODELLED,
             ITEM_BOOST_PERCENTAGE_DIFFERS,
+            GEN12_ESTIMATED_ENGINE,
+            GEN12_BADGE_BOOST_UNOBSERVED,
+            GEN12_LIVE_FIELD_UNREAD,
+            GEN12_FIRST_USE_POWER_ASSUMED,
+            GEN45_ESTIMATED_ENGINE,
+            GEN45_HACK_DATA_NOT_INCLUDED,
+            GEN45_FAIRY_VALUES_ASSUMED,
+            GEN45_ABILITY_NOT_SET,
+            GEN45_LIVE_EFFECTS_UNREAD,
             MECHANICS_GENERATION_MISMATCH -> CalcLimitationDisposition.NON_BLOCKING
 
             HNS_ABILITY_EFFECT_NOT_MODELLED,
@@ -652,6 +762,8 @@ enum class CalcLimitation {
             UNBOUND_MODIFIER_NOT_MODELLED,
             TIER_B_ROM_NOT_EXACT_VERIFIED,
             VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED,
+            VANILLA_GEN3_FAIRY_NOT_MODELLED,
+            VANILLA_GEN3_CATEGORY_NOT_MODELLED,
             TIER_B_MOVE_NOT_MODELLED,
             TIER_B_MODIFIER_NOT_MODELLED,
             CHALLENGE_SETTINGS_UNREADABLE,
@@ -735,7 +847,94 @@ enum class CalcLimitation {
             STATUS_NOT_MODELLED,
             FIELD_CONDITION_NOT_MODELLED,
             LIVE_PARTICIPANT_STATE_UNKNOWN,
+            GEN12_MOVE_NOT_MODELLED,
+            GEN12_ITEM_NOT_MODELLED,
+            GEN12_BATTLER_FAINTED,
+            GEN12_IDENTITY_CONFLICT,
+            GEN12_TYPE_CHANGED,
+            GEN12_HAPPINESS_UNKNOWN,
+            GEN45_MOVE_NOT_MODELLED,
+            GEN45_MOVE_INPUT_MISSING,
+            GEN45_ITEM_NOT_IN_GAME,
+            GEN45_ABILITY_NOT_IN_GAME,
+            GEN45_FAIRY_NOT_IN_GAME,
+            GEN45_SUBSTITUTE_UP,
+            GEN45_BATTLER_FAINTED,
+            GEN45_GEN5_BATTLE_UNAVAILABLE,
             LIVE_INPUTS_NOT_VERIFIED -> CalcLimitationDisposition.HARD_REFUSAL
+        }
+
+    /**
+     * True when this limitation can only describe state read, or attempted to be read, from the
+     * running game. A typed-in matchup never carries one, so on a request it is live evidence (see
+     * [carriesLiveEvidence]). Limitations that a manual request can also reach are left out.
+     */
+    val describesLiveRead: Boolean
+        get() = when (this) {
+            GEN12_LIVE_FIELD_UNREAD,
+            GEN12_BATTLER_FAINTED,
+            GEN12_IDENTITY_CONFLICT,
+            GEN12_TYPE_CHANGED,
+            GEN45_LIVE_EFFECTS_UNREAD,
+            GEN45_BATTLER_FAINTED,
+            GEN45_SUBSTITUTE_UP,
+            GEN45_GEN5_BATTLE_UNAVAILABLE,
+            VANILLA_LIVE_BADGE_BOOST_UNREAD,
+            UNBOUND_PARTY_OPERANDS_ASSUMED,
+            UNBOUND_LIVE_BATTLE_STATE_UNAVAILABLE,
+            CHALLENGE_SETTINGS_UNREADABLE,
+            CATEGORY_SPLIT_TOGGLE_UNREADABLE,
+            FAIRY_TOGGLE_UNREADABLE,
+            RANDOM_TYPES_UNREADABLE,
+            RANDOM_TYPE_EFFECTIVENESS_UNREADABLE,
+            RANDOM_TYPES_ACTIVE_NOT_MODELLED,
+            RANDOM_TYPE_EFFECTIVENESS_ACTIVE_NOT_MODELLED,
+            HNS_BASE_STAT_EQUALIZER_NOT_MODELLED,
+            HNS_RANDOM_MOVES_ACTIVE_NOT_MODELLED,
+            HNS_FLASH_FIRE_BOOST_NOT_MODELLED,
+            HNS_EFFECTIVE_ITEM_UNREADABLE,
+            HNS_SEMI_INVULNERABLE_STATE_UNKNOWN,
+            HNS_SEMI_INVULNERABLE_EXECUTION_NOT_MODELLED,
+            HNS_BELCH_BERRY_STATE_UNKNOWN,
+            HNS_BELCH_BERRY_NOT_EATEN,
+            HNS_HEAL_BLOCK_ACTIVE,
+            HNS_HEAL_BLOCK_STATE_UNKNOWN,
+            HNS_LIVE_BATTLE_STATE_NOT_MODELLED,
+            HNS_DOUBLES_TARGET_COUNT_NOT_MODELLED,
+            HNS_DOUBLES_PARTNER_STATE_UNKNOWN,
+            HNS_DOUBLES_SWITCH_IN_UNSETTLED,
+            HNS_DOUBLES_SELECTED_TARGET_UNRESOLVED,
+            HNS_DOUBLES_SUPPRESSION_UNRESOLVED,
+            HNS_LIVE_BATTLE_FORMAT_NOT_MODELLED,
+            HNS_DYNAMIC_MOVE_TYPE_ACTIVE_NOT_MODELLED,
+            HNS_GLAIVE_RUSH_ACTIVE_NOT_MODELLED,
+            HNS_FIELD_STATUS_NOT_MODELLED,
+            HNS_CHARGE_ACTIVE_NOT_MODELLED,
+            HNS_TAR_SHOT_ACTIVE_NOT_MODELLED,
+            HNS_FORESIGHT_ACTIVE_NOT_MODELLED,
+            HNS_MIRACLE_EYE_ACTIVE_NOT_MODELLED,
+            HNS_GROUNDING_VOLATILE_ACTIVE_NOT_MODELLED,
+            HNS_ROOST_ACTIVE_NOT_MODELLED,
+            HNS_ABILITY_SUPPRESSED_NOT_MODELLED,
+            HNS_SUBSTITUTE_ACTIVE_NOT_MODELLED,
+            HNS_ENDURED_ACTIVE_NOT_MODELLED,
+            HNS_GIMMICK_STATE_UNREADABLE,
+            HNS_GIMMICK_ACTIVE_NOT_MODELLED,
+            HNS_LIVE_STATUS_NOT_MODELLED,
+            HNS_REPEATED_STRIKE_STATE_UNKNOWN,
+            HNS_DEFENDER_HP_UNKNOWN,
+            HNS_EFFECTIVE_SPEED_UNKNOWN,
+            HNS_ROLLOUT_STATE_UNKNOWN,
+            HNS_ROLLOUT_PHASE_OR_LOCK_INCONSISTENT,
+            HNS_DEFENDER_STATUS_UNKNOWN,
+            HNS_ABILITY_CONDITION_UNVERIFIED,
+            HNS_LIVE_WEATHER_UNKNOWN,
+            HNS_LIVE_WEATHER_NOT_MODELLED,
+            HNS_LIVE_SCREENS_UNKNOWN,
+            HNS_LIVE_SIDE_STATUS_NOT_MODELLED,
+            LIVE_PARTICIPANT_STATE_UNKNOWN,
+            LIVE_INPUTS_NOT_VERIFIED -> true
+            else -> false
         }
 
     /** True when no damage number may be produced at all from this request. */
@@ -820,7 +1019,18 @@ enum class CalcRuleset {
     EXPANSION_TIER_B,
 
     /** Tier-B estimated ordinary-hit Singles ruleset for verified CFRU hacks. */
-    CFRU_TIER_B
+    CFRU_TIER_B,
+
+    /** Retail Red / Blue / Yellow. */
+    GEN1_RBY,
+
+    /** Retail Gold / Silver / Crystal. */
+    GEN2_GSC,
+    /** Diamond / Pearl / Platinum / HeartGold / SoulSilver, and hacks of them. */
+    GEN4_NDS,
+
+    /** Black / White / Black 2 / White 2, and hacks of them. */
+    GEN5_NDS
 }
 
 /**
@@ -979,6 +1189,16 @@ data class CalcCapabilityVerdict(
                 "the running ROM must match a verified SHA-256 hash for this Gen III hack"
             CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED ->
                 "the running ROM must match a verified SHA-256 hash for Tier-B calculation"
+            CalcLimitation.UNVERIFIED_PROFILE_MANUAL_ONLY ->
+                "this hack is not verified, so only manually entered matchups are calculated"
+            CalcLimitation.EV_CAP_ENFORCED ->
+                "this hack limits EVs, so the entered EVs were lowered to its cap"
+            CalcLimitation.VANILLA_GEN3_HACK_RULES_DIFFER ->
+                "this hack has the Fairy type or per-move physical/special categories, which the Generation III engine lacks, so matchups that depend on them are refused"
+            CalcLimitation.VANILLA_GEN3_FAIRY_NOT_MODELLED ->
+                "this hack has the Fairy type, which the Generation III engine lacks, so Fairy-type Pokemon and moves cannot be calculated"
+            CalcLimitation.VANILLA_GEN3_CATEGORY_NOT_MODELLED ->
+                "this hack sets physical or special per move, and the Generation III engine would use the wrong category for this move"
             CalcLimitation.TIER_B_MOVE_NOT_MODELLED ->
                 "the move is outside the supported Tier-B ordinary-hit Singles schema"
             CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED ->
@@ -1158,6 +1378,53 @@ data class CalcCapabilityVerdict(
                 "this calculation's engine does not model that weather or terrain"
             CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN ->
                 "a live-read participant is missing a damage-relevant field, and a missing field is not a neutral one"
+            CalcLimitation.GEN12_ESTIMATED_ENGINE ->
+                "Gen 1/2 damage is an estimate"
+            CalcLimitation.GEN12_BADGE_BOOST_UNOBSERVED ->
+                "badge boosts are not applied"
+            CalcLimitation.GEN12_LIVE_FIELD_UNREAD ->
+                "weather and screens are not read from the game, only those set by hand are applied"
+            CalcLimitation.GEN12_MOVE_NOT_MODELLED ->
+                "this move's damage cannot be calculated for Gen 1/2"
+            CalcLimitation.GEN12_ITEM_NOT_MODELLED ->
+                "the held item does not exist in this game"
+            CalcLimitation.GEN12_BATTLER_FAINTED ->
+                "one of the battlers has fainted"
+            CalcLimitation.GEN12_IDENTITY_CONFLICT ->
+                "the battle and party records disagree about the active Pokemon"
+            CalcLimitation.GEN12_TYPE_CHANGED ->
+                "a battler's types changed during this battle"
+            CalcLimitation.GEN12_HAPPINESS_UNKNOWN ->
+                "this move's power depends on happiness (0 to 255), which is not known"
+            CalcLimitation.GEN12_FIRST_USE_POWER_ASSUMED ->
+                "this move's damage is for its first use, later consecutive hits are stronger"
+            CalcLimitation.GEN45_ESTIMATED_ENGINE ->
+                "Gen 4/5 damage is an estimate"
+            CalcLimitation.GEN45_HACK_DATA_NOT_INCLUDED ->
+                "this hack's own stats, types, abilities and moves are not included: the original game's values are " +
+                    "assumed wherever the hack's are neither entered nor read from the game"
+            CalcLimitation.GEN45_FAIRY_VALUES_ASSUMED ->
+                "Fairy types and moves use the main-series values"
+            CalcLimitation.GEN45_ABILITY_NOT_SET ->
+                "a Pokemon without an ability is calculated as having none"
+            CalcLimitation.GEN45_LIVE_EFFECTS_UNREAD ->
+                "some battle effects, such as Charge or a suppressed ability, are not read from the game"
+            CalcLimitation.GEN45_MOVE_NOT_MODELLED ->
+                "this move's damage cannot be calculated for Gen 4/5"
+            CalcLimitation.GEN45_MOVE_INPUT_MISSING ->
+                "this move also needs its number of hits, power, happiness, IVs or held item"
+            CalcLimitation.GEN45_ITEM_NOT_IN_GAME ->
+                "the held item does not exist in this generation"
+            CalcLimitation.GEN45_ABILITY_NOT_IN_GAME ->
+                "the ability does not exist in this generation"
+            CalcLimitation.GEN45_FAIRY_NOT_IN_GAME ->
+                "this game has no Fairy type"
+            CalcLimitation.GEN45_SUBSTITUTE_UP ->
+                "the target is behind a Substitute"
+            CalcLimitation.GEN45_BATTLER_FAINTED ->
+                "one of the Pokemon has fainted"
+            CalcLimitation.GEN45_GEN5_BATTLE_UNAVAILABLE ->
+                "Gen 5 battles cannot be read from the game"
         }
     }
 }
@@ -1348,6 +1615,39 @@ object CalcCapabilityPolicy {
         val expansionEngine = engine.equals(HNS_ENGINE, ignoreCase = true)
         val cfruEngine = engine.equals("CFRU", ignoreCase = true)
 
+        // Manual calculations need no ROM, so an unverified retail Game Boy profile still has a row;
+        // CalcRequestBoundary keeps live reads behind the profile's own verification flags.
+        Gen12CalcInputs.rulesetFor(profile)?.let { ruleset ->
+            val pack = Gen12CalcInputs.packFor(ruleset)
+            return CalcCapability(
+                ruleset = ruleset,
+                mechanicsGeneration = pack.generation,
+                contentSource = pack.id,
+                ceiling = CalcSupport.ESTIMATED,
+                alwaysLimitations = listOf(CalcLimitation.GEN12_ESTIMATED_ENGINE),
+                label = "${profile.name} (Generation ${if (pack.generation == 1) "I" else "II"})"
+            )
+        }
+
+        // Manual calculations need no ROM, so an unverified DS profile still has a row;
+        // CalcRequestBoundary keeps live reads behind the profile's own verification flags.
+        Gen45CalcInputs.rulesetFor(profile)?.let { ruleset ->
+            val pack = Gen45CalcInputs.packFor(ruleset)
+            return CalcCapability(
+                ruleset = ruleset,
+                mechanicsGeneration = pack.generation,
+                contentSource = pack.id,
+                ceiling = CalcSupport.ESTIMATED,
+                alwaysLimitations = listOfNotNull(
+                    CalcLimitation.GEN45_ESTIMATED_ENGINE,
+                    CalcLimitation.GEN45_HACK_DATA_NOT_INCLUDED.takeIf {
+                        com.dualdex.pokemon.nds.NdsDrayanoOverrides.forProfile(profile.id) != null
+                    }
+                ),
+                label = "${profile.name} (Generation ${if (pack.generation == 4) "IV" else "V"})"
+            )
+        }
+
         if (profile.id == "unbound" && profile.gameDataPackId == UnboundDataPack.id &&
             cfruEngine && profile.hasPhysSpecSplit
         ) {
@@ -1462,11 +1762,100 @@ object CalcCapabilityPolicy {
             }
         }
 
-        return null
+        return manualOnlyCapability(profile)
     }
 
     /**
-     * The production decision for [request] on [profile].
+     * True for a catalogued hack whose ROM and memory layout are both still unverified. Such a hack
+     * may calculate what the user typed in, and nothing that was read from the running game.
+     */
+    fun isManualOnly(profile: RomHackProfile): Boolean =
+        !profile.isVerified && !profile.memoryLayoutVerified &&
+            NextWaveHackCatalog.forProfile(profile) != null
+
+    /** The manual-only row for [profile], or null unless its engine matches the catalogued family. */
+    private fun manualOnlyCapability(profile: RomHackProfile): CalcCapability? {
+        if (!isManualOnly(profile) || profile.customSpecies.isNotEmpty()) return null
+        val hack = NextWaveHackCatalog.forProfile(profile) ?: return null
+        val engine = when (hack.calcEngineFamily) {
+            CalcEngineFamily.EXPANSION_TIER_B -> HNS_ENGINE
+            CalcEngineFamily.CFRU_TIER_B -> "CFRU"
+            CalcEngineFamily.VANILLA_GEN3 -> "Vanilla"
+        }
+        val isVanilla = hack.calcEngineFamily == CalcEngineFamily.VANILLA_GEN3
+        if (!profile.engine.trim().equals(engine, ignoreCase = true) ||
+            profile.hasPhysSpecSplit != hack.hasPhysicalSpecialSplit ||
+            (GameDataPackRegistry.getForProfile(profile) === Gen3VanillaDataPack) != isVanilla
+        ) return null
+        val (ruleset, familyLimitation, family) = when (hack.calcEngineFamily) {
+            CalcEngineFamily.EXPANSION_TIER_B ->
+                Triple(CalcRuleset.EXPANSION_TIER_B, CalcLimitation.TIER_B_ESTIMATED_ENGINE, "Expansion Tier-B")
+            CalcEngineFamily.CFRU_TIER_B ->
+                Triple(CalcRuleset.CFRU_TIER_B, CalcLimitation.TIER_B_ESTIMATED_ENGINE, "CFRU Tier-B")
+            CalcEngineFamily.VANILLA_GEN3 ->
+                Triple(CalcRuleset.VANILLA_GEN3, CalcLimitation.VANILLA_GEN3_HACK_ESTIMATED, "Generation III")
+        }
+        return CalcCapability(
+            ruleset = ruleset,
+            mechanicsGeneration = hack.defaultGeneration,
+            contentSource = if (isVanilla) "gen3_vanilla" else "modern_tier_b",
+            ceiling = CalcSupport.ESTIMATED,
+            alwaysLimitations = listOfNotNull(
+                familyLimitation,
+                CalcLimitation.UNVERIFIED_PROFILE_MANUAL_ONLY,
+                CalcLimitation.VANILLA_GEN3_HACK_RULES_DIFFER.takeIf {
+                    isVanilla && (hack.hasFairyType || hack.hasPhysicalSpecialSplit)
+                }
+            ),
+            label = "${profile.name} ($family, manual only)"
+        )
+    }
+
+    /**
+     * [request], marked with [CalcLimitation.LIVE_INPUTS_NOT_VERIFIED] when [profile] is manual-only
+     * and the request carries live evidence. The mark travels with the request, so stripping the
+     * evidence afterwards cannot turn it into an acceptable manual one.
+     */
+    internal fun refuseLiveEvidenceIfManualOnly(
+        profile: RomHackProfile,
+        request: DamageCalculationRequest
+    ): DamageCalculationRequest =
+        if (isManualOnly(profile) && request.carriesLiveEvidence()) {
+            request.copy(
+                preparationLimitations = request.preparationLimitations + CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
+            )
+        } else {
+            request
+        }
+
+    /**
+     * Refuses matchups where a manual-only hack's own rules disagree with the Generation III engine
+     * that estimates it. The modern tables are consulted because the engine's own data has already
+     * dropped the Fairy type and the per-move categories.
+     */
+    private fun collectVanillaEngineRuleConflicts(
+        profile: RomHackProfile,
+        request: DamageCalculationRequest,
+        limitations: MutableSet<CalcLimitation>
+    ) {
+        val hack = NextWaveHackCatalog.forProfile(profile) ?: return
+        val engineMove = Gen3VanillaDataPack.getMoveByName(request.move.name)
+        val hackMove = engineMove?.let { ModernDataPack.getMove(it.id) }
+        if (hack.hasFairyType) {
+            val types = listOf(request.attacker.species, request.defender.species).flatMap { name ->
+                val species = Gen3VanillaDataPack.getSpeciesByName(name)?.let { ModernDataPack.getSpecies(it.id) }
+                listOf(species?.type1, species?.type2)
+            } + hackMove?.type
+            if (PokemonType.FAIRY in types) limitations.add(CalcLimitation.VANILLA_GEN3_FAIRY_NOT_MODELLED)
+        }
+        if (hack.hasPhysicalSpecialSplit && hackMove?.category != engineMove?.category) {
+            limitations.add(CalcLimitation.VANILLA_GEN3_CATEGORY_NOT_MODELLED)
+        }
+    }
+
+    /**
+     * The production decision for [request] on [profile]. Live evidence on a manual-only profile is
+     * refused and the hack's own EV rule applied before anything else reads the request.
      *
      * [trust] is the same runtime trust value the rest of the companion uses. When it is null, or
      * does not hold [RuntimeRomTrust.exactRuntimeVerified] for this profile's hashes, the verdict
@@ -1477,8 +1866,82 @@ object CalcCapabilityPolicy {
         profile: RomHackProfile,
         trust: RuntimeRomTrust?,
         request: DamageCalculationRequest
+    ): CalcCapabilityVerdict = evaluatePrepared(
+        profile,
+        trust,
+        EvCapPolicy.enforce(profile, refuseLiveEvidenceIfManualOnly(profile, request))
+    )
+
+    private fun evaluatePrepared(
+        profile: RomHackProfile,
+        trust: RuntimeRomTrust?,
+        request: DamageCalculationRequest
     ): CalcCapabilityVerdict {
         val capability = capabilityFor(profile) ?: return unsupported(profile)
+        val manualOnly = isManualOnly(profile)
+
+        if (Gen12CalcInputs.isGen12(capability.ruleset)) {
+            val limitations = LinkedHashSet(capability.alwaysLimitations)
+            limitations += request.preparationLimitations
+            val exact = isExactRuntimeVerified(profile, trust)
+            // Defence in depth: the boundary applies the stricter in-battle gate as well.
+            if (request.isFromLiveRead() && !exact) limitations += CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
+            val operands = Gen12CalcInputs.prepare(profile, capability.ruleset, request, limitations)
+            return CalcCapabilityVerdict(
+                support = if (operands == null) CalcSupport.UNSUPPORTED else CalcSupport.ESTIMATED,
+                capability = capability,
+                limitations = limitations.toList(),
+                request = operands?.let {
+                    request.copy(
+                        gen = capability.mechanicsGeneration,
+                        typeSystem = capability.contentSource,
+                        attackerOverride = null,
+                        defenderOverride = null,
+                        moveOverride = null,
+                        hnsRuntimeRules = null,
+                        hnsLiveBattleState = null,
+                        vanillaLiveBattleState = null,
+                        unboundOperands = null,
+                        expansionTierBOperands = null,
+                        gen12Operands = it,
+                        gen45Operands = null
+                    )
+                }
+            )
+        }
+
+        if (Gen45CalcInputs.isGen45(capability.ruleset)) {
+            val limitations = LinkedHashSet(capability.alwaysLimitations)
+            limitations += request.preparationLimitations
+            // Read from the request itself, so no caller can leave a field the game did not give out of the list.
+            if (request.unknownLiveFields().isNotEmpty()) limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+            // Defence in depth: the boundary applies the stricter in-battle gate as well.
+            if (request.isFromLiveRead() && !Gen45CalcInputs.mayReadLive(profile, trust)) {
+                limitations += CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
+            }
+            val operands = Gen45CalcInputs.prepare(profile, capability.ruleset, request, limitations)
+            return CalcCapabilityVerdict(
+                support = if (operands == null) CalcSupport.UNSUPPORTED else CalcSupport.ESTIMATED,
+                capability = capability,
+                limitations = limitations.toList(),
+                request = operands?.let {
+                    request.copy(
+                        gen = capability.mechanicsGeneration,
+                        typeSystem = capability.contentSource,
+                        attackerOverride = null,
+                        defenderOverride = null,
+                        moveOverride = null,
+                        hnsRuntimeRules = null,
+                        hnsLiveBattleState = null,
+                        vanillaLiveBattleState = null,
+                        unboundOperands = null,
+                        expansionTierBOperands = null,
+                        gen12Operands = null,
+                        gen45Operands = it
+                    )
+                }
+            )
+        }
 
         if (capability.ruleset == CalcRuleset.UNBOUND_CFRU) {
             val limitations = LinkedHashSet(capability.alwaysLimitations)
@@ -1503,7 +1966,9 @@ object CalcCapabilityPolicy {
                         hnsRuntimeRules = null,
                         hnsLiveBattleState = null,
                         unboundOperands = it,
-                        expansionTierBOperands = null
+                        expansionTierBOperands = null,
+                        gen12Operands = null,
+                        gen45Operands = null
                     )
                 }
             )
@@ -1518,7 +1983,7 @@ object CalcCapabilityPolicy {
             val exact = profile.isVerified && profile.memoryLayoutVerified &&
                 profile.customSpecies.isEmpty() &&
                 isExactRuntimeVerified(profile, trust)
-            if (!exact) limitations += CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED
+            if (!manualOnly && !exact) limitations += CalcLimitation.TIER_B_ROM_NOT_EXACT_VERIFIED
             val authorizedRequest = if (limitations.any { it.blocksCalculation }) {
                 null
             } else if (capability.ruleset == CalcRuleset.EXPANSION_TIER_B) {
@@ -1532,7 +1997,9 @@ object CalcCapabilityPolicy {
                         hnsRuntimeRules = null,
                         hnsLiveBattleState = null,
                         unboundOperands = null,
-                        expansionTierBOperands = operands
+                        expansionTierBOperands = operands,
+                        gen12Operands = null,
+                        gen45Operands = null
                     )
                 }
             } else {
@@ -1546,7 +2013,9 @@ object CalcCapabilityPolicy {
                         hnsRuntimeRules = null,
                         hnsLiveBattleState = null,
                         unboundOperands = operands,
-                        expansionTierBOperands = null
+                        expansionTierBOperands = null,
+                        gen12Operands = null,
+                        gen45Operands = null
                     )
                 }
             }
@@ -1740,7 +2209,11 @@ object CalcCapabilityPolicy {
             collectHnsLiveOperandLimitations(pack, request, limitations, fieldDecisions)
         }
 
-        if (!isExactRuntimeVerified(profile, trust)) {
+        if (manualOnly) {
+            if (capability.ruleset == CalcRuleset.VANILLA_GEN3) {
+                collectVanillaEngineRuleConflicts(profile, request, limitations)
+            }
+        } else if (!isExactRuntimeVerified(profile, trust)) {
             if (capability.ruleset == CalcRuleset.VANILLA_GEN3 && capability.ceiling != CalcSupport.VERIFIED) {
                 limitations.add(CalcLimitation.VANILLA_GEN3_HACK_ROM_NOT_EXACT_VERIFIED)
             } else {
@@ -1759,6 +2232,11 @@ object CalcCapabilityPolicy {
             HnsRepeatedStrikeAuthority.forRequest(request).limitation?.let(limitations::add)
             if (ignoredMechanics.isNotEmpty()) limitations.add(CalcLimitation.HNS_REPEATED_STRIKE_CAVEAT_NOT_ALLOWED)
         }
+        // A caveated identity the selected move itself reads is kept for the engine, which is sound
+        // only when the engine applies no effect of its own for it. Otherwise refuse here.
+        if (ignoredMechanics.any { HnsPostBetaMoveAuthority.readsIdentity(request, it) && !isEngineInertCaveat(it) }) {
+            limitations.add(CalcLimitation.HNS_MOVE_MECHANICS_NOT_MODELLED)
+        }
         val blocked = limitations.any { limitation ->
             when (limitation.disposition) {
                 CalcLimitationDisposition.HARD_REFUSAL -> true
@@ -1769,14 +2247,23 @@ object CalcCapabilityPolicy {
                     )
             }
         }
+        // Vanilla rulesets have no overrides of their own (see [CalcDataOverrides]), so any present
+        // came from the caller. Dropping them keeps the executed request equal to the species and
+        // move identities checked above.
+        val isVanilla = capability.ruleset == CalcRuleset.VANILLA_GEN3
         val normalizedRequest = normaliseNames(
             capability.ruleset,
             request.copy(
                 gen = capability.mechanicsGeneration,
-                typeSystem = if (capability.ruleset == CalcRuleset.VANILLA_GEN3) null else request.typeSystem,
+                typeSystem = if (isVanilla) null else request.typeSystem,
+                attackerOverride = if (isVanilla) null else request.attackerOverride,
+                defenderOverride = if (isVanilla) null else request.defenderOverride,
+                moveOverride = if (isVanilla) null else request.moveOverride,
                 vanillaLiveBattleState = null,
                 unboundOperands = null,
-                expansionTierBOperands = null
+                expansionTierBOperands = null,
+                gen12Operands = null,
+                gen45Operands = null
             )
         )
         val executionRequest = neutralizeIgnoredMechanics(normalizedRequest, ignoredMechanics)
@@ -1831,7 +2318,8 @@ object CalcCapabilityPolicy {
                         it.relevance == HnsAbilityRequestRelevance.RELEVANT &&
                         !HnsDoublesAuthority.isExactPlusMinus(it) &&
                         !HnsAbilityContextPolicy.isExactHitEscapeLongReach(it) &&
-                        !HnsAbilityContextPolicy.isExactWeightScaledMetalAbility(it)
+                        !HnsAbilityContextPolicy.isExactWeightScaledMetalAbility(it) &&
+                        !HnsAbilityContextPolicy.isExactOhkoSturdy(it)
                 }
                 .distinctBy { it.side to it.abilityId }
                 .mapTo(this) { IgnoredCalcMechanic.Ability(it) }
@@ -1858,8 +2346,24 @@ object CalcCapabilityPolicy {
     }
 
     /**
+     * Relevant decisions about survival caps, execution state and turn order. The calculator never
+     * applies any of them from the ability or item identity, so that identity may be sent as is.
+     */
+    private val ENGINE_INERT_CAVEAT_RULES = setOf(
+        "group_e_sturdy_survival_estimate", "terapagos_full_hp_relevant",
+        "attacker_move_execution_state_unobserved", "speed_ability_attacker_analytic",
+        "focus_sash_defender_at_max_hp", "focus_band_random_survival", "turn_order_item_attacker_analytic"
+    )
+
+    internal fun isEngineInertCaveat(mechanic: IgnoredCalcMechanic): Boolean = when (mechanic) {
+        is IgnoredCalcMechanic.Ability -> mechanic.decision.rule
+        is IgnoredCalcMechanic.Item -> mechanic.decision.rule
+        is IgnoredCalcMechanic.Field -> null
+    } in ENGINE_INERT_CAVEAT_RULES
+
+    /**
      * Erases both the engine-facing name and the source numeric identity for each caveated
-     * participant. H&S `(other)` is the engine's explicit no-ability value; an absent item is
+     * participant, except an identity the selected move reads as its own operand. H&S `(other)` is the engine's explicit no-ability value; an absent item is
      * ITEM_NONE semantics. This runs after policy evaluation and never changes observed inputs.
      */
     private fun neutralizeIgnoredMechanics(
@@ -1870,11 +2374,13 @@ object CalcCapabilityPolicy {
 
         fun neutralize(input: CalcPokemonInput, side: HnsAbilitySide): CalcPokemonInput {
             val ignoreAbility = ignoredMechanics.any {
-                it is IgnoredCalcMechanic.Ability && it.decision.side == side
+                it is IgnoredCalcMechanic.Ability && it.decision.side == side &&
+                    !HnsPostBetaMoveAuthority.readsIdentity(request, it)
             }
             val itemSide = if (side == HnsAbilitySide.ATTACKER) HnsItemSide.ATTACKER else HnsItemSide.DEFENDER
             val ignoreItem = ignoredMechanics.any {
-                it is IgnoredCalcMechanic.Item && it.decision.side == itemSide
+                it is IgnoredCalcMechanic.Item && it.decision.side == itemSide &&
+                    !HnsPostBetaMoveAuthority.readsIdentity(request, it)
             }
             return input.copy(
                 ability = if (ignoreAbility) "(other)" else input.ability,
@@ -1919,6 +2425,7 @@ object CalcCapabilityPolicy {
     fun isExactRuntimeVerified(profile: RomHackProfile, trust: RuntimeRomTrust?): Boolean {
         if (trust == null) return false
         if (!trust.exactRuntimeVerified) return false
+        if (!profile.isVerified || !profile.memoryLayoutVerified) return false
         val active = trust.activeRomSha256 ?: return false
         return profile.sha256Hashes.any { it.equals(active, ignoreCase = true) }
     }
@@ -1941,6 +2448,8 @@ object CalcCapabilityPolicy {
             com.dualdex.pokemon.hns.HnsAbilityRegistry.classify(ability).category.isSupportedForDamage
         CalcRuleset.UNBOUND_CFRU -> UnboundCalcInputs.abilityId(ability) != null
         CalcRuleset.EXPANSION_TIER_B, CalcRuleset.CFRU_TIER_B -> TierBCalcInputs.isNeutralAbility(ability)
+        CalcRuleset.GEN1_RBY, CalcRuleset.GEN2_GSC -> false
+        CalcRuleset.GEN4_NDS, CalcRuleset.GEN5_NDS -> Gen45CalcInputs.abilityName(ruleset, ability) != null
     }
 
     /**
@@ -1953,6 +2462,8 @@ object CalcCapabilityPolicy {
                 com.dualdex.pokemon.hns.HnsAbilityRegistry.classify(abilityId).category.isSupportedForDamage
         CalcRuleset.UNBOUND_CFRU -> UnboundCalcInputs.isSupportedAbilityId(abilityId)
         CalcRuleset.EXPANSION_TIER_B, CalcRuleset.CFRU_TIER_B -> abilityId == 0
+        CalcRuleset.GEN1_RBY, CalcRuleset.GEN2_GSC -> false
+        CalcRuleset.GEN4_NDS, CalcRuleset.GEN5_NDS -> Gen45CalcInputs.packFor(ruleset).abilityName(abilityId) != null
     }
 
     /**
@@ -1994,6 +2505,11 @@ object CalcCapabilityPolicy {
             if (UnboundCalcInputs.isNoItem(item)) null else CalcLimitation.UNBOUND_MODIFIER_NOT_MODELLED
         CalcRuleset.EXPANSION_TIER_B, CalcRuleset.CFRU_TIER_B ->
             if (TierBCalcInputs.isNoItem(item)) null else CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
+        CalcRuleset.GEN1_RBY -> CalcLimitation.GEN12_ITEM_NOT_MODELLED
+        CalcRuleset.GEN2_GSC ->
+            if (Gen12CalcInputs.gen2ItemId(item) != null) null else CalcLimitation.GEN12_ITEM_NOT_MODELLED
+        CalcRuleset.GEN4_NDS, CalcRuleset.GEN5_NDS ->
+            if (Gen45CalcInputs.itemName(ruleset, item) != null) null else CalcLimitation.GEN45_ITEM_NOT_IN_GAME
     }
 
     /**
@@ -2012,7 +2528,9 @@ object CalcCapabilityPolicy {
         limitations: MutableSet<CalcLimitation>
     ) {
         val move = pack.getMoveByName(request.move.name) ?: return
-        if (com.dualdex.pokemon.hns.HnsMoveItemInteractionRegistry.classify(move.id).requiresBlock) {
+        if (com.dualdex.pokemon.hns.HnsMoveItemInteractionRegistry.classify(move.id).requiresBlock &&
+            HnsItemDependentMoveAuthority.resolve(request, move.id) == null
+        ) {
             limitations.add(CalcLimitation.HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED)
         }
     }
@@ -2431,14 +2949,14 @@ object CalcCapabilityPolicy {
     }
 
     /**
-     * True when the selected H&S move is a single-hit ordinary move whose damage does not read item
-     * state, false for any other pinned move, and null when the move is not in the pinned pack.
+     * True when the selected H&S move is an admitted strike whose damage does not read item state,
+     * or an item-dependent move [HnsItemDependentMoveAuthority] resolved for this exact request;
+     * false for any other pinned move, and null when the move is not in the pinned pack.
      * This is an OPERAND of item relevance only; it never clears the move's own gates.
      */
     private fun hnsSelectedStrikeModelled(pack: GameDataPack, request: DamageCalculationRequest): Boolean? {
         val move = pack.getMoveByName(request.move.name) ?: return null
-        return com.dualdex.pokemon.hns.HnsMoveMechanicsRegistry.classify(move.id).category.isSupportedSelectedStrike &&
-            !com.dualdex.pokemon.hns.HnsMoveItemInteractionRegistry.classify(move.id).isItemDependent
+        return HnsItemDependentMoveAuthority.isSelectedStrike(request, move.id)
     }
 
     /** The canonical spelling of [item] when the ADV pipeline models it, else null. */
@@ -2478,15 +2996,18 @@ object CalcCapabilityPolicy {
                 // hold-effect descriptors; neutral or request-locally irrelevant items also return
                 // null. Forwarding a raw H&S source name could silently match an unrelated ADV item.
                 //
-                // Stripping non-modelled items is only safe because a move whose damage reads item state is
-                // already refused by HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED in
-                // collectHnsItemDependentMoveLimitation; this method is reached only for an
-                // authorized request. See that gate for the interaction audit.
+                // Stripping non-modelled items is safe because a move whose damage reads item state is
+                // either refused by HNS_ITEM_DEPENDENT_MOVE_NOT_MODELLED or resolved from the numeric
+                // item ID, which is serialized separately and never from this display name.
                 item = com.dualdex.pokemon.hns.HnsItemRegistry.engineItemName(input.itemId)
             )
             CalcRuleset.UNBOUND_CFRU,
             CalcRuleset.EXPANSION_TIER_B,
-            CalcRuleset.CFRU_TIER_B -> input
+            CalcRuleset.CFRU_TIER_B,
+            CalcRuleset.GEN1_RBY,
+            CalcRuleset.GEN2_GSC,
+            CalcRuleset.GEN4_NDS,
+            CalcRuleset.GEN5_NDS -> input
         }
         return request.copy(
             attacker = fix(request.attacker),
@@ -2592,6 +3113,7 @@ object CalcCapabilityPolicy {
                 !HnsAbilityContextPolicy.isExactStatusDoubleComatose(decision) &&
                 !HnsAbilityContextPolicy.isExactHitEscapeLongReach(decision) &&
                 !HnsAbilityContextPolicy.isExactWeightScaledMetalAbility(decision) &&
+                !HnsAbilityContextPolicy.isExactOhkoSturdy(decision) &&
                 !(request.hnsLiveBattleState?.doubles != null &&
                     HnsDoublesAuthority.isExactPlusMinus(decision))
             ) {
@@ -2711,9 +3233,12 @@ object CalcCapabilityPolicy {
         val facadeStatusIsModelled = selectedMoveId == HnsPostBetaMoveAuthority.MOVE_FACADE &&
             hnsCategory == com.dualdex.pokemon.MoveCategory.PHYSICAL &&
             status1 != null && HnsPostBetaMoveAuthority.hasOnlyPinnedFacadeStatus(status1)
+        // Snore executes only while asleep, and sleep changes no other operand of its hit.
+        val snoreSleepIsModelled = selectedMoveId == HnsPostBetaMoveAuthority.MOVE_SNORE &&
+            status1 != null && status1 in 1..com.dualdex.pokemon.hns.Hns205MoveEffects.STATUS1_SLEEP
         if (status1 == null || status1 != 0 && !gutsPhysicalStatusIsModelled &&
             !toxicBoostPoisonIsModelled && !flareBoostBurnIsModelled &&
-            !facadeStatusIsModelled
+            !facadeStatusIsModelled && !snoreSleepIsModelled
         ) {
             limitations.add(CalcLimitation.HNS_LIVE_STATUS_NOT_MODELLED)
         }

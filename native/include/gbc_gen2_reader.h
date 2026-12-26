@@ -28,7 +28,14 @@ enum {
     GBC_GEN2_SPECIES_LIST_END = 0xFF,
     GBC_GEN2_SPECIES_EGG = 0xFD,    /* wPartySpecies marker for an Egg */
     GBC_GEN2_SPECIES_MAX = 251,
-    GBC_GEN2_WRAM_BANK_BYTES = 0x1000
+    GBC_GEN2_WRAM_BANK_BYTES = 0x1000,
+    GBC_GEN2_BOX_STRUCT_BYTES = 32,
+    GBC_GEN2_BOX_CAPACITY = 20,
+    GBC_GEN2_BOX_COUNT = 14,
+    GBC_GEN2_ACTIVE_BOX = 0,        /* gbc_gen2_read_pc_box_sram: the working box, sBox */
+    GBC_GEN2_MAP_GROUP_COUNT = 26,
+    GBC_GEN2_SRAM_BANK_BYTES = 0x2000,
+    GBC_GEN2_SRAM_BYTES = 0x8000    /* 4 banks */
 };
 
 /* Memory callback using the mGBA libretro linear WRAM address space
@@ -71,6 +78,16 @@ typedef struct {
     uint16_t enemy_mon;          /* wEnemyMon (32-byte battle_struct) */
     uint16_t player_stat_levels; /* wPlayerStatLevels (7 bytes) */
     uint16_t enemy_stat_levels;  /* wEnemyStatLevels (7 bytes) */
+    uint16_t johto_badges;       /* wJohtoBadges, wKantoBadges */
+    uint16_t map_group;          /* wMapGroup, wMapNumber, wYCoord, wXCoord */
+    uint16_t time_of_day;        /* wTimeOfDay */
+    uint16_t cur_box;            /* wCurBox */
+    uint16_t player_screens;     /* wPlayerScreens, wEnemyScreens */
+    uint16_t player_screen_counts; /* wPlayerSafeguardCount, LightScreen, Reflect */
+    uint16_t enemy_screen_counts;  /* wEnemySafeguardCount, LightScreen, Reflect */
+    uint16_t battle_weather;     /* wBattleWeather, wWeatherCount */
+    uint16_t sram_active_box;    /* sBox CPU address, SRAM bank 1 */
+    uint8_t map_counts[GBC_GEN2_MAP_GROUP_COUNT]; /* maps per group; index 0 = group 1 */
 } GbcGen2MemoryConfig;
 
 /* Returns NULL for an unknown variant. */
@@ -145,6 +162,61 @@ typedef struct {
     GbcGen2StatStages enemy_stages;
 } GbcGen2BattleSnapshot;
 
+typedef enum {
+    GBC_GEN2_TIME_MORNING = 0,
+    GBC_GEN2_TIME_DAY = 1,
+    GBC_GEN2_TIME_NITE = 2,
+    GBC_GEN2_TIME_DARKNESS = 3 /* unlit cave */
+} GbcGen2TimeOfDay;
+
+typedef struct {
+    /* Zephyr, Hive, Plain, Fog, Mineral, Storm, Glacier, Rising (bits 0..7) */
+    uint8_t johto_badges;
+    /* Boulder, Cascade, Thunder, Rainbow, Soul, Marsh, Volcano, Earth (bits 0..7) */
+    uint8_t kanto_badges;
+    uint8_t map_group, map_number; /* both 1-based; numbering differs between variants */
+    uint8_t x, y;
+    GbcGen2TimeOfDay time_of_day;
+    uint8_t current_box; /* 1..14 */
+} GbcGen2LocationSnapshot;
+
+typedef enum {
+    GBC_GEN2_WEATHER_NONE = 0,
+    GBC_GEN2_WEATHER_RAIN = 1,
+    GBC_GEN2_WEATHER_SUN = 2,
+    GBC_GEN2_WEATHER_SANDSTORM = 3
+} GbcGen2Weather;
+
+/* Turn counters are 0 unless the matching screen is up. */
+typedef struct {
+    uint8_t raw; /* w{Player,Enemy}Screens */
+    bool spikes, safeguard, light_screen, reflect;
+    uint8_t safeguard_turns, light_screen_turns, reflect_turns;
+} GbcGen2SideConditions;
+
+/* Badge stat boosts are already included in the live battle.player stats. The
+ * separate 1.125x badge *type* boost is applied by the game during the damage
+ * calculation, so callers must apply it from the badge masks. */
+typedef struct {
+    GbcGen2BattleSnapshot battle; /* battle mons and stat stages */
+    /* Everything below is valid only when battle.in_battle is true. */
+    GbcGen2Weather weather;
+    uint8_t weather_turns; /* 0 when weather is NONE */
+    GbcGen2SideConditions player_side;
+    GbcGen2SideConditions enemy_side;
+} GbcGen2BattleFieldSnapshot;
+
+/* Boxed mons store no level-dependent stats: status, HP and all stats are 0. */
+typedef struct {
+    uint8_t box_number; /* 1..14, or GBC_GEN2_ACTIVE_BOX */
+    uint8_t count;      /* 0..20 */
+    GbcGen2Pokemon members[GBC_GEN2_BOX_CAPACITY]; /* slots >= count are cleared */
+} GbcGen2PcBoxSnapshot;
+
+/* Save RAM callback. `offset` is linear: bank * 0x2000 + (cpu_addr - 0xA000),
+ * i.e. the layout of RETRO_MEMORY_SAVE_RAM. Same contract as the WRAM one. */
+typedef bool (*GbcGen2SramReadFn)(void* user, uint32_t offset, void* out, size_t length);
+
 /* Decodes a Gen 2 (English) text field into NUL-terminated UTF-8, stopping at
  * the 0x50 terminator or after `raw_length` bytes. Unmapped bytes become '?'.
  * Returns the number of bytes written excluding the NUL; output that does not
@@ -157,6 +229,11 @@ size_t gbc_gen2_decode_text(const uint8_t* raw, size_t raw_length, char* out, si
 bool gbc_gen2_parse_party_struct(const uint8_t* bytes, size_t length, bool is_egg,
                                  GbcGen2Pokemon* out);
 
+/* Decodes and validates one 32-byte box_struct (names are left empty, party-only
+ * fields are 0). Rejects species 0 or > 251 and level 0 or > 100. */
+bool gbc_gen2_parse_box_struct(const uint8_t* bytes, size_t length, bool is_egg,
+                               GbcGen2Pokemon* out);
+
 /* Decodes and validates one 32-byte battle_struct (non-egg rejections). */
 bool gbc_gen2_parse_battle_struct(const uint8_t* bytes, size_t length, GbcGen2BattleMon* out);
 
@@ -168,6 +245,27 @@ bool gbc_gen2_read_party(GbcGen2MemoryReadFn read, void* user, GbcGen2Variant va
  * not validate (e.g. battle mons not loaded yet); callers should retry later. */
 bool gbc_gen2_read_battle(GbcGen2MemoryReadFn read, void* user, GbcGen2Variant variant,
                           GbcGen2BattleSnapshot* out);
+
+/* Rejects a (group, number) outside the variant's map table, an unknown time of
+ * day and a box past 14. Before a save is loaded the map group is 0, so this
+ * returns false. */
+bool gbc_gen2_read_badges_and_location(GbcGen2MemoryReadFn read, void* user,
+                                       GbcGen2Variant variant, GbcGen2LocationSnapshot* out);
+
+/* gbc_gen2_read_battle plus weather and screens. Same in_battle and failure
+ * semantics; additionally rejects an unknown weather value. */
+bool gbc_gen2_read_battle_field(GbcGen2MemoryReadFn read, void* user, GbcGen2Variant variant,
+                                GbcGen2BattleFieldSnapshot* out);
+
+/* Reads one PC box from save RAM. `box_number` is 1..14 for the stored boxes or
+ * GBC_GEN2_ACTIVE_BOX for the working copy. The game only writes the working
+ * copy back to its numbered slot on save or box change, so for the box named by
+ * GbcGen2LocationSnapshot.current_box use GBC_GEN2_ACTIVE_BOX.
+ * `sram_size` is the size of the save RAM region: less than the full 32 KiB is
+ * rejected (every read then lies inside it); a trailing RTC block is ignored. */
+bool gbc_gen2_read_pc_box_sram(GbcGen2SramReadFn read, void* user, size_t sram_size,
+                               GbcGen2Variant variant, uint8_t box_number,
+                               GbcGen2PcBoxSnapshot* out);
 
 #ifdef __cplusplus
 }

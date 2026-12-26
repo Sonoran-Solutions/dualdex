@@ -1,5 +1,6 @@
 package com.dualdex
 
+import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
@@ -25,6 +26,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -35,7 +37,12 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.dualdex.adaptive.*
+import com.dualdex.backup.CloudBackupRestoreCoordinator
+import com.dualdex.backup.CloudRestoreUiModel
 import com.dualdex.calculator.DamageCalculator
+import com.dualdex.community.CommunityManifestRegistry
+import com.dualdex.community.CommunityManifestStore
+import com.dualdex.companion.CompanionNavigation
 import com.dualdex.companion.CompanionPresentation
 import com.dualdex.companion.CompanionTab
 import com.dualdex.companion.CompanionViewModel
@@ -43,40 +50,70 @@ import com.dualdex.companion.ui.BattleGlanceHudView
 import com.dualdex.companion.ui.CompanionScreenView
 import com.dualdex.companion.ui.DualDexComponents
 import com.dualdex.companion.ui.DualDexTheme
+import com.dualdex.companion.ui.SaveStateScreenView
 import com.dualdex.emulator.AudioDriver
+import com.dualdex.emulator.ControllerInputRouter
 import com.dualdex.emulator.CoreLocator
 import com.dualdex.emulator.CoreOwner
+import com.dualdex.emulator.DesktopShortcut
+import com.dualdex.emulator.DesktopShortcutPolicy
 import com.dualdex.emulator.DualWindowFocusTracker
+import com.dualdex.emulator.EditorBackKeyRelay
 import com.dualdex.emulator.EmulatorSurfaceView
+import com.dualdex.emulator.FloatingStickConfig
 import com.dualdex.emulator.GameFrameLayout
 import com.dualdex.emulator.InputManager
 import com.dualdex.emulator.InputOwnershipRouter
 import com.dualdex.emulator.InputOwnershipState
 import com.dualdex.emulator.LibretroCoreCoordinator
 import com.dualdex.emulator.LibretroHost
+import com.dualdex.emulator.PauseTicket
+import com.dualdex.emulator.QuickStateShortcut
+import com.dualdex.emulator.NdsControlStrip
+import com.dualdex.emulator.NdsDualScreenLayout
+import com.dualdex.emulator.NdsLayoutMode
+import com.dualdex.emulator.NdsPlacement
+import com.dualdex.emulator.NdsRect
+import com.dualdex.emulator.NdsScreen
+import com.dualdex.emulator.NdsSurfaceRole
 import com.dualdex.emulator.RomIdentity
 import com.dualdex.emulator.RomUriPermissionManager
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.ShaderFilter
 import com.dualdex.emulator.SmartFastForward
+import com.dualdex.emulator.TouchConsoleProfile
+import com.dualdex.emulator.TouchControlsGeometry
 import com.dualdex.emulator.TouchControlsMath
+import com.dualdex.emulator.TouchCustomLayout
+import com.dualdex.emulator.TouchLayoutEditorOverlayView
+import com.dualdex.emulator.TouchLayoutEditorTarget
+import com.dualdex.emulator.TouchLayoutProfileKey
 import com.dualdex.emulator.TouchOverlayView
+import com.dualdex.emulator.TouchPosture
+import com.dualdex.emulator.TouchRestoreGestureGate
 import com.dualdex.emulator.TouchUtilityAction
+import com.dualdex.emulator.touchExclusions
 import com.dualdex.emulator.storage.SaveBackupExporter
 import com.dualdex.emulator.storage.UserFacingErrorMapper
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibilityMessages
 import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
+import com.dualdex.settings.DisplayAudioBinding
 import com.dualdex.settings.RewindHotkey
 import com.dualdex.settings.SettingsManager
+import com.dualdex.settings.TouchOverlayMode
 import com.dualdex.settings.TriggerShortcutMode
 import com.dualdex.settings.toTouchControlsPreference
 import com.dualdex.settings.effectiveRewindHotkey
+import com.dualdex.system.SystemId
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectIndexed
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -109,9 +146,26 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private var currentCompanionScreenView: CompanionScreenView? = null
     private var displayManager: DisplayManager? = null
     private var restoreBottomScreenBtn: TextView? = null
-    private val loadedProfiles: List<RomHackProfile> get() = session.loadedProfiles
+    private var ndsControls: NdsControlStrip? = null
+    /** Bundled profiles, then the enabled community ones as of now, so a toggle needs no restart. */
+    private val loadedProfiles: List<RomHackProfile>
+        get() = CommunityManifestRegistry.withCommunityProfiles(session.loadedProfiles)
     private val audioDriver: AudioDriver get() = session.audioDriver
     private var romScanJob: kotlinx.coroutines.Job? = null
+    private val displayAudioBinding by lazy {
+        DisplayAudioBinding(
+            settings = settingsManager,
+            core = LibretroCoreCoordinator.defaultInstance,
+            audioDriver = audioDriver,
+            setConsoleShader = { shader -> emulatorView?.setConsoleShader(shader) },
+            setIntegerScaling = { enabled -> emulatorView?.setIntegerScaling(enabled) },
+            runOffMainThread = { work ->
+                lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching(work).onFailure { Log.w("DualDex", "Display setting not applied: ${it.message}") }
+                }
+            }
+        )
+    }
     private val holdSpeedState get() = session.holdSpeedState
 
     /** The one content view; its game pane is attached once and never reparented. */
@@ -164,6 +218,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         touchOverlay?.clearHeldState()
         inputRouter.clearTrackedKeys()
         emulatorView?.releaseAllInputs() // buttons, chords, touch, triggers
+        companionPresentation?.releaseNdsInput() // a stylus on the second display
+        ndsControls?.releaseMic()
         l2PressTracker.reset()
         holdSpeedState.reset()
         emulatorView?.holdSpeed = 0f
@@ -203,7 +259,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 applySpeedStep(speed) // Settings screen follows via its prefs listener
                 Toast.makeText(this, "Speed ${speed}x", Toast.LENGTH_SHORT).show()
             }
-            TriggerShortcutMode.QUICK_SAVE_LOAD -> quickStateShortcut(trigger == InputManager.Trigger.L2)
+            TriggerShortcutMode.QUICK_SAVE_LOAD -> quickStateShortcut(
+                if (trigger == InputManager.Trigger.L2) DesktopShortcut.QUICK_SAVE else DesktopShortcut.QUICK_LOAD
+            )
         }
     }
 
@@ -249,35 +307,29 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
-    private fun quickStateShortcut(save: Boolean) {
-        val identity = viewModel.activeRomIdentity.value?.takeIf { it.isValid } ?: return
-        if (!save && !LibretroCoreCoordinator.defaultInstance.raHardcorePolicy.mayLoadSaveState) {
-            Toast.makeText(
-                this,
-                UserFacingErrorMapper.invalidOrIncompatibleSaveState("Quick Save", hardcoreBlocked = true),
-                Toast.LENGTH_SHORT
-            ).show()
+    private fun quickStateShortcut(request: DesktopShortcut) {
+        if (request == DesktopShortcut.QUICK_LOAD_REFUSED) {
+            QuickStateShortcut.refusal(request, mayLoadState = false)?.let {
+                Toast.makeText(this, it, Toast.LENGTH_SHORT).show()
+            }
             return
         }
-        CoroutineScope(Dispatchers.IO).launch {
-            val msg = try {
-                if (save) {
-                    if (saveStateManager.quickSave(identity)) "Quick saved"
-                    else UserFacingErrorMapper.saveStateWriteFailed("Quick Save")
-                } else {
-                    val outcome = saveStateManager.quickLoadDetailed(identity)
-                    if (outcome.success) "Quick loaded"
-                    else outcome.userMessage ?: UserFacingErrorMapper.invalidOrIncompatibleSaveState("Quick Save")
-                }
-            } catch (e: Exception) {
-                UserFacingErrorMapper.fromThrowable(
-                    e,
-                    if (save) UserFacingErrorMapper.ErrorContext.SAVE_STATE_SAVE
-                    else UserFacingErrorMapper.ErrorContext.SAVE_STATE_LOAD
-                )
-            }
+        val identity = viewModel.activeRomIdentity.value?.takeIf { it.isValid } ?: return
+        QuickStateShortcut.refusal(request) {
+            LibretroCoreCoordinator.defaultInstance.raHardcorePolicy.mayLoadSaveState
+        }?.let {
+            Toast.makeText(this, it, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val holder = session
+        val manager = saveStateManager
+        val app = applicationContext
+        holder.sessionScope.launch {
+            val msg = QuickStateShortcut.run(manager, identity, request) {
+                !holder.isCleared && CoreOwner.process.isOwner(holder.coreOwnerToken)
+            } ?: return@launch
             withContext(Dispatchers.Main) {
-                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -383,6 +435,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    /** Champions companion: shows one PK file. The read is bounded, needs no ROM and changes nothing. */
+    private val inspectPkLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        // Owned by the retained session: this activity may be gone before the read ends.
+        if (uri != null) viewModel.championsSession.inspectPk(applicationContext, uri)
+    }
+
     private val exportSaveLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
         if (uri != null) {
             val identity = viewModel.activeRomIdentity.value
@@ -405,6 +463,19 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 }
             }
         }
+    }
+
+    // Pending state and stream work belong to the session's CheatFileTransfer. These openers run after
+    // this activity may be gone, so they capture only the application's resolver and the picked URI.
+    private val importCheatsLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val resolver = applicationContext.contentResolver
+        viewModel.cheatFileTransfer.onImportPicked(uri?.let { picked -> { resolver.openInputStream(picked) } })
+    }
+
+    // A generic type keeps the suggested .cht/.txt name unchanged.
+    private val exportCheatsLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
+        val resolver = applicationContext.contentResolver
+        viewModel.cheatFileTransfer.onExportPicked(uri?.let { picked -> { resolver.openOutputStream(picked, "wt") } })
     }
 
     private var pendingStagedBackup: SaveBackupExporter.StagedBackup.Ready? = null
@@ -488,6 +559,39 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    private val exportChronicleLaunchers = com.dualdex.chronicle.ChronicleExportFormat.values().associateWith { format ->
+        registerForActivityResult(ActivityResultContracts.CreateDocument(format.mimeType)) { uri: Uri? ->
+            onChronicleDocumentPicked(format, uri)
+        }
+    }
+
+    private fun onChronicleDocumentPicked(format: com.dualdex.chronicle.ChronicleExportFormat, uri: Uri?) {
+        val transfer = viewModel.chronicleExport
+        val pending = transfer.take(format)
+        if (uri == null) {
+            pending?.let(transfer::cancel)
+            return
+        }
+        // Application-scoped on purpose: the write may outlive this activity.
+        val app = applicationContext
+        if (pending == null) {
+            Toast.makeText(app, "The export expired. Please export the run summary again.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val resolver = app.contentResolver
+        session.sessionScope.launch {
+            val written = transfer.write(pending) { resolver.openOutputStream(uri, "wt") }
+            withContext(Dispatchers.Main) {
+                val message = if (written) {
+                    "Run summary exported as ${format.label}."
+                } else {
+                    "Could not write the run summary. The chosen file may be incomplete."
+                }
+                Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun scanCurrentLibrary() {
         val folderUri = settingsManager.romsFolderUri
             ?.takeIf { it.isNotBlank() }
@@ -517,6 +621,15 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    private val importCommunityManifestLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val registry = CommunityManifestRegistry.active
+        if (uri != null && registry != null) {
+            val resolver = applicationContext.contentResolver
+            // The outcome is published through registry.state, which the Settings card renders.
+            CoroutineScope(Dispatchers.IO).launch { registry.importFrom { resolver.openInputStream(uri) } }
+        }
+    }
+
     private val pickPatchLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         com.dualdex.library.PatchFlow.onPatchPicked(this, uri)
     }
@@ -525,6 +638,10 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private val overlayPause = OverlayAutoPauseController()
     private var exitDialog: AlertDialog? = null
     private var stateMenuPaused = false
+    /** True from the moment the layout editor starts opening until it has closed; pauses emulation. */
+    private var editingTouchLayout = false
+    private var touchLayoutEditor: TouchLayoutEditorOverlayView? = null
+    private var touchProfileKey: TouchLayoutProfileKey? = null
     private val companionDialogs = mutableSetOf<AlertDialog>()
     private val dialogActive get() = exitDialog != null || companionDialogs.isNotEmpty()
     private val dialogObserver: (AlertDialog, Boolean) -> Unit = { dialog, shown ->
@@ -543,10 +660,11 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
     private var activityResumed = false
-    @Volatile private var sessionPaused = false
+    /** The session's, so a pause held by a running ROM switch also binds a recreated activity. */
+    private val pauseGate get() = session.pauseGate
 
-    private fun canRunLoop() = !sessionPaused && !stateMenuPaused && exitDialog == null && !isFinishing && !isDestroyed &&
-        activityResumed
+    private fun canRunLoop() = !pauseGate.isPaused && !stateMenuPaused && !editingTouchLayout &&
+        exitDialog == null && !isFinishing && !isDestroyed && activityResumed
 
     private fun isGameInteractive() = canRunLoop() && !overlayPause.isPausedByOverlay &&
         adaptiveRoot?.sheetOpen == false && viewModel.activeRomIdentity.value?.isValid == true
@@ -560,7 +678,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             shortcut = { settingsManager.companionToggleShortcut },
             onToggleCompanionOverlay = ::toggleCompanion,
             onDismissModalOverlay = { setSheetOpen(false) },
-            onDeviceDisconnected = ::releaseAllEmulationInputs
+            onDeviceDisconnected = ::releaseAllEmulationInputs,
+            onCompanionBack = { backTargetScreen()?.handleControllerBack() }
         )
     }
 
@@ -575,7 +694,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     }
 
     private fun ownership(focus: View?) = InputOwnershipRouter.stateFor(
-        focus, dialog = dialogActive, modal = overlayPause.isPausedByOverlay || adaptiveRoot?.sheetOpen == true
+        focus, dialog = dialogActive || editingTouchLayout, modal = overlayPause.isPausedByOverlay || adaptiveRoot?.sheetOpen == true
     )
 
     private fun observeGamepad(event: KeyEvent) {
@@ -600,9 +719,69 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     // A second focused display can still deliver events here while the companion has a dialog.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (editingTouchLayout && !dialogActive) {
+            // The router suppresses window dispatch for DIALOG ownership. Here the editor
+            // owns this window, so let its focused view and the Back dispatcher handle keys.
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE || event.keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+                if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) closeTouchLayoutEditor()
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
         observeGamepad(event)
-        return inputRouter.onKeyEvent(event, ownership(currentFocus)) || (!dialogActive && super.dispatchKeyEvent(event))
+        return handleDesktopShortcut(event, currentFocus) ||
+            inputRouter.dispatchKeyEvent(
+                event, ownership(currentFocus),
+                toViews = { window.superDispatchKeyEvent(event) },
+                toWindow = { super.dispatchKeyEvent(event) }
+            )
     }
+
+    /** Hardware-keyboard shortcuts for either window; runs before the key can reach the game. */
+    private fun handleDesktopShortcut(event: KeyEvent, focus: View?): Boolean {
+        val owner = ownership(focus)
+        val shortcut = DesktopShortcutPolicy.resolve(
+            keyCode = event.keyCode,
+            action = event.action,
+            repeatCount = event.repeatCount,
+            metaState = event.metaState,
+            source = event.source,
+            flags = event.flags,
+            context = DesktopShortcutPolicy.Context(
+                // A web page's own text field is an editor too.
+                ownership = if (owner == InputOwnershipState.WEBVIEW && focus?.onCheckIsTextEditor() == true) {
+                    InputOwnershipState.TEXT_ENTRY
+                } else owner,
+                hasActiveRom = viewModel.activeRomIdentity.value?.isValid == true,
+                mayLoadState = LibretroCoreCoordinator.defaultInstance.raHardcorePolicy.mayLoadSaveState,
+                isCompanionVisible = adaptiveRoot?.localCompanionVisible == true ||
+                    companionPresentation?.isShowing == true,
+                backAction = resolveBackAction()
+            )
+        ) ?: return false
+        inputRouter.swallowUntilUp(event.deviceId, event.keyCode)
+        when (shortcut) {
+            DesktopShortcut.TOGGLE_COMPANION -> toggleOrFocusCompanion()
+            DesktopShortcut.QUICK_LOAD_REFUSED -> {
+                QuickStateShortcut.refusal(shortcut, mayLoadState = false)?.let {
+                    Toast.makeText(this, it, Toast.LENGTH_SHORT).show()
+                }
+            }
+            DesktopShortcut.QUICK_SAVE, DesktopShortcut.QUICK_LOAD ->
+                quickStateShortcut(shortcut)
+            DesktopShortcut.NEXT_TAB -> cycleCompanionTab(1)
+            DesktopShortcut.PREVIOUS_TAB -> cycleCompanionTab(-1)
+            DesktopShortcut.BACK -> navigateBack(resolveBackAction())
+            DesktopShortcut.TOGGLE_FULLSCREEN -> {
+                immersive = !immersive
+                applySystemBars()
+            }
+        }
+        return true
+    }
+
+    private fun cycleCompanionTab(step: Int) =
+        viewModel.selectTab(CompanionNavigation.adjacentPrimaryTab(viewModel.selectedTab.value, step))
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         observeGamepad(event)
@@ -610,14 +789,18 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             (!dialogActive && super.dispatchGenericMotionEvent(event))
     }
 
-    // Presentation dispatches directly to the router. Observe its window without consuming
-    // or forwarding a second copy of the event, including when focus is in a text field.
+    private val presentationEditorBack = EditorBackKeyRelay(
+        isEditing = { editingTouchLayout }, dismiss = { onBackPressedDispatcher.onBackPressed() }
+    )
+
+    // Presentation forwards to the router itself. Intercept editor Back and desktop shortcuts first.
     private fun observePresentationInput(window: Window) {
         val original = window.callback ?: return
         window.callback = object : Window.Callback by original {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 observeGamepad(event)
-                return original.dispatchKeyEvent(event)
+                return presentationEditorBack.onKey(event.keyCode, event.action, event.isCanceled) ||
+                    handleDesktopShortcut(event, window.currentFocus) || original.dispatchKeyEvent(event)
             }
 
             override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
@@ -628,9 +811,63 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     }
 
     private fun recordInput(source: LastInputSource) {
+        if (editingTouchLayout) return
+        if (source == LastInputSource.TOUCH) touchOverlay?.restoreFromAutoHide()
         if (session.lastInputSource == source) return
         session.lastInputSource = source
+        if (source == LastInputSource.GAMEPAD && beginTouchAutoHide()) return
         resolveAdaptiveLayout()
+    }
+
+    /** Fades visible controls out; the layout drops them once the fade ends. */
+    private fun beginTouchAutoHide(): Boolean {
+        val overlay = touchOverlay ?: return false
+        if (overlay.controlsLayout == TouchControlsLayout.HIDDEN) return false
+        return overlay.fadeOutForGamepad {
+            resolveAdaptiveLayout()
+            // The gamepad may have gone mid-fade, in which case the layout keeps the controls.
+            if (overlay.controlsLayout != TouchControlsLayout.HIDDEN) overlay.restoreFromAutoHide()
+        }
+    }
+
+    private val touchRestoreGate = TouchRestoreGestureGate()
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (!touchRestoreGate.consumes(event.actionMasked) { touchRestoresControls(event) }) {
+            return super.dispatchTouchEvent(event)
+        }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            focusGame() // As any other touch on the game does.
+            recordInput(LastInputSource.TOUCH)
+        }
+        return true
+    }
+
+    /** A finger on the game or its empty control deck, while auto-hide has the controls away. */
+    private fun touchRestoresControls(event: MotionEvent): Boolean {
+        val root = adaptiveRoot ?: return false
+        val overlay = touchOverlay ?: return false
+        if (!overlay.autoHideOnGamepad || editingTouchLayout || dialogActive || root.sheetOpen ||
+            event.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER
+        ) return false
+        if (overlay.controlsLayout != TouchControlsLayout.HIDDEN && !overlay.isFadingOut) return false
+        // A built-in handheld keeps AUTO controls hidden whatever was touched last.
+        if ((topology as? DisplayTopology.ExternalCompanionDisplay)?.isBuiltInDisplay == true) return false
+        // The DS stylus and strip still receive their first touch while controls are hidden.
+        if (isNdsSession()) {
+            val emu = emulatorView ?: return false
+            val at = IntArray(2).also(emu::getLocationInWindow)
+            if (emu.ndsPlacements.any {
+                    it.screen == NdsScreen.BOTTOM && it.rect.contains(event.x - at[0], event.y - at[1])
+                }) return false
+            ndsControls?.takeIf { it.isShown }?.let { strip ->
+                strip.getLocationInWindow(at)
+                if (event.x - at[0] in 0f..strip.width.toFloat() && event.y - at[1] in 0f..strip.height.toFloat()) return false
+            }
+        }
+        val layout = root.resolved ?: return false
+        fun RectPx.hit() = event.x >= left && event.x < right && event.y >= top && event.y < bottom
+        return !(root.localCompanionVisible && layout.companionPaneRect?.hit() == true) && layout.glanceHudRect?.hit() != true
     }
 
     private var topology: DisplayTopology = DisplayTopology.SingleWindow
@@ -639,6 +876,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     private fun toggleCompanion() {
         val root = adaptiveRoot ?: return
         when {
+            companionPresentation?.isShowingNdsScreen == true -> returnSecondDisplayToCompanion()
             topology is DisplayTopology.ExternalCompanionDisplay -> {
                 if (restoreBottomScreenBtn?.isShown == true) restoreBottomScreenBtn?.performClick()
             }
@@ -743,11 +981,20 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         )
     }
 
-    private fun currentTouchState(root: AdaptiveRootContainer) = TouchControlsState(
-        settingsManager.touchOverlayMode.toTouchControlsPreference(),
-        session.lastInputSource,
-        root.touchControlsLayer.hasCapableGamepad()
-    )
+    private fun currentTouchState(root: AdaptiveRootContainer): TouchControlsState {
+        val mode = settingsManager.touchOverlayMode
+        return TouchControlsState(
+            when {
+                // The editor needs the touch arrangement on screen whatever the preference is.
+                editingTouchLayout -> TouchControlsPreference.ALWAYS
+                mode == TouchOverlayMode.AUTO && !settingsManager.isTouchAutoHideOnGamepad -> TouchControlsPreference.ALWAYS
+                else -> mode.toTouchControlsPreference()
+            },
+            // Fading controls stay in the layout until the fade ends.
+            if (root.touchControlsLayer.isFadingOut) LastInputSource.TOUCH else session.lastInputSource,
+            root.touchControlsLayer.hasCapableGamepad()
+        )
+    }
 
     private fun currentCoreSpec(root: AdaptiveRootContainer) =
         CorePresentationSpec.GBA(settingsManager.isGameStatusBarEnabled).copy(displayAspect = root.gamePaneHost.videoAspect)
@@ -757,12 +1004,17 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val bounds = if (root.measuredWidth > 0 && root.measuredHeight > 0) {
             RectPx(0, 0, root.measuredWidth, root.measuredHeight)
         } else WindowManagerCompat.currentWindowBounds(this).let { RectPx(0, 0, it.width(), it.height()) }
+        val geometry = root.geometry(bounds)
+        // The DS screens go on both sides of the fold, so the game needs the window the companion
+        // would otherwise dock into; it stays reachable as a sheet.
+        val ndsAroundFold = isNdsSession() && topology is DisplayTopology.SingleWindow &&
+            ndsDisplay.state.mode == NdsLayoutMode.FOLDABLE_CLAMSHELL && horizontalFold(geometry) != null
         val input = AdaptiveLayoutInput(
-            geometry = root.geometry(bounds),
+            geometry = if (ndsAroundFold) geometry.copy(fold = null) else geometry,
             topology = topology,
             touch = currentTouchState(root),
             core = currentCoreSpec(root),
-            layoutOverride = if (railCollapsed) UserLayoutOverride.GAME_FULLSCREEN else settingsManager.userLayoutOverride,
+            layoutOverride = if (railCollapsed || ndsAroundFold) UserLayoutOverride.GAME_FULLSCREEN else settingsManager.userLayoutOverride,
             autoPauseOnModalFullSheet = settingsManager.isAutoPauseOnModalOverlayEnabled,
             isModalSheetOpen = requestOpen
         )
@@ -770,11 +1022,20 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val open = requestOpen && layout.companionHostMode.isModal
         val toggled = open != root.sheetOpen
         if (toggled && open) releaseAllEmulationInputs()
+        if (toggled && !open && sheetBackPreview.onSheetClosed()) showSheetBackPreview(null)
+        syncTouchProfile(layout, geometry)
         root.applyLayout(layout, open, input)
+        touchLayoutEditor?.let { editor ->
+            val controls = layout.touchControlsRect ?: return@let
+            val key = touchProfileKey ?: return@let
+            editor.windowInsetsPx = geometry.touchSafeInsets
+            editor.retarget(editorTarget(key, controls, root.touchControlsLayer))
+        }
         currentCompanionScreenView?.setChromeDensity(layout.chromeDensity)
         root.setBattlePulse(session.battleAutoOpenCoordinator.currentPulseActive(layout.companionHostMode, open))
-        lastGeometry = input.geometry
+        lastGeometry = geometry
         syncLayoutPresetAction()
+        syncNdsDisplay()
         val orientation = when (layout.orientationLock) {
             OrientationPolicy.LOCK_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
             OrientationPolicy.UNLOCKED_USER -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -786,10 +1047,125 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         updateOverlayPause()
     }
 
+    private val ndsDisplay get() = LibretroCoreCoordinator.defaultInstance.ndsDisplay
+
+    private fun isNdsSession() = viewModel.activeRomIdentity.value?.isValid == true &&
+        LibretroCoreCoordinator.defaultInstance.activeSystem == SystemId.NDS
+
+    private fun horizontalFold(geometry: WindowGeometrySnapshot?): RectPx? =
+        geometry?.fold?.takeIf { it.orientation == FoldOrientation.HORIZONTAL }?.boundsInRoot
+
+    /**
+     * Applies the DS arrangement to the views: who has the second display, the hinge, and the DS
+     * controls. Outside an NDS session this leaves the companion where it is and hides the controls.
+     */
+    private fun syncNdsDisplay() {
+        val nds = isNdsSession()
+        companionPresentation?.setNdsScreenShown(
+            NdsDualScreenLayout.takesSecondDisplay(SystemId.NDS.takeIf { nds }, ndsDisplay.state)
+        )
+        syncNdsHinge()
+        val root = adaptiveRoot ?: return
+        val controls = ndsControls ?: return
+        val shown = nds && !root.sheetOpen
+        if (!shown) controls.releaseMic()
+        controls.visibility = if (shown) View.VISIBLE else View.GONE
+        placeNdsControls()
+    }
+
+    /** The fold moves relative to the game view whenever either is laid out again. */
+    private fun syncNdsHinge() {
+        val root = adaptiveRoot ?: return
+        val emu = emulatorView ?: return
+        val fold = horizontalFold(lastGeometry)?.takeIf { topology is DisplayTopology.SingleWindow }
+        val rootAt = IntArray(2).also(root::getLocationInWindow)
+        val emuAt = IntArray(2).also(emu::getLocationInWindow)
+        emu.foldHinge = NdsDualScreenLayout.hingeInSurface(
+            fold?.let { NdsRect(it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat()) },
+            left = emuAt[0] - rootAt[0], top = emuAt[1] - rootAt[1], width = emu.width, height = emu.height
+        )
+    }
+
+    /** Keeps the DS controls on the game and off the HUD and the touch controls, see [NdsDualScreenLayout]. */
+    private fun placeNdsControls() {
+        val root = adaptiveRoot ?: return
+        val controls = ndsControls?.takeIf { it.visibility == View.VISIBLE } ?: return
+        val layout = root.resolved ?: return
+        if (root.measuredWidth <= 0 || root.measuredHeight <= 0) return
+        val layer = root.floatingChromeLayer
+        val touch = root.touchControlsLayer
+        val (preferredWidth, preferredHeight) = NdsControlStrip.preferredSizePx(resources.displayMetrics.density)
+        val placed = NdsDualScreenLayout.placeControlStrip(
+            layout = layout,
+            touch = if (touch.visibility == View.VISIBLE) touch.geometry else TouchControlsGeometry.EMPTY,
+            hudVisible = root.glanceHudHost.visibility == View.VISIBLE,
+            windowWidth = root.measuredWidth,
+            windowHeight = root.measuredHeight,
+            safeInsets = InsetsPx(layer.paddingLeft, layer.paddingTop, layer.paddingRight, layer.paddingBottom),
+            stripWidth = controls.measuredWidth.takeIf { it > 0 } ?: preferredWidth,
+            stripHeight = controls.measuredHeight.takeIf { it > 0 } ?: preferredHeight
+        ) ?: return
+        controls.translationX = placed.left - layer.paddingLeft
+        controls.translationY = placed.top - layer.paddingTop
+    }
+
+    /** (Re)builds the DS controls; their sizes are baked from density. */
+    @SuppressLint("RtlHardcoded")
+    private fun installNdsControls(root: AdaptiveRootContainer) {
+        ndsControls?.let(root.floatingChromeLayer::removeView)
+        val controls = NdsControlStrip(
+            this,
+            onSwap = { ndsDisplay.swapScreens() },
+            onMic = { active -> LibretroCoreCoordinator.defaultInstance.setMicActive(active) },
+            onMenu = ::showNdsMenu
+        ).apply { visibility = View.GONE }
+        ndsControls = controls
+        root.floatingChromeLayer.addView(
+            controls,
+            // LEFT, not START: placeNdsControls() offsets it from the left edge in window pixels.
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.LEFT
+            )
+        )
+    }
+
+    private fun setNdsLayoutMode(mode: NdsLayoutMode) {
+        ndsDisplay.setMode(mode)
+        resolveAdaptiveLayout()
+    }
+
+    private fun returnSecondDisplayToCompanion() = setNdsLayoutMode(NdsLayoutMode.DS_BOTH_TOP_COMPANION_BOTTOM)
+
+    private fun showNdsMenu() {
+        val root = adaptiveRoot ?: return
+        if (dialogActive || !isNdsSession()) return
+        val core = LibretroCoreCoordinator.defaultInstance
+        val modes = NdsDualScreenLayout.availableModes(
+            hasSecondDisplay = topology is DisplayTopology.ExternalCompanionDisplay,
+            hasHorizontalFold = horizontalFold(lastGeometry) != null
+        )
+        val lidClosed = core.ndsLidClosed
+        DualDexComponents.showDialog(
+            AlertDialog.Builder(this).setTitle("DS screens")
+                .setSingleChoiceItems(
+                    modes.map { it.label }.toTypedArray(), modes.indexOf(ndsDisplay.state.mode)
+                ) { dialog, index ->
+                    setNdsLayoutMode(modes[index])
+                    dialog.dismiss()
+                }
+                .setNeutralButton(if (lidClosed) "Open lid" else "Close lid") { _, _ -> core.setLidClosed(!lidClosed) }
+                .setNegativeButton("Cancel", null),
+            owner = root
+        )
+    }
+
     private fun resumeIfAllowed() {
         if (!canRunLoop() || overlayPause.isPausedByOverlay) return
-        emulatorView?.resumeEmulationLoop()
-        audioDriver.start()
+        // A worker may pause at any time, so the gate checks again and starts in one step.
+        pauseGate.startUnlessPaused {
+            emulatorView?.resumeEmulationLoop()
+            audioDriver.start()
+        }
     }
 
     private fun updateOverlayPause(resumeOnClose: Boolean = true) {
@@ -810,28 +1186,70 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    private fun backTargetScreen(): CompanionScreenView? =
+        currentCompanionScreenView?.takeIf { adaptiveRoot?.localCompanionVisible == true }
+            ?: companionPresentation?.visibleCompanionScreenView
+
+    private fun resolveBackAction(): BackAction {
+        val screen = backTargetScreen()
+        return BackNavigationPolicy.resolve(
+            // A Back forwarded by the presentation may arrive while the main dialog owns focus.
+            hasTransientPopup = exitDialog?.isShowing == true,
+            canDocsWebViewGoBack = screen?.canHandleDocsBackPress() == true,
+            isModalCompanionSheetOpen = adaptiveRoot?.sheetOpen == true,
+            canNavigateBackFromSecondaryScreen = screen?.canNavigateBackFromSecondaryScreen() == true,
+            isLaunchedFromFrontend = session.launchedFromFrontend,
+            hasActiveRomSession = viewModel.activeRomIdentity.value?.isValid == true
+        )
+    }
+
+    private val sheetBackPreview = PredictiveBackSheetController()
+
     private val layeredBack = object : OnBackPressedCallback(true) {
+        override fun handleOnBackStarted(backEvent: BackEventCompat) =
+            showSheetBackPreview(sheetBackPreview.start(resolveBackAction(), backEvent.progress))
+
+        override fun handleOnBackProgressed(backEvent: BackEventCompat) =
+            showSheetBackPreview(sheetBackPreview.update(resolveBackAction(), backEvent.progress))
+
+        override fun handleOnBackCancelled() {
+            sheetBackPreview.end()
+            showSheetBackPreview(null)
+        }
+
         override fun handleOnBackPressed() {
-            val screen = currentCompanionScreenView?.takeIf { adaptiveRoot?.localCompanionVisible == true }
-                ?: companionPresentation?.companionScreenView
-            val action = BackNavigationPolicy.resolve(
-                // A Back forwarded by the presentation may arrive while the main dialog owns focus.
-                hasTransientPopup = exitDialog?.isShowing == true,
-                canDocsWebViewGoBack = screen?.canHandleDocsBackPress() == true,
-                isModalCompanionSheetOpen = adaptiveRoot?.sheetOpen == true,
-                canNavigateBackFromSecondaryScreen = screen?.canNavigateBackFromSecondaryScreen() == true,
-                isLaunchedFromFrontend = session.launchedFromFrontend,
-                hasActiveRomSession = viewModel.activeRomIdentity.value?.isValid == true
-            )
-            when (action) {
-                BackAction.DISMISS_TRANSIENT_POPUP -> exitDialog?.cancel()
-                BackAction.DOCS_WEBVIEW_GO_BACK -> screen?.handleDocsBackPress()
-                BackAction.CLOSE_MODAL_SHEET -> setSheetOpen(false)
-                BackAction.COMPANION_SECONDARY_BACK -> screen?.handleBackFromSecondary()
-                BackAction.MOVE_TASK_TO_BACK -> moveTaskToBack(true)
-                BackAction.SHOW_EXIT_CONFIRM_DIALOG -> showExitDialog()
-                BackAction.SYSTEM_BACK_FINISH -> finish()
+            if (editingTouchLayout) {
+                handleOnBackCancelled()
+                closeTouchLayoutEditor()
+                return
             }
+            val action = resolveBackAction()
+            if (sheetBackPreview.commit(action)) navigateBack(action) else showSheetBackPreview(null)
+        }
+    }
+
+    /** Only moves views. The sheet closes, and emulation resumes, when Back commits. */
+    private fun showSheetBackPreview(progress: Float?) {
+        val root = adaptiveRoot ?: return
+        if (progress != null) root.previewSheetBackProgress(progress) else root.cancelSheetBackPreview()
+    }
+
+    /**
+     * Escape and the companion window's Back call this directly, not through the dispatcher, so
+     * they cannot be mistaken for the end of a Back gesture still in progress on this window.
+     */
+    private fun navigateBack(action: BackAction) {
+        val screen = backTargetScreen()
+        // A committed close animates on from the previewed position instead.
+        if (action != BackAction.CLOSE_MODAL_SHEET) showSheetBackPreview(null)
+        when (action) {
+            BackAction.DISMISS_TRANSIENT_POPUP -> exitDialog?.cancel()
+            BackAction.DOCS_WEBVIEW_GO_BACK -> screen?.handleDocsBackPress()
+            BackAction.CLOSE_MODAL_SHEET -> setSheetOpen(false)
+            BackAction.COMPANION_SECONDARY_BACK -> screen?.handleBackFromSecondary()
+            BackAction.MOVE_TASK_TO_BACK -> moveTaskToBack(true)
+            BackAction.SHOW_EXIT_CONFIRM_DIALOG -> showExitDialog()
+            BackAction.SYSTEM_BACK_FINISH -> finish()
         }
     }
 
@@ -873,13 +1291,23 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DualDexComponents.onDialogVisibilityChanged = dialogObserver
+        // SDK 35+ enforces all of this; set it explicitly so older releases lay out the same way.
+        // AdaptiveRootContainer keeps content out of the bar and cutout insets.
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
         @Suppress("DEPRECATION")
         window.setSoftInputMode(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
             else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         )
-        hideSystemBars()
+        applySystemBars()
         devices?.registerInputDeviceListener(deviceListener, null)
         val start = EmulationSessionPolicy.classifyStart(
             hasSavedState = savedInstanceState != null,
@@ -900,22 +1328,18 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         session.onScanLibrary = { scanCurrentLibrary() }
         // Pause stays synchronous on any thread (callers stop the loop before touching the core);
         // only the view-bound input release is posted.
-        viewModel.pauseEmulation = {
-            sessionPaused = true
-            emulatorView?.pauseEmulationLoop()
-            runOnUiThread { releaseAllEmulationInputs() }
-        }
-        viewModel.resumeEmulation = {
-            runOnUiThread {
-                sessionPaused = false
-                if (activityResumed) {
-                    updateOverlayPause(resumeOnClose = false)
-                    resumeIfAllowed()
-                } else {
-                    // A switch that finished while paused restarted audio; onResume restarts
-                    // both the loop and audio.
-                    audioDriver.stop()
-                }
+        val saves = saveStateManager
+        session.loadedGameGeneration = { saves.loadedGameGeneration }
+        session.onStopLoop = { emulatorView?.pauseEmulationLoop() }
+        session.onReleaseInputs = { releaseAllEmulationInputs() }
+        session.onRestartLoop = {
+            if (activityResumed) {
+                updateOverlayPause(resumeOnClose = false)
+                resumeIfAllowed()
+            } else {
+                // A switch that finished while paused restarted audio; onResume restarts
+                // both the loop and audio.
+                audioDriver.stop()
             }
         }
         lastAppliedDensityDpi = resources.configuration.densityDpi
@@ -934,6 +1358,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
                 // 2. Load ROM Hack JSON profiles from assets
                 session.loadedProfiles = ProfileLoader.loadProfilesFromAssets(this)
+                CommunityManifestRegistry.active =
+                    CommunityManifestRegistry(CommunityManifestStore(filesDir), session.loadedProfiles)
                 Log.i("DualDex", "Loaded ${loadedProfiles.size} ROM hack profiles.")
 
                 // 3. Initialize mGBA Libretro core
@@ -953,8 +1379,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
                 // The holder flushes at termination, after this activity is gone: hand it the
                 // process-wide save manager, never anything that captures the activity.
-                val saves = saveStateManager
                 session.flushBatterySave = { identity -> saves.flushBatterySave(identity, mirrorSafAsync = true) }
+                importRestoredSavesOnStartup()
             }
 
             // 4. Register DisplayManager listener for AYN Thor secondary display
@@ -984,6 +1410,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 session.pendingCoverSha = sha
                 pickCoverLauncher.launch(arrayOf("image/*"))
             }
+            viewModel.championsSession.requestPkFile = { inspectPkLauncher.launch(arrayOf("*/*")) }
             com.dualdex.library.PatchFlow.pickPatchRequest = {
                 runOnUiThread { pickPatchLauncher.launch(arrayOf("*/*")) }
             }
@@ -996,21 +1423,50 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = { initial ->
                 runOnUiThread { chooseShareSavesFolderLauncher.launch(initial) }
             }
+            CommunityManifestRegistry.requestImport = {
+                runOnUiThread { importCommunityManifestLauncher.launch(arrayOf("*/*")) }
+            }
             SaveBackupExporter.requestBackupExport = {
                 runOnUiThread { startBackupExportFlow() }
             }
+            viewModel.cheatFileTransfer.showImportPicker = {
+                runOnUiThread { importCheatsLauncher.launch(arrayOf("*/*")) }
+            }
+            viewModel.cheatFileTransfer.showExportPicker = { name ->
+                runOnUiThread { exportCheatsLauncher.launch(name) }
+            }
+
+            viewModel.chronicleExport.launchPicker = { format, fileName ->
+                exportChronicleLaunchers.getValue(format).launch(fileName)
+            }
+            TouchLayoutEditorOverlayView.requestOpen = ::openTouchLayoutEditor
 
             // 6. Setup display UI
             DualDexTheme.style = settingsManager.companionVisualStyle
             setContentView(buildAdaptiveRoot())
+            // Before any companion is built: both screens' settings and save pickers go through these.
+            displayAudioBinding.install()
+            SaveStateScreenView.hostPickerRegistry = activityResultRegistry
             setupDisplays()
             syncEffectiveRewindBinding(syncCoordinatorRewindFlag = false)
 
+            CommunityManifestRegistry.active?.let { registry ->
+                lifecycleScope.launch {
+                    registry.state.map { state -> state.listing.installed.filter { it.enabled } }
+                        .distinctUntilChanged()
+                        .collectIndexed { index, _ ->
+                            // The first value too: it may have changed while no activity was alive.
+                            com.dualdex.library.PatchFlow.refreshCompatibility { loadedProfiles }
+                            if (index > 0) scanCurrentLibrary()
+                        }
+                }
+            }
             lifecycleScope.launch {
                 LibretroCoreCoordinator.defaultInstance.raHardcoreChanges.collect {
                     syncEffectiveRewindBinding(syncCoordinatorRewindFlag = false)
                 }
             }
+            ControllerInputRouter.driveTurbo(lifecycleScope)
 
             lifecycleScope.launch {
                 viewModel.isInBattle.collect { inBattle ->
@@ -1042,6 +1498,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                     // Rebinds here, not in handleSelectedRom, so a switch that finished during or
                     // across a recreation still reaches this activity's surface and companion.
                     emulatorView?.smartFastForward = valid?.let { createSmartFastForward(it, viewModel.activeGameId.value) }
+                    // A DS game may take the second display or the fold; any other gives them back.
+                    resolveAdaptiveLayout()
                     companionPresentation?.refreshHomeScreen()
                     currentCompanionScreenView?.refreshHomeScreen()
                     companionPresentation?.refreshSavesTab()
@@ -1049,7 +1507,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 }
             }
             val patchRefreshTracker = com.dualdex.library.PatchRefreshTracker(
-                com.dualdex.library.PatchFlow.status.value as? com.dualdex.library.PatchFlow.Status.Saved
+                (com.dualdex.library.PatchFlow.status.value as? com.dualdex.library.PatchFlow.Status.Saved)?.saveId
             )
             lifecycleScope.launch {
                 com.dualdex.library.PatchFlow.status.collect { st ->
@@ -1106,6 +1564,26 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         }
     }
 
+    /** Runs before the library scan and any ROM load; captures only the session and application context. */
+    private fun importRestoredSavesOnStartup() {
+        val holder = session
+        val app = applicationContext
+        holder.startupRestoreImport = holder.sessionScope.launch {
+            val outcome = CloudBackupRestoreCoordinator.create(app).importNonConflictingOnStartup()
+            if (outcome.imported == 0) return@launch
+            withContext(Dispatchers.Main) {
+                holder.onScanLibrary?.invoke()
+                Toast.makeText(app, CloudRestoreUiModel.resultMessage(outcome), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun onRestoredSavesImported() {
+        scanCurrentLibrary()
+        companionPresentation?.refreshSavesTab()
+        currentCompanionScreenView?.refreshSavesTab()
+    }
+
     /** After process death the session is empty: reload the ROM that was running, with auto-resume. */
     private fun restoreRomFromSavedState(state: Bundle?) {
         if (state == null) return
@@ -1135,7 +1613,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val core = LibretroCoreCoordinator.defaultInstance
         val sha = identity.sha256.lowercase()
         // Profile-layout reads (gMain address, player location) only for the exact verified ROM, by
-        // the same gate as the companion; any other ROM keeps the IWRAM-only gMain discovery.
+        // the same gate as the companion; any other ROM keeps the IWRAM-only gMain discovery, except
+        // a community-matched one, which SmartFastForward never reads.
         val trust = viewModel.runtimeRomTrust.value
         val exact = SmartFastForward.mayReadProfileMemory(trust, identity.sha256)
         return SmartFastForward(
@@ -1148,6 +1627,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             },
             onLearned = { settingsManager.setSmartFastForwardLearned(sha, it.encode()) },
             isEnabled = { settingsManager.isSmartFastForwardEnabled },
+            trust = { viewModel.runtimeRomTrust.value },
         )
     }
 
@@ -1169,6 +1649,8 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val prefs = settingsManager
         val loadTicket = holder.beginRomLoad(uri.toString(), preferredTitle, isDurable)
         holder.sessionScope.launch {
+            holder.startupRestoreImport?.join()
+            var pause: PauseTicket? = null
             val result = manager.switchRom(
                 uri = uri,
                 loadedProfiles = profiles,
@@ -1179,9 +1661,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 // whole switch; because opening a ROM does not pause the Activity, the matching
                 // onResume() never arrives and the top screen stays black. Both callbacks resolve
                 // the activity bound at call time, so a recreation mid-switch drives the new one.
-                onEmulationPause = { vm.pauseEmulation() },
+                onEmulationPause = { pause = vm.pauseEmulation() },
                 onEmulationResume = {
-                    vm.resumeEmulation()
+                    vm.resumeEmulation(pause)
                     // Companion refresh follows from activeRomIdentity in the live activity.
                     android.os.Handler(android.os.Looper.getMainLooper()).post { vm.selectTab(CompanionTab.PARTY) }
                 },
@@ -1227,8 +1709,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                         holder.onRefreshHomeScreen?.invoke()
                         Toast.makeText(
                             app,
-                            "Loaded: ${RomCompatibilityMessages.profileLabel(result.profile, vm.runtimeRomTrust.value.status)}" +
-                                if (result.profile.id == RomHackProfile.UNSUPPORTED.id) "" else " (${result.profile.engine})",
+                            RomCompatibilityMessages.loadedMessage(
+                                result.profile, vm.runtimeRomTrust.value.status, preferredTitle
+                            ),
                             Toast.LENGTH_LONG
                         ).show()
                     }
@@ -1304,18 +1787,36 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         emu.onEffectiveSpeedChanged = { rate -> audioDriver.speedMultiplier = rate }
         // Smart fast-forward for an already-running ROM is bound by the activeRomIdentity
         // collector in onCreate, which also covers a switch that finishes later.
+        var dsShortcuts = 0
         val overlay = TouchOverlayView(this) { mask ->
-            if (!dialogActive && !overlayPause.isPausedByOverlay && adaptiveRoot?.sheetOpen != true) emu.setTouchMask(mask)
+            val blocked = dialogActive || editingTouchLayout || overlayPause.isPausedByOverlay || adaptiveRoot?.sheetOpen == true
+            if (mask == 0 || !blocked) {
+                // The native DS host reserves L2/R2 for the lid. Use the strip's actions instead.
+                val shortcuts = mask and (InputManager.BTN_L2 or InputManager.BTN_R2)
+                val changed = dsShortcuts xor shortcuts
+                dsShortcuts = shortcuts
+                emu.setTouchMask(mask and shortcuts.inv())
+                if (changed and InputManager.BTN_L2 != 0) {
+                    LibretroCoreCoordinator.defaultInstance.setMicActive(shortcuts and InputManager.BTN_L2 != 0)
+                }
+                if (changed and shortcuts and InputManager.BTN_R2 != 0) ndsDisplay.swapScreens()
+            }
         }.apply {
             managedVisibility = true
             onUtilityAction = ::onTouchUtility
-            onGamepadCapabilityChanged = { resolveAdaptiveLayout() }
+            onGamepadCapabilityChanged = { capable ->
+                if (!capable) restoreFromAutoHide()
+                // Connecting hides untouched controls at once; let them fade like the first input does.
+                else if (session.lastInputSource != LastInputSource.TOUCH && !editingTouchLayout) beginTouchAutoHide()
+                resolveAdaptiveLayout()
+            }
             fastForwardActive = emu.getSpeedMultiplier() > 1
         }
         touchOverlay = overlay
         syncTouchSettings()
         val frame = GameFrameLayout(this, viewModel, settingsManager).apply { setGameView(emu) }
         gameFrameLayout = frame
+        emu.onNdsPlacementsChanged = { resolveAdaptiveLayout() }
         emu.onVideoGeometryChanged = { geometry ->
             frame.videoAspect = geometry.displayAspect
             resolveAdaptiveLayout()
@@ -1327,6 +1828,13 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             root.onToggle = ::toggleCompanion
             root.onRecoverTouch = { recordInput(LastInputSource.TOUCH) }
             root.onGeometryChanged = { resolveAdaptiveLayout() }
+            root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                syncNdsHinge()
+                placeNdsControls()
+            }
+            // The controls also move without a layout pass, e.g. when their scale changes.
+            overlay.onGeometryRebuilt = ::placeNdsControls
+            installNdsControls(root)
             ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
                 fun edges(types: Int) = insets.getInsets(types).let { EdgeInsetsPx(it.left, it.top, it.right, it.bottom) }
                 val render = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -1341,14 +1849,21 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     private val bars by lazy { WindowInsetsControllerCompat(window, window.decorView) }
 
-    private fun hideSystemBars() {
+    /** Off only while a desktop user has asked (F11 / Alt+Enter) to keep the system bars on screen. */
+    private var immersive = true
+
+    private fun applySystemBars() {
         bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        bars.hide(WindowInsetsCompat.Type.systemBars())
+        // The window background behind the bars is always black.
+        bars.isAppearanceLightStatusBars = false
+        bars.isAppearanceLightNavigationBars = false
+        if (immersive) bars.hide(WindowInsetsCompat.Type.systemBars())
+        else bars.show(WindowInsetsCompat.Type.systemBars())
     }
 
     private fun focusGame() {
         companionPresentation?.let { presentation ->
-            presentation.companionScreenView?.requestFocus()
+            presentation.visibleCompanionScreenView?.requestFocus()
             presentation.window?.let { WindowInsetsControllerCompat(it, it.decorView).hide(WindowInsetsCompat.Type.ime()) }
         }
         emulatorView?.requestFocus()
@@ -1377,12 +1892,117 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
     }
 
     private fun syncTouchSettings() {
+        session.inputManager.touchTurbo = settingsManager.touchTurbo // The input router enforces Hardcore.
         touchOverlay?.apply {
             mode = settingsManager.touchOverlayMode
             utilityOnlyMode = mode.toTouchControlsPreference() == TouchControlsPreference.HYBRID_UTILITY_ONLY
             controlsScale = settingsManager.touchControlsScale
             controlsOpacity = settingsManager.touchControlsOpacity
+            ergonomics = settingsManager.touchErgonomics
+            skin = settingsManager.touchVisualSkin
+            floatingStick = FloatingStickConfig(settingsManager.floatingStickDiagonalBias)
+                .takeIf { settingsManager.isFloatingStickEnabled }
+            autoHideOnGamepad = mode == TouchOverlayMode.AUTO && settingsManager.isTouchAutoHideOnGamepad
         }
+    }
+
+    /** Selects the button set and custom layout for the running console and window shape. */
+    private fun syncTouchProfile(layout: ResolvedAdaptiveLayout, geometry: WindowGeometrySnapshot) {
+        val overlay = touchOverlay ?: return
+        val controls = layout.touchControlsRect ?: return
+        val video = emulatorView?.currentVideoGeometry
+        val key = TouchLayoutProfileKey(
+            TouchPosture.resolve(
+                geometry.windowBoundsPx.width, geometry.windowBoundsPx.height, geometry.density, layout.touchControlsLayout
+            ),
+            when {
+                isNdsSession() -> TouchConsoleProfile.NDS
+                video != null -> TouchConsoleProfile.fromFrame(video.fbWidth, video.fbHeight)
+                else -> TouchConsoleProfile.GBA
+            }
+        )
+        touchProfileKey = key
+        overlay.consoleProfile = key.consoleProfile
+        overlay.customLayout = settingsManager.touchLayout(key)
+        val dock = layout.companionPaneRect?.takeIf {
+            layout.companionHostMode == CompanionHostMode.DOCKED_RIGHT || layout.companionHostMode == CompanionHostMode.DOCKED_BOTTOM
+        }
+        overlay.stickPassThroughInView = listOfNotNull(dock?.let {
+            RectPx(it.left - controls.left, it.top - controls.top, it.right - controls.left, it.bottom - controls.top)
+        })
+        overlay.exclusionsInView = layout.touchExclusions(geometry.fold)
+        overlay.ndsScreensInView = if (key.consoleProfile == TouchConsoleProfile.NDS) {
+            val emu = emulatorView ?: return
+            val game = layout.gamePaneRect ?: return
+            val dx = game.left + emu.left - controls.left
+            val dy = game.top + emu.top - controls.top
+            emu.ndsPlacements.map { (screen, r) ->
+                NdsPlacement(screen, NdsRect(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy))
+            }
+        } else null
+    }
+
+    private fun editorTarget(key: TouchLayoutProfileKey, controls: RectPx, overlay: TouchOverlayView) = TouchLayoutEditorTarget(
+        key, controls,
+        // Always the full control set at rest, even from Utility Only mode or with the floating stick on.
+        overlay.layoutRequest(controls.width, controls.height)
+            .copy(customLayout = TouchCustomLayout.DEFAULT, utilityOnly = false, floatingStick = false)
+    )
+
+    /** Pauses the game and opens the layout editor over its last frame. */
+    private fun openTouchLayoutEditor() {
+        val root = adaptiveRoot ?: return
+        val overlay = touchOverlay ?: return
+        val host = root.parent as? FrameLayout ?: return
+        if (editingTouchLayout || dialogActive || isFinishing || isDestroyed) return
+        if (settingsManager.isSchemaReadOnly) {
+            Toast.makeText(this, "Settings are read-only in this version of DualDex.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        editingTouchLayout = true
+        releaseAllEmulationInputs()
+        emulatorView?.pauseEmulationLoop()
+        overlay.restoreFromAutoHide()
+        setSheetOpen(false)
+        resolveAdaptiveLayout()
+        val controls = root.resolved?.touchControlsRect
+        val geometry = lastGeometry
+        val key = touchProfileKey
+        if (controls == null || controls.isEmpty || geometry == null || key == null) {
+            closeTouchLayoutEditor()
+            Toast.makeText(this, "This window is too small for touch controls.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        overlay.suppressDrawing = true
+        val editor = TouchLayoutEditorOverlayView(
+            context = this,
+            target = editorTarget(key, controls, overlay),
+            skin = settingsManager.touchVisualSkin,
+            globalOpacity = settingsManager.touchControlsOpacity,
+            loadLayout = settingsManager::touchLayout,
+            onSave = { layouts ->
+                settingsManager.setTouchLayouts(layouts)
+                closeTouchLayoutEditor()
+            },
+            onCancel = ::closeTouchLayoutEditor
+        )
+        editor.windowInsetsPx = geometry.touchSafeInsets
+        touchLayoutEditor = editor
+        host.addView(editor, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        editor.requestFocus() // So a gamepad or keyboard can edit at once.
+        root.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
+
+    /** Leaves the editor, discarding unsaved edits, and resumes the game. */
+    private fun closeTouchLayoutEditor() {
+        touchLayoutEditor?.let { (it.parent as? FrameLayout)?.removeView(it) }
+        touchLayoutEditor = null
+        editingTouchLayout = false
+        touchOverlay?.suppressDrawing = false
+        adaptiveRoot?.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        resolveAdaptiveLayout()
+        focusGame()
+        resumeIfAllowed()
     }
 
     private fun onTouchUtility(action: TouchUtilityAction) {
@@ -1392,6 +2012,17 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             TouchUtilityAction.FAST_FORWARD -> emulatorView?.toggleFastForward()?.let(::applySpeedStep)
             TouchUtilityAction.REWIND -> triggerRewindShortcut(requireHotkeyEnabled = false)
             TouchUtilityAction.PAUSE_SAVE -> showStateMenu()
+        }
+    }
+
+    /** Toggles a sheet or collapsed rail; a companion that is already docked gets focus instead. */
+    private fun toggleOrFocusCompanion() {
+        val root = adaptiveRoot ?: return
+        when {
+            railCollapsed || root.resolved?.companionHostMode?.isModal == true -> toggleCompanion()
+            companionPresentation?.isShowingNdsScreen == true -> returnSecondDisplayToCompanion()
+            topology is DisplayTopology.ExternalCompanionDisplay -> setupDisplays()
+            else -> root.localCompanionHost.requestFocus()
         }
     }
 
@@ -1411,16 +2042,12 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 .setItems(items) { _, index ->
                     when (items[index]) {
                         layoutPreset -> showLayoutPresetPicker()
-                        companion -> when {
-                            railCollapsed || root.resolved?.companionHostMode?.isModal == true -> toggleCompanion()
-                            topology is DisplayTopology.ExternalCompanionDisplay -> setupDisplays()
-                            else -> root.localCompanionHost.requestFocus()
-                        }
-                        "Quick Save" -> if (current()) quickStateShortcut(save = true)
+                        companion -> toggleOrFocusCompanion()
+                        "Quick Save" -> if (current()) quickStateShortcut(DesktopShortcut.QUICK_SAVE)
                         "Quick Load" -> DualDexComponents.confirm(
                             this, "Quick Load?", "Replace current progress with the quick save?",
                             "Load", owner = root, isCurrent = ::current
-                        ) { quickStateShortcut(save = false) }
+                        ) { quickStateShortcut(DesktopShortcut.QUICK_LOAD) }
                     }
                 }
                 .setNegativeButton("Cancel", null),
@@ -1631,6 +2258,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
             },
             onChooseSavesFolderRequested = { chooseSavesFolderLauncher.launch(null) },
             onVisualStyleChanged = ::rebuildCompanionForStyleChange,
+            onRestoredSavesImported = ::onRestoredSavesImported,
             onCloseOrCollapseRequested = {
                 if (root.localCompanionVisible) toggleCompanion()
             },
@@ -1645,6 +2273,16 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         syncLayoutPresetAction()
     }
 
+    /** The other DS screen, for the second display. It only draws and takes the stylus. */
+    private fun createSecondNdsSurface(context: Context) =
+        EmulatorSurfaceView(context, inputManager = session.inputManager).apply {
+            surfaceRole = NdsSurfaceRole.SECONDARY
+            setConsoleShader(settingsManager.consoleShader)
+            setIntegerScaling(settingsManager.isIntegerScalingEnabled)
+            setStretchToFit(settingsManager.isStretchToFitEnabled)
+            setShaderFilter(settingsManager.shaderFilter)
+        }
+
     private fun showPresentation(display: Display) {
         try {
             companionPresentation?.dismiss()
@@ -1655,7 +2293,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 router = inputRouter,
                 ownership = ::ownership,
                 onFocusChanged = { focused -> updateWindowFocus(presentation = true, focused = focused) },
-                onBack = { onBackPressedDispatcher.onBackPressed() },
+                onBack = { navigateBack(resolveBackAction()) },
                 onOpenRomRequested = { openRomLauncher.launch(arrayOf("*/*")) },
                 onShaderChanged = { filter: ShaderFilter -> emulatorView?.setShaderFilter(filter) },
                 onSpeedChanged = { speed: Int -> applySpeedStep(speed) },
@@ -1679,7 +2317,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                     emulatorView?.setStretchToFit(stretch)
                 },
                 onChooseSavesFolderRequested = { chooseSavesFolderLauncher.launch(null) },
-                onVisualStyleChanged = ::rebuildCompanionForStyleChange
+                onVisualStyleChanged = ::rebuildCompanionForStyleChange,
+                createNdsSurface = ::createSecondNdsSurface,
+                onRestoredSavesImported = ::onRestoredSavesImported
             ).apply {
                 setOnDismissListener {
                     runOnUiThread {
@@ -1740,6 +2380,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         val root = adaptiveRoot ?: return
         gameFrameLayout?.refreshDensityMetrics()
         root.refreshChrome()
+        installNdsControls(root)
         resolveAdaptiveLayout()
         if (topology is DisplayTopology.ExternalCompanionDisplay) {
             // The presentation lives on another display with its own metrics; leave it alone.
@@ -1752,7 +2393,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) applySystemBars()
         updateWindowFocus(presentation = false, focused = hasFocus)
     }
 
@@ -1778,6 +2419,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         super.onPause()
         releaseAllEmulationInputs()
         emulatorView?.onPause()
+        companionPresentation?.onHostPause()
         audioDriver.stop()
         // Auto-flush cartridge battery save (.sav) and save auto-resume state on pause
         // Offload SAF mirroring asynchronously to prevent blocking on slow cloud DocumentProviders
@@ -1796,6 +2438,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         LibretroCoreCoordinator.defaultInstance.clearAudio()
         // Restore the GL surface even when the sheet still owns the emulation pause.
         emulatorView?.onResume()
+        companionPresentation?.onHostResume()
         resumeIfAllowed()
         com.dualdex.library.AppUpdater.onHostResume(this)
 
@@ -1829,6 +2472,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
      */
     private var foldCollection: kotlinx.coroutines.Job? = null
 
+    /** Also only while STARTED: outcomes wait in the session until an activity can show them. */
+    private var cheatMessageCollection: kotlinx.coroutines.Job? = null
+
     override fun onStart() {
         super.onStart()
         foldCollection?.cancel()
@@ -1837,11 +2483,20 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
                 adaptiveRoot?.updateFoldSummaries(summaries)
             }
         }
+        cheatMessageCollection?.cancel()
+        cheatMessageCollection = lifecycleScope.launch {
+            val transfer = viewModel.cheatFileTransfer
+            transfer.messages.collect {
+                transfer.takeMessages().forEach { Toast.makeText(this@MainActivity, it, Toast.LENGTH_LONG).show() }
+            }
+        }
     }
 
     override fun onStop() {
         foldCollection?.cancel()
         foldCollection = null
+        cheatMessageCollection?.cancel()
+        cheatMessageCollection = null
         super.onStop()
     }
 
@@ -1860,12 +2515,21 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         releaseLocalCompanionView()
         adaptiveRoot?.release()
         // Everything below captures this activity; the retained session must not keep it alive.
-        viewModel.pauseEmulation = {}
-        viewModel.resumeEmulation = {}
+        session.onStopLoop = null
+        session.onReleaseInputs = null
+        session.onRestartLoop = null
         com.dualdex.library.CoverArt.pickRequest = null
+        viewModel.championsSession.requestPkFile = null
         com.dualdex.library.PatchFlow.pickPatchRequest = null
         com.dualdex.emulator.storage.SaveShareStore.requestFolderPicker = null
         SaveBackupExporter.requestBackupExport = null
+        CommunityManifestRegistry.requestImport = null
+        displayAudioBinding.release()
+        if (SaveStateScreenView.hostPickerRegistry === activityResultRegistry) SaveStateScreenView.hostPickerRegistry = null
+        viewModel.cheatFileTransfer.showImportPicker = null
+        viewModel.cheatFileTransfer.showExportPicker = null
+        viewModel.chronicleExport.launchPicker = null
+        TouchLayoutEditorOverlayView.requestOpen = null
         session.inputManager.onShortcut = null
         session.inputManager.onTriggerHold = null
         session.inputManager.onChord = null
@@ -1874,6 +2538,7 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         // Stop stepping before anything can tear the core down, whichever teardown runs first.
         emulatorView?.onPause()
         emulatorView?.onEffectiveSpeedChanged = null
+        emulatorView?.onNdsPlacementsChanged = null
         emulatorView?.onVideoGeometryChanged = null
         clearPendingStagedBackup()
         super.onDestroy()
@@ -1897,7 +2562,9 @@ class MainActivity : AppCompatActivity(), DisplayManager.DisplayListener {
         adaptiveRoot = null
         gameFrameLayout = null
         touchOverlay = null
+        touchLayoutEditor = null
         restoreBottomScreenBtn = null
+        ndsControls = null
     }
 
     private companion object {

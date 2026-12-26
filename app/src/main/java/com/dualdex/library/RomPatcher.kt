@@ -12,7 +12,15 @@ import java.util.zip.CRC32
 
 class PatchException(message: String) : IllegalArgumentException(message)
 
-enum class PatchFormat(internal val magic: String) { BPS("BPS1"), UPS("UPS1") }
+/** [identifiesSource] is whether a patch records the size and CRC32 of the ROM it was made for. */
+enum class PatchFormat(internal val magic: String, val identifiesSource: Boolean) {
+    BPS("BPS1", identifiesSource = true),
+    UPS("UPS1", identifiesSource = true),
+    IPS("PATCH", identifiesSource = false),
+    IPS32("IPS32", identifiesSource = false)
+}
+
+/** Sizes and ROM CRCs are [UNKNOWN_SIZE] / [UNKNOWN_CRC32] unless [PatchFormat.identifiesSource]. */
 
 data class PatchHeader(
     val format: PatchFormat,
@@ -21,7 +29,12 @@ data class PatchHeader(
     val sourceCrc32: Long,
     val targetCrc32: Long,
     val patchCrc32: Long
-)
+) {
+    companion object {
+        const val UNKNOWN_SIZE = -1
+        const val UNKNOWN_CRC32 = -1L
+    }
+}
 
 sealed interface PatchResult {
     data class Success(val outputBytes: ByteArray, val targetCrc32: Long) : PatchResult
@@ -72,14 +85,14 @@ object RomPatcher {
 
     private fun format(patch: ByteArray): PatchFormat =
         PatchFormat.entries.firstOrNull { hasMagic(patch, it) }
-            ?: throw PatchException("Unknown patch format. Choose a BPS1 or UPS1 patch.")
+            ?: throw PatchException("Unknown patch format. Choose a BPS, UPS, IPS or IPS32 patch.")
 
     private fun format(patchFile: File): PatchFormat {
         val length = patchFile.length()
         if (length > MAX_PATCH_BYTES) {
             throw PatchException("Patch exceeds the ${MAX_PATCH_BYTES / (1024 * 1024)} MiB size limit.")
         }
-        val magic = ByteArray(4)
+        val magic = ByteArray(PatchFormat.entries.maxOf { it.magic.length })
         val read = FileInputStream(patchFile).use { input ->
             var offset = 0
             while (offset < magic.size) {
@@ -89,26 +102,25 @@ object RomPatcher {
             }
             offset
         }
-        if (read < 4) {
-            throw PatchException("Unknown patch format. Choose a BPS1 or UPS1 patch.")
-        }
-        return format(magic)
+        return format(magic.copyOf(read))
     }
 
-    /** Verifies the patch CRC and reads its header. Throws PatchException/IllegalArgumentException on invalid input. */
+    /** Verifies the patch CRC (IPS: record structure) and reads its header. Throws PatchException/IllegalArgumentException on invalid input. */
     fun inspect(patch: ByteArray): PatchHeader = inspectWithBudget(patch, MAX_AGGREGATE_BYTES)
 
     /** Verifies the patch CRC and reads its header from a spooled file without loading it into memory. */
     fun inspect(patchFile: File): PatchHeader = inspectFileWithBudget(patchFile, MAX_AGGREGATE_BYTES)
 
-    internal fun inspectWithBudget(patch: ByteArray, maxAggregateBytes: Long): PatchHeader = when (format(patch)) {
+    internal fun inspectWithBudget(patch: ByteArray, maxAggregateBytes: Long): PatchHeader = when (val format = format(patch)) {
         PatchFormat.BPS -> BpsPatcher.inspectWithBudget(patch, maxAggregateBytes)
         PatchFormat.UPS -> UpsPatcher.inspectWithBudget(patch, maxAggregateBytes)
+        PatchFormat.IPS, PatchFormat.IPS32 -> IpsPatcher.inspect(patch, format)
     }
 
-    internal fun inspectFileWithBudget(patchFile: File, maxAggregateBytes: Long): PatchHeader = when (format(patchFile)) {
+    internal fun inspectFileWithBudget(patchFile: File, maxAggregateBytes: Long): PatchHeader = when (val format = format(patchFile)) {
         PatchFormat.BPS -> BpsPatcher.inspect(patchFile, maxAggregateBytes)
         PatchFormat.UPS -> UpsPatcher.inspect(patchFile, maxAggregateBytes)
+        PatchFormat.IPS, PatchFormat.IPS32 -> IpsPatcher.inspect(patchFile, format)
     }
 
     /**
@@ -126,6 +138,9 @@ object RomPatcher {
         patchSize: Long,
         maxAggregateBytes: Long = MAX_AGGREGATE_BYTES
     ): BaseRomMatch<T>? {
+        if (!header.format.identifiesSource) {
+            throw PatchException("${header.format.name} patches do not identify their base ROM.")
+        }
         checkAllocationBudget(
             sourceSize = header.sourceSize.toLong(),
             patchSize = patchSize,
@@ -156,6 +171,32 @@ object RomPatcher {
         return null
     }
 
+    /**
+     * Reads a base ROM the user chose by hand (IPS names none), refusing more than [MAX_ROM_BYTES].
+     * [sizeHint] only sizes the first buffer; the stream decides the real length.
+     */
+    internal fun readBaseRom(input: InputStream, sizeHint: Long? = null): ByteArray {
+        var bytes = ByteArray((sizeHint ?: 0L).coerceIn(1024L * 1024, MAX_ROM_BYTES.toLong()).toInt())
+        var length = 0
+        while (true) {
+            if (length == bytes.size) {
+                val next = input.read()
+                if (next < 0) break
+                if (length == MAX_ROM_BYTES) {
+                    throw PatchException("Source ROM size exceeds the ${MAX_ROM_BYTES / (1024 * 1024)} MiB limit.")
+                }
+                bytes = bytes.copyOf(minOf(length.toLong() * 2, MAX_ROM_BYTES.toLong()).toInt())
+                bytes[length++] = next.toByte()
+                continue
+            }
+            val count = input.read(bytes, length, bytes.size - length)
+            if (count < 0) break
+            if (count == 0) throw IOException("Could not read the base ROM.")
+            length += count
+        }
+        return if (length == bytes.size) bytes else bytes.copyOf(length)
+    }
+
     fun apply(source: ByteArray, patch: ByteArray): PatchOutcome =
         applyWithBudget(source, patch, MAX_AGGREGATE_BYTES)
 
@@ -171,6 +212,7 @@ object RomPatcher {
         val result = when (format) {
             PatchFormat.BPS -> BpsPatcher.applyWithBudget(source, patch, maxAggregateBytes)
             PatchFormat.UPS -> UpsPatcher.applyWithBudget(source, patch, maxAggregateBytes)
+            PatchFormat.IPS, PatchFormat.IPS32 -> IpsPatcher.apply(source, patch, format, maxAggregateBytes)
         }
         return toOutcome(format, result)
     }
@@ -184,6 +226,7 @@ object RomPatcher {
         val result = when (format) {
             PatchFormat.BPS -> BpsPatcher.apply(source, patchFile, maxAggregateBytes)
             PatchFormat.UPS -> UpsPatcher.apply(source, patchFile, maxAggregateBytes)
+            PatchFormat.IPS, PatchFormat.IPS32 -> IpsPatcher.apply(source, patchFile, format, maxAggregateBytes)
         }
         return toOutcome(format, result)
     }

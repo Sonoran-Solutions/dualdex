@@ -13,23 +13,59 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.pokemon.DecodedIcon
+import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.PokedexEntry
 import com.dualdex.pokemon.PokedexFilter
 import com.dualdex.pokemon.PokedexLogic
 import com.dualdex.pokemon.PokedexRegionMode
 import com.dualdex.pokemon.PokedexSnapshot
+import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.RomIconDecoder
+import com.dualdex.search.CompanionSearchEngine
+import com.dualdex.search.SpeciesSearchFilter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+
+internal object PokedexScreenFilter {
+    /**
+     * Type pills for this list, in type-chart order, so no pill is a dead end. Spoiler-masked species
+     * contribute nothing: a pill for a type only they have would reveal it.
+     */
+    fun typeChoices(
+        dexNumbers: List<Int>,
+        pack: GameDataPack,
+        snapshot: PokedexSnapshot?,
+        spoilerSafe: Boolean
+    ): List<PokemonType> =
+        PokedexLogic.buildEntries(dexNumbers, pack, snapshot, spoilerSafe = spoilerSafe)
+            .filterNot { it.spoilerMasked }
+            .flatMap { listOfNotNull(it.species.type1, it.species.type2) }
+            .toSortedSet().toList()
+
+    fun emptyDetail(
+        filter: SpeciesSearchFilter,
+        liveActive: Boolean,
+        spoilerSafe: Boolean
+    ): String = when {
+        !liveActive && filter.status != PokedexFilter.ALL ->
+            "Live Pokédex data is not active for this ROM. Switch to All to browse reference species."
+        liveActive && spoilerSafe && filter.types.isNotEmpty() ->
+            "No seen species match. Types of unseen species stay hidden while Spoilers is set to Hide."
+        filter.hasStatFilter ->
+            "No species match. Species without verified base stats never match a base stat total filter."
+        else -> "No species match the current filters or search."
+    }
+}
 
 /**
  * Live Pokédex companion screen (issue #154 §3).
@@ -40,7 +76,7 @@ import kotlinx.coroutines.launch
 class PokedexScreenView(
     context: Context,
     private val viewModel: CompanionViewModel
-) : LinearLayout(context) {
+) : LinearLayout(context), CompanionBackHandler {
 
     /** Crisp nearest-neighbor 32x32 pixel-art mini-icon renderer (`isFilterBitmap = false`). */
     private class PixelIconView(context: Context) : View(context) {
@@ -76,10 +112,17 @@ class PokedexScreenView(
 
     private var regionMode: PokedexRegionMode = PokedexRegionMode.REGIONAL
     private var regionUserSelected = false
-    private var activeFilter: PokedexFilter = PokedexFilter.ALL
+    private var activeFilter = PokedexFilter.ALL
+    /** What the type pills were built from; they are rebuilt only when the game or list changes. */
+    private var typePillSource: List<Any?>? = null
     private var searchQuery: String = ""
+    /** At most two; both must match (dual-type AND). */
+    private val selectedTypes = LinkedHashSet<PokemonType>()
+    private var minBst = 0
+    private var facetsExpanded = false
     private var spoilerSafe: Boolean = true
     private var selectedDexNum: Int? = null
+    private val detailFocus = DetailFocus()
     private var visibleLimit: Int = PAGE_SIZE
     private var lastRomShaForBitmaps: String? = null
     private var lastIconBindingGen: Long = -1L
@@ -108,13 +151,23 @@ class PokedexScreenView(
     private val headerActions: ChipFlowLayout
     private val filterRow: ChipFlowLayout
     private val counterSummary: TextView
+    private val counterText: LiveText
     private val progressMeter: SegmentedMeterView
     private val noticeBanner: TextView
     private val regionToggle: DualDexSegmentedControl
     private val spoilerBtn: TextView
     private val filterButtons = LinkedHashMap<PokedexFilter, TextView>()
+    private val typeButtons = LinkedHashMap<PokemonType?, TextView>()
+    private val typePills = LinearLayout(context).apply { orientation = HORIZONTAL }
+    private val typeStrip = HorizontalScrollView(context).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(typePills)
+    }
     private val searchInput: EditText
     private val clearSearchBtn: TextView
+    private val facetToggle: TextView
+    private val facetPanel: LinearLayout
+    private val bstChips = LinkedHashMap<Int, TextView>()
     private val detailCard: LinearLayout
     private val listContainer: LinearLayout
     private val listScroll: ScrollView
@@ -161,8 +214,8 @@ class PokedexScreenView(
             textSize = DualDexTheme.Type.meta
             typeface = DualDexTheme.Type.device
             setPadding(0, tight, 0, tight)
-            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
+        counterText = LiveText(counterSummary)
         headerCard.addView(counterSummary, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         progressMeter = SegmentedMeterView(context, segments = 24)
@@ -198,7 +251,7 @@ class PokedexScreenView(
         filterRow = ChipFlowLayout(context, hGap = tight, vGap = tight).apply {
             equalWidthSingleRow = true
         }
-        PokedexFilter.values().forEach { filter ->
+        listOf(PokedexFilter.ALL, PokedexFilter.CAUGHT, PokedexFilter.SEEN, PokedexFilter.UNSEEN).forEach { filter ->
             val pill = DualDexComponents.smallButton(context, filter.label) {
                 activeFilter = filter
                 visibleLimit = PAGE_SIZE
@@ -216,12 +269,15 @@ class PokedexScreenView(
         controlsBlock.addView(filterRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = tight
         })
+        controlsBlock.addView(typeStrip, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = tight
+        })
 
         val searchRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        searchInput = DualDexComponents.styledInput(context, "Search # or species…").apply {
+        searchInput = DualDexComponents.styledInput(context, "Search #, species, or type…").apply {
             isSingleLine = true
             // After setSingleLine: it switches TextView's own minimum back to line units.
             minHeight = touchTarget
@@ -252,17 +308,25 @@ class PokedexScreenView(
         searchRow.addView(clearSearchBtn, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             marginStart = tight
         })
+        facetToggle = DualDexComponents.smallButton(context, "Base stats") { toggleFacets() }
+        searchRow.addView(facetToggle, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginStart = tight
+        })
         controlsBlock.addView(searchRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = tight
         })
         addView(controlsBlock, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         // refreshUI only toggles noticeBanner inside headerCard, never these, so typing keeps them hidden.
-        imeCollapsibleChrome = listOf(headerCard, regionToggle, filterRow)
+        imeCollapsibleChrome = listOf(headerCard, regionToggle, filterRow, typeStrip)
 
         // Scrollable content hosting the inline detail card + species rows.
         scrollBody = LinearLayout(context).apply {
             orientation = VERTICAL
         }
+        facetPanel = buildFacetPanel()
+        scrollBody.addView(facetPanel, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = compact
+        })
         detailCard = LinearLayout(context).apply {
             orientation = VERTICAL
             background = DualDexComponents.pixelFrameBackground(context, fillColor = DualDexTheme.Color.elevatedSurface)
@@ -286,6 +350,48 @@ class PokedexScreenView(
         DualDexComponents.keepFocusedFieldVisibleOnShrink(this)
 
         refreshUI()
+    }
+
+    private fun toggleFacets() {
+        facetsExpanded = !facetsExpanded
+        refreshUI()
+        // The panel opens at the top of the scroll body, which may be scrolled away.
+        if (facetsExpanded) listScroll.post { scrollToSection(facetPanel.top) }
+    }
+
+    /** Built once so controller focus survives list rebuilds. */
+    private fun buildFacetPanel(): LinearLayout = LinearLayout(context).apply {
+        orientation = VERTICAL
+        visibility = View.GONE
+        addView(DualDexComponents.microLabel(context, "BASE STAT TOTAL"))
+        val bstFlow = ChipFlowLayout(context, hGap = tight, vGap = tight)
+        BST_STEPS.forEach { step ->
+            val chip = DualDexComponents.smallButton(context, if (step == 0) "Any" else "$step+") {
+                minBst = step
+                visibleLimit = PAGE_SIZE
+                refreshUI()
+            }.apply {
+                contentDescription = if (step == 0) "Any base stat total" else "Base stat total $step or higher"
+            }
+            bstChips[step] = chip
+            bstFlow.addView(chip)
+        }
+        addView(bstFlow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = tight })
+    }
+
+    private fun updateFacetControls() {
+        bstChips.forEach { (step, chip) -> styleFacetChip(chip, step == minBst) }
+        facetToggle.text = if (minBst > 0) "Stats $minBst+" else "Base stats"
+        val selection = if (minBst > 0) "$minBst or higher" else "any total"
+        facetToggle.contentDescription =
+            "Base stat total, $selection, ${if (facetsExpanded) "expanded" else "collapsed"}"
+        styleFacetChip(facetToggle, facetsExpanded || minBst > 0)
+        facetPanel.visibility = if (facetsExpanded) View.VISIBLE else View.GONE
+    }
+
+    private fun styleFacetChip(chip: TextView, selected: Boolean) {
+        chip.isSelected = selected
+        chip.setTextColor(if (selected) DualDexTheme.Color.accent else DualDexTheme.Color.textPrimary)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -385,6 +491,8 @@ class PokedexScreenView(
             lastIconBindingGen = currentIconGen
             regionUserSelected = false
             selectedDexNum = null
+            selectedTypes.clear()
+            minBst = 0
             visibleLimit = PAGE_SIZE
         } else if (currentIconGen != lastIconBindingGen) {
             recycleBitmaps()
@@ -410,12 +518,14 @@ class PokedexScreenView(
             btn.isSelected = selected
             btn.setTextColor(if (selected) DualDexTheme.Color.accent else DualDexTheme.Color.textPrimary)
         }
+        updateFacetControls()
         spoilerBtn.isEnabled = snapshot != null
         spoilerBtn.text = if (spoilerSafe) "Spoilers: Hide" else "Spoilers: Show"
 
         val maxEntries = PokedexLogic.defaultMaxEntries(gameId, snapshot, pack)
         val dexNumbers = PokedexLogic.dexNumbers(regionMode, gameId, maxEntries)
         val dexTotal = dexNumbers.size.coerceAtLeast(1)
+        syncTypePills(pack, dexNumbers, snapshot)
 
         if (snapshot != null) {
             val seenInView = snapshot.seenInList(dexNumbers)
@@ -426,11 +536,11 @@ class PokedexScreenView(
             } else {
                 "Regional"
             }
-            counterSummary.text = "$dexScope · Seen $seenInView/$dexTotal · Caught $caughtInView/$dexTotal ($pct%)"
+            counterText.set("$dexScope · Seen $seenInView/$dexTotal · Caught $caughtInView/$dexTotal ($pct%)")
             progressMeter.setValue(caughtInView, dexTotal, DualDexTheme.Color.success)
             noticeBanner.visibility = View.GONE
         } else {
-            counterSummary.text = "Reference Pokédex · ${dexTotal} entries (${regionMode.label})"
+            counterText.set("Reference Pokédex · ${dexTotal} entries (${regionMode.label})")
             progressMeter.setValue(0, dexTotal, DualDexTheme.Color.accent)
             noticeBanner.text = when {
                 !render.hasActiveRom ->
@@ -445,12 +555,17 @@ class PokedexScreenView(
             noticeBanner.visibility = View.VISIBLE
         }
 
-        val entries = PokedexLogic.buildEntries(
-            dexNumbers = dexNumbers,
-            pack = pack,
-            snapshot = snapshot,
-            filter = activeFilter,
+        val filter = SpeciesSearchFilter(
             query = searchQuery,
+            types = selectedTypes,
+            minBst = minBst,
+            status = activeFilter
+        )
+        val entries = CompanionSearchEngine.searchSpecies(
+            pack = pack,
+            filter = filter,
+            snapshot = snapshot,
+            dexNumbers = dexNumbers,
             spoilerSafe = spoilerSafe
         )
 
@@ -460,13 +575,53 @@ class PokedexScreenView(
                     dexRange = target..target,
                     pack = pack,
                     snapshot = snapshot,
-                    filter = PokedexFilter.ALL,
-                    query = "",
                     spoilerSafe = spoilerSafe
                 ).firstOrNull()
         }
         renderDetailCard(selectedEntry, snapshot, pack, currentSha, currentIconGen)
-        renderEntriesList(entries, snapshot != null, pack, currentSha, currentIconGen)
+        renderEntriesList(entries, filter, snapshot != null, pack, currentSha, currentIconGen)
+    }
+
+    private fun syncTypePills(pack: GameDataPack, dexNumbers: List<Int>, snapshot: PokedexSnapshot?) {
+        val source = listOf(pack, dexNumbers, snapshot, spoilerSafe)
+        if (typePillSource != source) {
+            typePillSource = source
+            val types = PokedexScreenFilter.typeChoices(dexNumbers, pack, snapshot, spoilerSafe)
+            selectedTypes.retainAll(types.toSet())
+            if (typeButtons.keys.toList() != listOf(null) + types) {
+                typeButtons.clear()
+                typePills.removeAllViews()
+                (listOf<PokemonType?>(null) + types).forEach { type ->
+                    val name = type?.displayName ?: "All types"
+                    val pill = DualDexComponents.smallButton(context, name) {
+                        if (type == null) {
+                            selectedTypes.clear()
+                        } else if (!selectedTypes.remove(type)) {
+                            if (selectedTypes.size == 2) selectedTypes.remove(selectedTypes.first())
+                            selectedTypes.add(type)
+                        }
+                        visibleLimit = PAGE_SIZE
+                        refreshUI()
+                    }.apply { contentDescription = "Type filter: $name" }
+                    typeButtons[type] = pill
+                    typePills.addView(pill, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = tight
+                    })
+                }
+            }
+        }
+        typeButtons.forEach { (type, pill) ->
+            styleFacetChip(pill, if (type == null) selectedTypes.isEmpty() else type in selectedTypes)
+        }
+    }
+
+    private fun clearFilters() {
+        activeFilter = PokedexFilter.ALL
+        selectedTypes.clear()
+        minBst = 0
+        visibleLimit = PAGE_SIZE
+        // The text watcher refreshes only when the query actually changes.
+        if (searchInput.text.isNotEmpty()) searchInput.setText("") else refreshUI()
     }
 
     private fun renderDetailCard(
@@ -535,8 +690,7 @@ class PokedexScreenView(
         topRow.addView(identityCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
 
         val closeBtn = DualDexComponents.smallButton(context, "Close") {
-            selectedDexNum = null
-            refreshUI()
+            stepBack()
         }.apply {
             contentDescription = "Close ${entry.displayName} details"
         }
@@ -645,6 +799,7 @@ class PokedexScreenView(
 
     private fun renderEntriesList(
         entries: List<PokedexEntry>,
+        filter: SpeciesSearchFilter,
         liveActive: Boolean,
         pack: com.dualdex.pokemon.GameDataPack,
         romSha: String,
@@ -652,15 +807,20 @@ class PokedexScreenView(
     ) {
         listContainer.removeAllViews()
         if (entries.isEmpty()) {
-            val detail = if (!liveActive && (activeFilter == PokedexFilter.SEEN || activeFilter == PokedexFilter.CAUGHT)) {
-                "Live Pokédex data is not active for this ROM. Switch to All to browse reference species."
-            } else {
-                "No species match the current filter or search query."
-            }
+            val detail = PokedexScreenFilter.emptyDetail(filter, liveActive, spoilerSafe)
             listContainer.addView(DualDexComponents.emptyState(context, "No matching entries", detail))
+            listContainer.addView(DualDexComponents.secondaryButton(context, "Clear filters", ::clearFilters))
             return
         }
 
+        if (filter.status != PokedexFilter.ALL || filter.types.isNotEmpty() || filter.hasStatFilter || filter.query.isNotBlank()) {
+            listContainer.addView(TextView(context).apply {
+                text = if (entries.size == 1) "1 match" else "${entries.size} matches"
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.compact
+                setPadding(compact, 0, compact, tight)
+            })
+        }
         val shown = entries.take(visibleLimit)
         for (entry in shown) {
             listContainer.addView(buildEntryRow(entry, liveActive, pack, romSha, iconBindingGen), LayoutParams(
@@ -690,6 +850,35 @@ class PokedexScreenView(
         }
     }
 
+    override val hasBackStep: Boolean get() = selectedDexNum != null
+
+    override fun stepBack() {
+        if (selectedDexNum == null) return
+        selectedDexNum = null
+        refreshUI()
+        val rows = listContainer.focusables()
+        detailFocus.closed(rows.focusKeys())?.let { rows[it].requestFocus() }
+    }
+
+    /** By touch the focus requests here and in [stepBack] are no-ops: these controls refuse touch focus. */
+    private fun openEntry(row: View, dexNum: Int) {
+        val origin = focusKeyOf(row, listContainer.focusables().indexOf(row))
+        selectedDexNum = dexNum
+        refreshUI()
+        val controls = detailCard.focusables()
+        detailFocus.opened(origin, controls.focusKeys())?.let { controls[it].requestFocus() }
+        // After the rebuilt detail card is laid out: it sits below the controls on short panes.
+        listScroll.post {
+            val target = if (controlsInScroll || facetsExpanded) detailCard.top else 0
+            scrollToSection(target)
+        }
+    }
+
+    private fun scrollToSection(target: Int) {
+        if (MotionPolicy.shouldAnimate(context)) listScroll.smoothScrollTo(0, target)
+        else listScroll.scrollTo(0, target)
+    }
+
     private fun buildEntryRow(
         entry: PokedexEntry,
         liveActive: Boolean,
@@ -709,6 +898,7 @@ class PokedexScreenView(
                 selected = selected
             )
             isSelected = selected
+            tag = entry.dexNum
             isFocusable = true
             isFocusableInTouchMode = false
             isClickable = true
@@ -722,12 +912,7 @@ class PokedexScreenView(
                     }
                 }
             }
-            setOnClickListener {
-                selectedDexNum = entry.dexNum
-                refreshUI()
-                // After the rebuilt detail card is laid out: it sits below the controls on short panes.
-                listScroll.post { listScroll.smoothScrollTo(0, if (controlsInScroll) detailCard.top else 0) }
-            }
+            setOnClickListener { openEntry(this, entry.dexNum) }
         }
 
         val iconView = PixelIconView(context).apply {
@@ -842,5 +1027,6 @@ class PokedexScreenView(
 
     private companion object {
         const val PAGE_SIZE = 60
+        val BST_STEPS = listOf(0, 300, 400, 500, 600)
     }
 }

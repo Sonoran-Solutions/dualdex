@@ -16,6 +16,8 @@ object DisplayLayoutPolicy {
     const val HUD_2ROW_MIN_DP = 180
     const val CHROME_COMPACT_MAX_WIDTH_DP = 420
     const val CHROME_COMPACT_MAX_HEIGHT_DP = 440
+    const val TABLETOP_COLUMN_MAX_DP = 180
+    private const val TABLETOP_COLUMN_FRACTION = 0.3f
 
     /** SD-1: the monitor role applies only to removable displays. */
     fun resolveTopology(
@@ -30,6 +32,15 @@ object DisplayLayoutPolicy {
     }
 
     fun resolve(input: AdaptiveLayoutInput): ResolvedAdaptiveLayout = Solver(input).resolve()
+
+    /**
+     * The glance HUD's band between the two control columns of a tabletop [deck]. The touch engine
+     * calls this too, so the columns it fills are exactly the ones left free here.
+     */
+    internal fun tabletopHudRect(deck: RectPx, maxColumnPx: Int): RectPx {
+        val column = minOf(maxColumnPx, (deck.width * TABLETOP_COLUMN_FRACTION).roundToInt())
+        return deck.copy(left = deck.left + column, right = deck.right - column)
+    }
 
     /**
      * Preset feasibility shares [Solver]'s hinge/rail math, so the picker can only offer a preset
@@ -190,8 +201,7 @@ object DisplayLayoutPolicy {
             if (!input.touch.reservesPortraitDeckSpace) return layout(game, DOCKED_BOTTOM, lower)
 
             val deck = controls.clippedTo(lower)
-            val cluster = minOf(px(180), (deck.width * 0.3f).roundToInt())
-            val center = deck.copy(left = deck.left + cluster, right = deck.right - cluster)
+            val center = tabletopHudRect(deck, px(TABLETOP_COLUMN_MAX_DP))
             return layout(
                 game, MODAL_FULL_SHEET, safe, hudMode(center.height), center,
                 TABLETOP_SPLIT_DECK, deck

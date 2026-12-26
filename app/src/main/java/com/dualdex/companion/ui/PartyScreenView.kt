@@ -20,15 +20,17 @@ import com.dualdex.nuzlocke.monIdentityKey
 import com.dualdex.pokemon.DeclaredAbility
 import com.dualdex.pokemon.GameDataPack
 import com.dualdex.pokemon.ItemDatabase
+import com.dualdex.pokemon.gen12.Gen12GameSystem
 import com.dualdex.pokemon.unbound.UnboundDataPack
 import com.dualdex.romhack.RomCompatibilityMessages
 import com.dualdex.romhack.RuntimeRomTrust
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
+import com.dualdex.pokemon.RuntimeRomDataPack
 import com.dualdex.pokemon.TypeChart
 import com.dualdex.pokemon.NatureTable
-import com.dualdex.pokemon.resolveMove
 import com.dualdex.pokemon.resolveSpeciesByRomSpeciesId
+import com.dualdex.sprites.GbaRomIconExtractor
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,20 +49,22 @@ import kotlinx.coroutines.launch
 class PartyScreenView(
     context: Context,
     private val viewModel: CompanionViewModel
-) : LinearLayout(context) {
+) : LinearLayout(context), CompanionBackHandler {
 
-    private data class StatHolder(val value: TextView, val detail: TextView)
+    private data class StatHolder(val cell: View, val value: TextView, val detail: TextView)
 
     private data class MoveHolder(
         val row: LinearLayout,
         val name: TextView,
         val typeContainer: LinearLayout,
         val meta: TextView,
-        var moveId: Int = -1
+        var moveId: Int = -1,
+        var type: PokemonType? = null
     )
 
     private data class DetailHolder(
         val pid: Long,
+        val isEgg: Boolean,
         var species: Int,
         val title: TextView,
         val identitySuffix: TextView,
@@ -73,6 +77,7 @@ class PartyScreenView(
         val hpLabel: TextView,
         val hpMeter: PixelHpBarView,
         val expLabel: TextView,
+        val metaCard: View,
         val nature: TextView,
         val heldItem: TextView,
         val ability: TextView,
@@ -97,6 +102,7 @@ class PartyScreenView(
     private val partyContent = LinearLayout(context).apply { orientation = VERTICAL }
     private val pcBoxes = PcBoxScreenView(context, viewModel).apply { visibility = View.GONE }
     private var showPcBoxes = false
+    private val modeControl: DualDexSegmentedControl
     private val nuzlockeContainer: LinearLayout
     private val nuzlockeToggleBtn: TextView
     private val nuzlockeAreaPill: TextView
@@ -114,6 +120,7 @@ class PartyScreenView(
     private val nuzlockeEncountersList: LinearLayout
     private val nuzlockeGraveyardHeader: TextView
     private val nuzlockeGraveyardList: LinearLayout
+    private val teamSynergyCard = TeamSynergyCard(context)
     private val detailContainer: LinearLayout
     private var detailHolder: DetailHolder? = null
     private var lastDetailEmptyKey: String? = null
@@ -126,6 +133,27 @@ class PartyScreenView(
     private var detailPage = 0
     private var viewScope: CoroutineScope? = null
 
+    override val hasBackStep: Boolean get() = showPcBoxes
+
+    /** PC box detail → box grid → party. */
+    override fun stepBack() {
+        if (pcBoxes.hasBackStep) {
+            pcBoxes.stepBack()
+        } else {
+            modeControl.setSelectedIndex(0)
+            showPcBoxes(false)
+            modeControl.getChildAt(0).requestFocus()
+        }
+    }
+
+    private fun showPcBoxes(show: Boolean) {
+        if (show == showPcBoxes) return
+        showPcBoxes = show
+        partyContent.visibility = if (show) View.GONE else View.VISIBLE
+        pcBoxes.visibility = if (show) View.VISIBLE else View.GONE
+        if (show) pcBoxes.open()
+    }
+
     init {
         orientation = VERTICAL
         setBackgroundColor(DualDexTheme.Color.background)
@@ -136,16 +164,11 @@ class PartyScreenView(
             .getOrNull()
             ?.let { dir -> viewModel.attachNuzlockeStore(NuzlockeStore(File(dir, "nuzlocke"))) }
 
+        modeControl = DualDexComponents.segmentedControl(context, listOf("Party", "PC Boxes")) { index ->
+            showPcBoxes(index == 1)
+        }
         addView(
-            DualDexComponents.segmentedControl(context, listOf("Party", "PC Boxes")) { index ->
-                val show = index == 1
-                if (show != showPcBoxes) {
-                    showPcBoxes = show
-                    partyContent.visibility = if (show) View.GONE else View.VISIBLE
-                    pcBoxes.visibility = if (show) View.VISIBLE else View.GONE
-                    if (show) pcBoxes.open()
-                }
-            },
+            modeControl,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 setMargins(pad, pad, pad, tight)
             }
@@ -277,6 +300,9 @@ class PartyScreenView(
             addView(nuzlockeCapIncBtn)
         })
         controlsRow.addView(nuzlockeResetBtn)
+        controlsRow.addView(
+            buildNuzlockePill(context, "Export Run Summary") { ChronicleExportDialog.open(this, viewModel) }
+        )
         nuzlockePanel.addView(controlsRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
 
         nuzlockeResetConfirmRow = DualDexComponents.pixelCard(context, elevated = true).apply {
@@ -329,6 +355,10 @@ class PartyScreenView(
             bottomMargin = pad
         })
 
+        scrollContent.addView(teamSynergyCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = pad
+        })
+
         detailContainer = LinearLayout(context).apply {
             orientation = VERTICAL
         }
@@ -359,6 +389,7 @@ class PartyScreenView(
         viewScope = CoroutineScope(Dispatchers.Main + SupervisorJob()).also { scope ->
             scope.launch { viewModel.playerParty.collectLatest { refreshUI() } }
             scope.launch { viewModel.selectedMemberIndex.collectLatest { refreshUI() } }
+            scope.launch { viewModel.challengeSettings.collectLatest { refreshUI() } }
             scope.launch {
                 viewModel.runtimeRomTrust.collectLatest {
                     refreshUI()
@@ -370,6 +401,7 @@ class PartyScreenView(
             scope.launch { viewModel.nuzlockePersistenceError.collectLatest { updateNuzlockeStrip() } }
             scope.launch { viewModel.playerLocation.collectLatest { updateNuzlockeStrip() } }
             scope.launch { viewModel.resolvedLocation.collectLatest { updateNuzlockeStrip() } }
+            scope.launch { viewModel.runtimeIconCache.revision.collectLatest { refreshUI() } }
             scope.launch { viewModel.isInBattle.collectLatest { refreshUI() } }
             scope.launch {
                 viewModel.activePlayerBattlerIndex.collectLatest { activeIndex ->
@@ -396,6 +428,7 @@ class PartyScreenView(
         val activeLeadIdx = resolveActiveLeadIndex(party)
         updateSlots(render, party, selected, activeLeadIdx)
         updateNuzlockeStrip(render)
+        teamSynergyCard.bind(party, render.visual, viewModel.challengeSettings.value)
         updateDetail(render, party, selected, activeLeadIdx)
     }
 
@@ -423,28 +456,26 @@ class PartyScreenView(
                 val knownSpecies = if (mon.species > 0) pack.getSpeciesByRomSpeciesId(mon.species) else null
                 val species = knownSpecies ?: pack.resolveSpeciesByRomSpeciesId(mon.species)
                 val monKey = monIdentityKey(mon)
-                slot.bind(
-                    PartySlotState(
-                        name = mon.nickname.ifBlank { species.name.ifBlank { "#${mon.species}" } },
-                        level = mon.level,
-                        currentHp = mon.currentHp,
-                        maxHp = mon.maxHp,
-                        status = PartySlotModel.statusLabel(mon),
-                        gender = PartySlotModel.gender(mon.pid, species.genderRatio),
-                        shiny = mon.isShiny,
-                        isEgg = mon.isEgg,
-                        selected = index == selectedIdx,
-                        isFallenNuzlocke = monKey.isNotEmpty() && monKey in fallenKeys,
-                        isActiveLead = index == activeLeadIdx,
-                    )
+                val slotState = PartySlotState(
+                    name = mon.nickname.ifBlank { species.name.ifBlank { "#${mon.species}" } },
+                    level = mon.level,
+                    currentHp = mon.currentHp,
+                    maxHp = mon.maxHp,
+                    status = PartySlotModel.statusLabel(mon),
+                    gender = PartySlotModel.gender(mon.pid, species.genderRatio),
+                    shiny = mon.isShiny,
+                    isEgg = mon.isEgg,
+                    selected = index == selectedIdx,
+                    isFallenNuzlocke = monKey.isNotEmpty() && monKey in fallenKeys,
+                    isActiveLead = index == activeLeadIdx,
                 )
-                val icon = if (knownSpecies != null && !mon.isEgg) {
-                    viewModel.romIconCache.getIcon(
+                slot.bind(slotState)
+                // Null (egg, fainted, unverified ROM, no table, corrupt data, still loading) draws the Poké Ball.
+                val icon = if (knownSpecies != null && PartySlotModel.mayShowIcon(slotState)) {
+                    viewModel.runtimeIconCache.get(
                         romSha256 = romSha,
                         speciesId = mon.species,
-                        primaryType = knownSpecies.type1,
-                        secondaryType = knownSpecies.type2,
-                        expectedBindingGeneration = visual.iconBindingGeneration
+                        formId = GbaRomIconExtractor.formFor(mon.species, mon.pid)
                     )
                 } else {
                     null
@@ -730,11 +761,20 @@ class PartyScreenView(
         val isActiveLead = selectedIdx == activeLeadIdx
         val holder = detailHolder
         val iconGen = render.visual.iconBindingGeneration
-        if (holder == null || holder.pid != mon.pid || holder.pack !== pack || holder.iconBindingGeneration != iconGen) {
+        if (holder == null || holder.pid != mon.pid || holder.isEgg != mon.isEgg || holder.pack !== pack || holder.iconBindingGeneration != iconGen) {
             detailHolder = createDetail(mon, gameId, pack, iconGen, isActiveLead)
         } else {
             bindDetail(holder, mon, gameId, pack, isActiveLead)
         }
+    }
+
+    /** Reads the selection at tap time; the detail panel outlives individual polling updates. */
+    private fun openTrainingSheet() {
+        val render = viewModel.partyRenderSnapshot()
+        if (render.party.isEmpty()) return
+        val mon = render.party[render.selectedMemberIndex.coerceIn(render.party.indices)]
+        val pack = render.visual.pack
+        TrainingSpeedDialog.open(this, mon, pack, render.activeGameId) { itemId -> trainingItemName(itemId, render.activeGameId, pack) }
     }
 
     private fun createDetail(
@@ -863,6 +903,15 @@ class PartyScreenView(
             bottomMargin = gap
         })
 
+        if (!mon.isEgg) {
+            detailContainer.addView(
+                DualDexComponents.secondaryButton(context, "Training & Speed", ::openTrainingSheet).apply {
+                    contentDescription = "Training and Speed: EVs, evolution and Speed tiers for this Pokémon"
+                },
+                LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = gap }
+            )
+        }
+
         // Pages.
         val statusPage = LinearLayout(context).apply { orientation = VERTICAL }
         val movesPage = LinearLayout(context).apply { orientation = VERTICAL }
@@ -914,7 +963,8 @@ class PartyScreenView(
         })
 
         val statHolders = ArrayList<StatHolder>(6)
-        val statLabels = listOf("HP", "ATK", "DEF", "SPA", "SPD", "SPE")
+        // A holder is rebuilt whenever the data pack changes, so the labels can be fixed here.
+        val statLabels = PartySlotModel.statCells(mon, pack.generation).map { it?.label.orEmpty() }
         repeat(2) { rowIndex ->
             val row = LinearLayout(context).apply { orientation = HORIZONTAL }
             repeat(3) { columnIndex ->
@@ -943,7 +993,7 @@ class PartyScreenView(
                 row.addView(cell, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
                     if (columnIndex < 2) marginEnd = tight
                 })
-                statHolders += StatHolder(value, detail)
+                statHolders += StatHolder(cell, value, detail)
             }
             statusPage.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = tight
@@ -995,8 +1045,8 @@ class PartyScreenView(
         }
 
         return DetailHolder(
-            mon.pid, mon.species, title, identitySuffix, leadPill, statusPill, level, speciesLabel,
-            typeRow, badgesRow, hpLabel, hpMeter, expLabel, nature, heldItem, ability,
+            mon.pid, mon.isEgg, mon.species, title, identitySuffix, leadPill, statusPill, level, speciesLabel,
+            typeRow, badgesRow, hpLabel, hpMeter, expLabel, metaCard, nature, heldItem, ability,
             statHolders, evTotal, moveHolders, defenseContent, pack, iconBindingGeneration
         ).also { bindDetail(it, mon, gameId, pack, isActiveLead, forceTypes = true) }
     }
@@ -1046,12 +1096,11 @@ class PartyScreenView(
 
         // Same band authority as the pixel slot (Gen 3 quantised), not the raw-ratio colour.
         val hpColor = PartySlotModel.hpColor(mon.currentHp, mon.maxHp)
-        holder.hpLabel.text = "${mon.currentHp}/${mon.maxHp}"
-        holder.hpLabel.contentDescription = when {
-            mon.isEgg -> "No HP, Egg"
-            mon.maxHp <= 0 -> "HP unavailable"
-            else -> "HP ${mon.currentHp} of ${mon.maxHp}"
-        }
+        holder.hpLabel.text = SemanticBadges.hpText(
+            mon.currentHp, mon.maxHp, PartySlotModel.hpSeverity(mon.currentHp, mon.maxHp)
+        )
+        holder.hpLabel.contentDescription =
+            if (mon.isEgg) "No HP, Egg" else AccessibilityHelpers.hpDescription(mon.currentHp, mon.maxHp)
         holder.hpLabel.setTextColor(hpColor)
         holder.hpMeter.setHp(mon.currentHp, mon.maxHp)
         holder.expLabel.text = if (mon.isEgg) "" else "EXP ${formatExp(mon.experience)}"
@@ -1070,15 +1119,25 @@ class PartyScreenView(
             "Held item  ${item.name}"
         }
         holder.ability.text = "Declared ability  ${resolveAbilityLabel(mon, knownSpecies, pack)}"
-
-        val values = listOf(mon.maxHp, mon.attack, mon.defense, mon.spAttack, mon.spDefense, mon.speed)
-        val ivs = listOf(mon.hpIv, mon.attackIv, mon.defenseIv, mon.spAttackIv, mon.spDefenseIv, mon.speedIv)
-        val evs = listOf(mon.hpEv, mon.attackEv, mon.defenseEv, mon.spAttackEv, mon.spDefenseEv, mon.speedEv)
-        holder.stats.forEachIndexed { index, stat ->
-            stat.value.text = values[index].toString()
-            stat.detail.text = if (mon.ivsEvsKnown) "IV ${ivs[index]} · EV ${evs[index]}" else "IV — · EV —"
+        if (pack.generation <= 2) {
+            // No natures or abilities in these games, and no held items in Gen 1.
+            holder.nature.text = PartySlotModel.hiddenPowerLabel(mon, pack.generation).orEmpty()
+            holder.heldItem.text = PartySlotModel.gbHeldItemLabel(
+                mon, pack.generation, Gen12GameSystem.forProfile(viewModel.activeProfile.value)?.itemVariant
+            ).orEmpty()
+            holder.ability.visibility = View.GONE
+            holder.metaCard.visibility = if (pack.generation == 1) View.GONE else View.VISIBLE
         }
-        holder.evTotal.text = if (mon.ivsEvsKnown) "EV total  ${mon.totalEvs} / 510" else "EV total  Unavailable"
+
+        val statCells = PartySlotModel.statCells(mon, pack.generation)
+        holder.stats.forEachIndexed { index, stat ->
+            val cell = statCells[index]
+            // INVISIBLE keeps the remaining cells aligned in the 3x2 grid.
+            stat.cell.visibility = if (cell == null) View.INVISIBLE else View.VISIBLE
+            stat.value.text = cell?.value.orEmpty()
+            stat.detail.text = cell?.detail.orEmpty()
+        }
+        holder.evTotal.text = PartySlotModel.statFooter(mon, pack.generation)
 
         holder.moves.forEachIndexed { index, moveHolder ->
             val moveId = mon.moves.getOrNull(index) ?: 0
@@ -1087,16 +1146,17 @@ class PartyScreenView(
                 moveHolder.moveId = moveId
                 return@forEachIndexed
             }
-            val move = pack.resolveMove(moveId)
+            val move = PartySlotModel.moveOf(mon, moveId, pack)
             val pwrText = move.powerDisplay
             val accText = if (move.accuracy > 0) "${move.accuracy}%" else "—"
             val ppMax = if (move.pp > 0) move.pp.toString() else "—"
             moveHolder.row.visibility = View.VISIBLE
             moveHolder.name.text = move.name
             moveHolder.meta.text = "PP ${mon.pp.getOrNull(index) ?: 0}/$ppMax · Pwr $pwrText · Acc $accText"
-            // Only rebuild the type badge when the move itself changes, not on every poll.
-            if (moveHolder.moveId != moveId) {
+            // Only rebuild the type badge when the move or its type changes, not on every poll.
+            if (moveHolder.moveId != moveId || moveHolder.type != move.type) {
                 moveHolder.moveId = moveId
+                moveHolder.type = move.type
                 moveHolder.typeContainer.removeAllViews()
                 moveHolder.typeContainer.addView(DualDexComponents.typeBadge(context, move.type))
             }
@@ -1317,3 +1377,11 @@ internal fun resolveHeldItem(itemId: Int, gameId: Int, pack: GameDataPack): Item
     pack === UnboundDataPack || itemId <= 0 -> UnboundDataPack.getItem(itemId)
     else -> ItemDatabase.ItemInfo(itemId, "Item #$itemId")
 }
+
+/**
+ * Item name for the training sheet's Everstone and evolution-item checks. Gen III packs always use the
+ * Gen III item table, because [usesExpansionItems] does not list LeafGreen, Ruby or Sapphire.
+ */
+internal fun trainingItemName(itemId: Int, gameId: Int, pack: GameDataPack): String =
+    (pack as? RuntimeRomDataPack)?.getItemName(itemId)
+        ?: if (pack.generation == 3) ItemDatabase.get(itemId).name else resolveHeldItem(itemId, gameId, pack).name

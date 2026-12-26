@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DualDex Champions</string>
+    <string name="calculator_heading">Damage calculator</string>
+    <string name="calculator_checking">Checking…</string>
+    <string name="calculator_ready">Ready. Sample: %1$s</string>
+    <string name="calculator_unavailable">Unavailable: %1$s</string>
+    <string name="notices_heading">Third-party notices</string>
+    <string name="notices_unavailable">The notices could not be loaded.</string>
+</resources>

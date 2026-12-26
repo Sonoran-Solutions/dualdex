@@ -1,17 +1,23 @@
 package com.dualdex.battle
 
+import com.dualdex.calculator.CalcAuthorizedExecution
+import com.dualdex.calculator.CalcCapabilityVerdict
 import com.dualdex.calculator.CalcFieldInput
 import com.dualdex.calculator.CalcCapabilityPolicy
 import com.dualdex.calculator.CalcGameTypes
 import com.dualdex.calculator.CalcLimitation
 import com.dualdex.calculator.CalcMoveInput
 import com.dualdex.calculator.CalcPokemonInput
+import com.dualdex.calculator.CalcRequestBoundary
+import com.dualdex.calculator.CalcRequestOutcome
 import com.dualdex.calculator.CalcRuleset
 import com.dualdex.calculator.CalcSupport
 import com.dualdex.calculator.HnsAbilityRequestDecision
 import com.dualdex.calculator.DamageCalculationRequest
 import com.dualdex.calculator.DamageCalculationResponse
 import com.dualdex.calculator.DamageCalculator
+import com.dualdex.calculator.Gen12CalcInputs
+import com.dualdex.calculator.Gen12LiveOperands
 import com.dualdex.calculator.SideConditions
 import com.dualdex.calculator.StatBlock
 import com.dualdex.pokemon.GameDataPack
@@ -24,8 +30,11 @@ import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.SpeciesDatabase
 import com.dualdex.pokemon.TypeChart
+import com.dualdex.pokemon.gen12.Gen12LiveBattle
+import com.dualdex.pokemon.gen12.Gen2HiddenPower
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.romhack.RuntimeRomTrust
+import com.dualdex.tactics.KoClaims
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -44,21 +53,6 @@ enum class DamageConfidence(val displayName: String) {
     VERIFIED("Verified"),
     ESTIMATE("Estimate"),
     UNAVAILABLE("Damage unavailable for this ROM/profile")
-}
-
-/** Presence answers whether a plausible live battle participant is observed; it is not a menu state. */
-enum class BattlePresence {
-    NOT_OBSERVED,
-    OBSERVED,
-    UNKNOWN;
-
-    companion object {
-        fun fromNativeCode(code: Int): BattlePresence = when (code) {
-            0 -> NOT_OBSERVED
-            1 -> OBSERVED
-            else -> UNKNOWN
-        }
-    }
 }
 
 /**
@@ -139,17 +133,23 @@ class BattlePresenceStabilizer(private val requiredConsecutiveSamples: Int = 2) 
     private var observedSamples = 0
     private var absentSamples = 0
 
+    /** What [update] would return for [presence], without recording the sample. */
+    fun preview(presence: BattlePresence): Boolean = when (presence) {
+        BattlePresence.OBSERVED -> stable || observedSamples + 1 >= requiredConsecutiveSamples
+        BattlePresence.NOT_OBSERVED -> stable && absentSamples + 1 < requiredConsecutiveSamples
+        BattlePresence.UNKNOWN -> stable
+    }
+
     fun update(presence: BattlePresence): Boolean {
+        stable = preview(presence)
         when (presence) {
             BattlePresence.OBSERVED -> {
                 observedSamples++
                 absentSamples = 0
-                if (observedSamples >= requiredConsecutiveSamples) stable = true
             }
             BattlePresence.NOT_OBSERVED -> {
                 absentSamples++
                 observedSamples = 0
-                if (absentSamples >= requiredConsecutiveSamples) stable = false
             }
             BattlePresence.UNKNOWN -> {
                 observedSamples = 0
@@ -200,12 +200,17 @@ data class StatStages(
         spd = spd
     )
 
-    fun activeStageChips(): List<Pair<String, Int>> {
+    /** Gen 1 has one Special stat, stored here in both Special fields, so it gets a single chip. */
+    fun activeStageChips(generation: Int = 3): List<Pair<String, Int>> {
         val list = mutableListOf<Pair<String, Int>>()
         if (atk != 0) list += "Atk" to atk
         if (def != 0) list += "Def" to def
-        if (spa != 0) list += "SpA" to spa
-        if (spd != 0) list += "SpD" to spd
+        if (generation == 1) {
+            if (spa != 0) list += "Spc" to spa
+        } else {
+            if (spa != 0) list += "SpA" to spa
+            if (spd != 0) list += "SpD" to spd
+        }
         if (spe != 0) list += "Spe" to spe
         if (acc != 0) list += "Acc" to acc
         if (eva != 0) list += "Eva" to eva
@@ -213,6 +218,17 @@ data class StatStages(
     }
 
     companion object {
+        /**
+         * Names of the seven stage rows (attack, defense, speed, both specials, accuracy, evasion). The
+         * fifth is null in Gen 1, whose one Special is already the fourth.
+         */
+        fun rowNames(generation: Int): List<String?> = listOf(
+            "Attack", "Defense", "Speed",
+            if (generation == 1) "Special" else "Sp. Atk",
+            if (generation == 1) null else "Sp. Def",
+            "Accuracy", "Evasion"
+        )
+
         fun formatStage(stage: Int?): String = when {
             stage == null -> "?"
             stage > 0 -> "+$stage"
@@ -296,6 +312,34 @@ data class SpeedComparison(
         }
 
     companion object {
+        /**
+         * Compares two active battlers. Gen 1/2 battle structs hold the speed the game compares,
+         * with stages and paralysis already applied, so neither is applied to it again.
+         */
+        fun ofBattlers(
+            player: ParsedPokemon,
+            playerStages: StatStages?,
+            enemy: ParsedPokemon,
+            enemyStages: StatStages?,
+            dataPack: GameDataPack,
+            playerTailwind: Boolean = false,
+            enemyTailwind: Boolean = false
+        ): SpeedComparison {
+            val isFinal = dataPack.generation <= 2
+            fun stages(observed: StatStages?) = if (isFinal) observed?.let { StatStages() } else observed
+            fun paralyzed(mon: ParsedPokemon) = !isFinal && (mon.statusCondition and (1L shl 6)) != 0L
+            return calculate(
+                playerBaseSpeed = player.speed,
+                playerStages = stages(playerStages),
+                playerParalyzed = paralyzed(player),
+                playerTailwind = playerTailwind,
+                enemyBaseSpeed = enemy.speed,
+                enemyStages = stages(enemyStages),
+                enemyParalyzed = paralyzed(enemy),
+                enemyTailwind = enemyTailwind
+            )
+        }
+
         fun calculate(
             playerBaseSpeed: Int,
             playerStages: StatStages? = StatStages(),
@@ -574,7 +618,9 @@ object MoveEffectiveness {
         defender: ParsedPokemon?,
         profile: RomHackProfile,
         runtimeTrust: com.dualdex.romhack.RuntimeRomTrust? = null,
-        dataPack: GameDataPack = GameDataPackRegistry.getForProfile(profile.engine, profile.hasPhysSpecSplit, profile.gameDataPackId)
+        dataPack: GameDataPack = GameDataPackRegistry.getForProfile(profile.engine, profile.hasPhysSpecSplit, profile.gameDataPackId),
+        /** The type [moveId] has for its user when that is not its listed type. */
+        moveType: PokemonType? = null
     ): Pair<EffectivenessLabel?, DataConfidence> {
         if (moveId <= 0 || (if (profile.gameDataPackId.equals("unbound_exact", true))
                 dataPack.getMove(moveId) == null else !MoveDatabase.isKnown(moveId))) {
@@ -591,8 +637,7 @@ object MoveEffectiveness {
             return null to DataConfidence.UNAVAILABLE
         }
         val pack = dataPack
-        val moveInfo = MoveDatabase.get(moveId, pack)
-        val label = confidence(moveInfo.type, defT1, defT2, profile.steelResistsGhostDark, pack)
+        val label = confidence(moveType ?: MoveDatabase.get(moveId, pack).type, defT1, defT2, profile.steelResistsGhostDark, pack)
         val resolvedDefender = pack.getSpeciesByRomSpeciesId(defender.species)
         val defenderAuthorityId = resolvedDefender?.id ?: defender.species
         val defenderDataAuthoritative = profile.customSpecies.containsKey(defender.species) ||
@@ -630,13 +675,18 @@ object MoveEffectiveness {
         dataPack: GameDataPack = GameDataPackRegistry.getForProfile(profile.engine, profile.hasPhysSpecSplit, profile.gameDataPackId)
     ): Pair<PokemonType?, PokemonType?> {
         if (defender == null || defender.isEmpty || !defender.isValid) return null to null
-        val customOverride = profile.customSpecies[defender.species]
+        return speciesTypesOf(defender.species, profile, dataPack)
+    }
+
+    /** Listed typing of one ROM species id; both null when it is not known for this ROM. */
+    fun speciesTypesOf(romSpeciesId: Int, profile: RomHackProfile, dataPack: GameDataPack): Pair<PokemonType?, PokemonType?> {
+        val customOverride = profile.customSpecies[romSpeciesId]
         if (customOverride != null) {
             val t1 = PokemonType.fromString(customOverride.type1)
             val t2 = PokemonType.fromString(customOverride.type2)?.takeIf { it != t1 }
             return t1 to t2
         }
-        val species = dataPack.getSpeciesByRomSpeciesId(defender.species) ?: return null to null
+        val species = dataPack.getSpeciesByRomSpeciesId(romSpeciesId) ?: return null to null
         val t1 = species.type1
         val t2 = species.type2?.takeIf { it != t1 }
         return t1 to t2
@@ -665,6 +715,8 @@ data class MovePresentation(
     val minDamage: Int,
     val maxDamage: Int,
     val damageRange: List<Int>,
+    /** Every damage roll with its multiplicity; empty when no exact single-hit distribution exists. */
+    val damageRolls: List<Int> = emptyList(),
     val koChanceText: String,
     val damageScope: String? = null,
     val isKnown: Boolean = true,
@@ -681,12 +733,18 @@ data class MovePresentation(
     /** Short human-readable reason shown after the generic unavailable label when available. */
     val damageUnavailableReason: String? = null,
     val calculatorSupport: CalcSupport? = null,
-    val variablePowerDescription: String? = null
+    val variablePowerDescription: String? = null,
+    /** A party move listed for a transformed battler whose copied moves were not read: never selectable. */
+    val isCurrentMoveUnread: Boolean = false
 ) {
     val isStatMove: Boolean get() = category == MoveCategory.STATUS
     val hasDamage: Boolean get() = damageConfidence == DamageConfidence.VERIFIED && maxDamage > 0
     val effectivenessVerified: Boolean get() = effectivenessConfidence == DataConfidence.VERIFIED
     val damageVerified: Boolean get() = damageConfidence == DamageConfidence.VERIFIED
+
+    /** What a Gen 1/2 estimate leaves out; null when nothing, or when there is no estimate. */
+    val damageCaveat: String?
+        get() = Gen12CalcInputs.caveatText(damageLimitations).takeIf { damageConfidence == DamageConfidence.ESTIMATE }
 
     /**
      * The compact unavailable text for the move card: one line for a single blocker (plus the observed
@@ -890,17 +948,13 @@ object ParticipantSummaryBuilder {
             types = emptyList()
         }
 
-        val stats = listOf(
-            "HP" to mon.maxHp,
-            "Atk" to mon.attack,
-            "Def" to mon.defense,
-            "SpA" to mon.spAttack,
-            "SpD" to mon.spDefense,
-            "Spe" to mon.speed
-        )
+        val stats = listOf("HP" to mon.maxHp, "Atk" to mon.attack, "Def" to mon.defense) +
+            (if (pack.generation == 1) listOf("Spc" to mon.spAttack)
+            else listOf("SpA" to mon.spAttack, "SpD" to mon.spDefense)) +
+            ("Spe" to mon.speed)
         val moves = mon.moves.toList().map { id ->
             if (id > 0) {
-                if (profile.gameDataPackId.equals("unbound_exact", true)) {
+                if (profile.gameDataPackId.equals("unbound_exact", true) || pack.generation <= 2) {
                     pack.getMove(id)?.name ?: "Unknown Move (#$id)"
                 } else if (MoveDatabase.isKnown(id)) MoveDatabase.get(id).name else "Unknown Move (#$id)"
             } else {
@@ -914,7 +968,7 @@ object ParticipantSummaryBuilder {
         }
 
         val isParalyzed = (mon.statusCondition and (1L shl 6)) != 0L
-        val effSpeed = statStages?.let {
+        val effSpeed = if (pack.generation <= 2) mon.speed.takeIf { statStages != null } else statStages?.let {
             val speed = (mon.speed * StatStages.statMultiplier(it.spe)).toInt()
             if (isParalyzed) (speed * 0.25).toInt().coerceAtLeast(1) else speed
         }
@@ -945,6 +999,46 @@ object ParticipantSummaryBuilder {
 
 object BattlePresentationBuilder {
 
+    /**
+     * Every current move slot of the active [attacker], as the Battle tab and the glance HUD both
+     * show it. When Transform replaced moves that were not read, the party moves are only listed:
+     * without a target they get no damage, effectiveness or KO claim, and they cannot be selected.
+     */
+    fun buildMoveSlots(
+        attacker: ParsedPokemon,
+        defender: ParsedPokemon?,
+        profile: RomHackProfile,
+        runtimeTrust: RuntimeRomTrust?,
+        calculator: BattleDamageCalculator,
+        attackerStages: StatStages?,
+        defenderStages: StatStages?,
+        context: BattleHnsCalculationContext,
+        dataPack: GameDataPack,
+        gen12Battle: Gen12LiveBattle? = null,
+        foeItem: FoeItemIntel? = null
+    ): List<MovePresentation?> {
+        val remainingPp = PartyMovePp.ofActiveBattler(attacker, context)
+        val unread = PartyMovePp.areCurrentMovesUnread(context)
+        val target = defender.takeUnless { unread }
+        return MoveTileModels.bySourceSlot(PartyMovePp.currentMoves(attacker, context.livePlayerMoves)) { slot, moveId ->
+            build(
+                moveInfo = MoveDatabase.get(moveId, dataPack),
+                currentPp = remainingPp.getOrNull(slot),
+                attacker = attacker,
+                defender = target,
+                profile = profile,
+                runtimeTrust = runtimeTrust,
+                calculator = calculator,
+                attackerStages = attackerStages,
+                defenderStages = defenderStages,
+                hnsCalculationContext = context,
+                dataPack = dataPack,
+                gen12Battle = gen12Battle,
+                foeItem = foeItem
+            ).copy(isCurrentMoveUnread = unread)
+        }
+    }
+
     fun build(
         moveInfo: MoveInfo,
         currentPp: Int?,
@@ -958,13 +1052,19 @@ object BattlePresentationBuilder {
         weather: WeatherType = WeatherType.NONE,
         defenderSide: SideEffects = SideEffects(),
         hnsCalculationContext: BattleHnsCalculationContext? = null,
-        dataPack: GameDataPack = GameDataPackRegistry.getForProfile(profile.engine, profile.hasPhysSpecSplit, profile.gameDataPackId)
+        dataPack: GameDataPack = GameDataPackRegistry.getForProfile(profile.engine, profile.hasPhysSpecSplit, profile.gameDataPackId),
+        gen12Battle: Gen12LiveBattle? = null,
+        // Only a revealed foe item is assumed for estimates that use the party record.
+        foeItem: FoeItemIntel? = null
     ): MovePresentation {
         val pack = dataPack
-        val moveKnown = if (profile.gameDataPackId.equals("unbound_exact", true)) {
+        val moveKnown = if (profile.gameDataPackId.equals("unbound_exact", true) || pack.generation <= 2) {
             pack.getMove(moveInfo.id) != null
         } else MoveDatabase.isKnown(moveInfo.id)
-        val resolvedMoveInfo = if (moveKnown) MoveDatabase.get(moveInfo.id, pack) else moveInfo
+        val resolvedMoveInfo = if (moveKnown) {
+            Gen2HiddenPower.resolve(MoveDatabase.get(moveInfo.id, pack), attacker, pack.generation)
+        } else moveInfo
+        val hiddenPowerUnresolved = moveKnown && Gen2HiddenPower.isUnresolved(resolvedMoveInfo, pack.generation)
         val attackerLevel = attacker.level.coerceAtLeast(1)
         val defenderLevel = defender?.level ?: attackerLevel
 
@@ -983,7 +1083,11 @@ object BattlePresentationBuilder {
             null
         }
         val category = if (moveKnown) {
-            if (hnsDamage != null) hnsDamage.category else MoveEffectiveness.resolveMoveCategory(resolvedMoveInfo, profile)
+            when {
+                hnsDamage != null -> hnsDamage.category
+                hiddenPowerUnresolved -> null
+                else -> MoveEffectiveness.resolveMoveCategory(resolvedMoveInfo, profile)
+            }
         } else null
 
         val description = MovePresentationFactory.descriptionFor(
@@ -997,9 +1101,12 @@ object BattlePresentationBuilder {
         // Evaluate effectiveness
         val (effLabel, effConfidence) = if (moveKnown && hnsDamage != null) {
             hnsDamage.effectiveness to hnsDamage.effectivenessConfidence
-        } else if (moveKnown) {
-            MoveEffectiveness.evaluate(resolvedMoveInfo.id, category, defender, profile, runtimeTrust, pack)
+        } else if (moveKnown && !hiddenPowerUnresolved && gen12Battle?.enemyTypesAreSpeciesTypes != false) {
+            MoveEffectiveness.evaluate(
+                resolvedMoveInfo.id, category, defender, profile, runtimeTrust, pack, moveType = resolvedMoveInfo.type
+            )
         } else {
+            // A changed defender type or an unknown Hidden Power has no honest effectiveness.
             null to DataConfidence.UNAVAILABLE
         }
 
@@ -1009,8 +1116,10 @@ object BattlePresentationBuilder {
         var minDamage = 0
         var maxDamage = 0
         var range: List<Int> = emptyList()
+        var rolls: List<Int> = emptyList()
         var koChance = ""
         var damageScope: String? = null
+        var gen12Verdict: CalcCapabilityVerdict? = null
 
         val defenderSpeciesKnown = defender != null && !defender.isEmpty && defender.isValid &&
                 (profile.customSpecies.containsKey(defender.species) || SpeciesDatabase.isKnown(defender.species))
@@ -1031,12 +1140,31 @@ object BattlePresentationBuilder {
             minDamage = hnsDamage.minDamage
             maxDamage = hnsDamage.maxDamage
             range = hnsDamage.range
+            rolls = hnsDamage.damageRolls
             koChance = hnsDamage.koChanceText
             damageScope = hnsDamage.damageScope
+        } else if (gen12Battle != null && moveKnown && category != MoveCategory.STATUS) {
+            val outcome = gen12Outcome(gen12Battle, resolvedMoveInfo, attacker, defender, profile, runtimeTrust, pack, foeItem)
+            gen12Verdict = when (outcome) {
+                is CalcRequestOutcome.Ready -> outcome.verdict
+                is CalcRequestOutcome.Refused -> outcome.verdict
+                null -> null
+            }
+            if (outcome is CalcRequestOutcome.Ready) {
+                val response = CalcAuthorizedExecution.calculate(outcome.verdict) { calculator.calculate(it) }
+                if (response.success) {
+                    damageConfidence = DamageConfidence.ESTIMATE
+                    minDamage = response.minDamage
+                    maxDamage = response.maxDamage
+                    range = response.range
+                    rolls = response.exactRolls
+                    koChance = response.koChanceText
+                }
+            }
         } else if (canCalculate && attackerStages != null && defenderStages != null) {
             val request = buildDamageRequest(
                 attacker = attacker,
-                defender = defender,
+                defender = defender?.withRevealedItem(foeItem),
                 moveName = resolvedMoveInfo.name,
                 natureName = attacker.natureName,
                 profile = profile,
@@ -1047,7 +1175,7 @@ object BattlePresentationBuilder {
                 dataPack = pack
             )
             val response = calculator.calculate(request)
-            if (response.success && response.maxDamage > 0) {
+            if (response.success && response.maxDamage > 0 && !response.isPerHitOnly) {
                 // Live battle context omits abilities, weather and side effects.  A useful range
                 // is still an estimate, never an asserted final battle result.
                 damageConfidence = DamageConfidence.ESTIMATE
@@ -1055,6 +1183,7 @@ object BattlePresentationBuilder {
                 minDamage = response.minDamage
                 maxDamage = response.maxDamage
                 range = response.range
+                rolls = response.exactRolls
                 koChance = response.koChanceText
                 damageScope = response.damageScope
             }
@@ -1064,7 +1193,7 @@ object BattlePresentationBuilder {
             moveId = resolvedMoveInfo.id,
             name = if (moveKnown) resolvedMoveInfo.name else "Unknown Move (#${resolvedMoveInfo.id})",
             typeName = when {
-                !moveKnown -> MoveEffectiveness.UNAVAILABLE
+                !moveKnown || hiddenPowerUnresolved -> MoveEffectiveness.UNAVAILABLE
                 hnsDamage != null -> hnsDamage.moveType?.displayName ?: MoveEffectiveness.UNAVAILABLE
                 else -> resolvedMoveInfo.type.displayName
             },
@@ -1082,16 +1211,50 @@ object BattlePresentationBuilder {
             minDamage = minDamage,
             maxDamage = maxDamage,
             damageRange = range,
-            koChanceText = koChance,
+            damageRolls = rolls,
+            koChanceText = if (damageConfidence == DamageConfidence.UNAVAILABLE) koChance else KoClaims.text(
+                koChance, resolvedMoveInfo.name, resolvedMoveInfo.id, pack,
+                singleTurnScope = damageScope != null || repeatedStrike != null,
+                pp = currentPp
+            ),
             damageScope = damageScope,
             isKnown = moveKnown,
-            damageLimitations = hnsDamage?.limitations.orEmpty(),
+            damageLimitations = hnsDamage?.limitations ?: gen12Verdict?.limitations.orEmpty(),
             damageAbilityBlockers = hnsDamage?.abilityBlockers.orEmpty(),
             damageItemBlockers = hnsDamage?.itemBlockers.orEmpty(),
             damageBlockers = hnsDamage?.blockers.orEmpty(),
             damageIgnoredMechanics = hnsDamage?.ignoredMechanics.orEmpty(),
-            damageUnavailableReason = hnsDamage?.unavailableReason,
-            calculatorSupport = hnsDamage?.support
+            damageUnavailableReason = hnsDamage?.unavailableReason
+                ?: gen12Verdict?.blockingLimitations?.firstOrNull()?.let(CalcCapabilityVerdict::describe),
+            calculatorSupport = hnsDamage?.support ?: gen12Verdict?.support
+        )
+    }
+
+    /**
+     * Authorizes one move of an observed Game Boy battle. Null when the shown pair is not the pair in
+     * the battle structs; a battler that cannot be calculated with is refused with its reason.
+     */
+    private fun gen12Outcome(
+        battle: Gen12LiveBattle,
+        move: MoveInfo,
+        attacker: ParsedPokemon,
+        defender: ParsedPokemon?,
+        profile: RomHackProfile,
+        runtimeTrust: RuntimeRomTrust?,
+        pack: GameDataPack,
+        foeItem: FoeItemIntel?
+    ): CalcRequestOutcome? {
+        if (attacker != battle.player || defender != battle.enemy) return null
+        val visibleBattle = battle.copy(enemy = battle.enemy.withRevealedItem(foeItem))
+        return CalcRequestBoundary.build(
+            profile = profile,
+            trust = runtimeTrust,
+            attacker = Gen12LiveOperands.player(battle, pack) ?: return null,
+            defender = Gen12LiveOperands.enemy(visibleBattle, pack) ?: return null,
+            move = CalcMoveInput(name = move.name),
+            field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+            activeBattle = true,
+            battlePresence = BattlePresence.OBSERVED
         )
     }
 }
@@ -1170,16 +1333,13 @@ object FieldStatusBuilder {
         val conditionVerified = attacker != null && ParticipantSummaryBuilder.isMemoryVerified(attacker, runtimeTrust)
 
         val speedComp = if (attacker != null && defender != null && !attacker.isEmpty && !defender.isEmpty && attacker.isValid && defender.isValid) {
-            val pParalyzed = (attacker.statusCondition and (1L shl 6)) != 0L
-            val eParalyzed = (defender.statusCondition and (1L shl 6)) != 0L
-            SpeedComparison.calculate(
-                playerBaseSpeed = attacker.speed,
+            SpeedComparison.ofBattlers(
+                player = attacker,
                 playerStages = playerStages,
-                playerParalyzed = pParalyzed,
-                playerTailwind = playerSide.tailwind,
-                enemyBaseSpeed = defender.speed,
+                enemy = defender,
                 enemyStages = enemyStages,
-                enemyParalyzed = eParalyzed,
+                dataPack = dataPack,
+                playerTailwind = playerSide.tailwind,
                 enemyTailwind = enemySide.tailwind
             )
         } else null
@@ -1189,7 +1349,7 @@ object FieldStatusBuilder {
         if (moves != null) {
             for (id in moves) {
                 if (id <= 0) continue
-                val info = if (profile.gameDataPackId.equals("unbound_exact", true)) {
+                val info = if (profile.gameDataPackId.equals("unbound_exact", true) || dataPack.generation <= 2) {
                     dataPack.getMove(id)
                 } else MoveDatabase.get(id).takeIf { MoveDatabase.isKnown(id) }
                 if (info == null) {
@@ -1206,7 +1366,7 @@ object FieldStatusBuilder {
         val damageNotes = mutableListOf<String>()
         if (participant.isEmpty) damageNotes += "Attacker data unavailable"
         if (opponent.isEmpty) damageNotes += "Opponent data unavailable"
-        if (!profile.isSupportedVanillaGen3()) {
+        if (!profile.isSupportedVanillaGen3() && Gen12CalcInputs.rulesetFor(profile) == null) {
             damageNotes += "Damage calculations unavailable for ${profile.name} (custom/split mechanics)"
         }
 

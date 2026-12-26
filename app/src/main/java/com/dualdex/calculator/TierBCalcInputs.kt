@@ -7,11 +7,18 @@ import com.dualdex.pokemon.ReviewedCfruConfigs
 import com.dualdex.pokemon.RuntimeRomDataPack
 import com.dualdex.pokemon.SpeciesDatabase
 import com.dualdex.pokemon.SpeciesInfo
+import com.dualdex.pokemon.rowe.RoweDataPack
 import com.dualdex.romhack.RomHackProfile
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Validated ordinary-hit Singles operands for the Expansion Tier-B UQ4.12 addon bundle. */
+/**
+ * Validated Singles operands for the Expansion Tier-B UQ4.12 addon bundle.
+ *
+ * [extendedOperands] carries the opt-in operands of `expansion-tierb-entry.js` (move effect, terrain,
+ * grounding, non-burn status, ...) by their wire name. The engine validates every key and value and
+ * refuses a mechanic whose operands are missing.
+ */
 data class CalcExpansionTierBOperands internal constructor(
     internal val level: Int,
     internal val power: Int,
@@ -48,7 +55,8 @@ data class CalcExpansionTierBOperands internal constructor(
     internal val isPunch: Boolean = false,
     internal val isBite: Boolean = false,
     internal val isSheerForce: Boolean = false,
-    internal val isRecoil: Boolean = false
+    internal val isRecoil: Boolean = false,
+    internal val extendedOperands: Map<String, Any> = emptyMap()
 ) {
     internal fun toJson(): JSONObject {
         val expansion = JSONObject()
@@ -90,6 +98,7 @@ data class CalcExpansionTierBOperands internal constructor(
         if (defenderCanEvolve != null) {
             expansion.put("defenderCanEvolve", defenderCanEvolve)
         }
+        extendedOperands.forEach { (name, value) -> expansion.put(name, value) }
         return JSONObject()
             .put("typeSystem", TierBCalcInputs.EXPANSION_TYPE_SYSTEM)
             .put("field", JSONObject().put("gameType", CalcGameTypes.SINGLES))
@@ -107,8 +116,10 @@ data class CalcExpansionTierBOperands internal constructor(
  * - [CalcRuleset.EXPANSION_TIER_B] -> `expansion_tierb_calc_bundle.js` (`typeSystem = "expansion_tierb"`)
  * - [CalcRuleset.CFRU_TIER_B] -> `unbound_calc_bundle.js` (`typeSystem = "unbound_cfru"`)
  *
- * Refuses unverified ROMs, Doubles, Status moves, zero/unknown/variable power, missing species or
- * moves, custom-species profiles, and unmodeled modifiers/fields with zero silent coercion.
+ * Refuses unverified ROMs, Doubles, Status moves, moves outside the reviewed tables, missing species or
+ * moves, custom-species profiles, and unmodeled modifiers/fields with zero silent coercion. Expansion
+ * mechanics beyond the ordinary hit are admitted only when the request states every value they read;
+ * the CFRU rulesets stay limited to what `unbound-cfru.js` models.
  */
 internal object TierBCalcInputs {
     const val EXPANSION_TYPE_SYSTEM = "expansion_tierb"
@@ -120,6 +131,13 @@ internal object TierBCalcInputs {
     private const val FLAG_PUNCH = 2
     private const val FLAG_BITE = 4
     private const val FLAG_SHEER_FORCE = 8
+    private const val FLAG_SOUND = 16
+    private const val FLAG_PULSE = 32
+    private const val FLAG_SLICING = 64
+    private const val FLAG_BALLISTIC = 128
+    private const val FLAG_WIND = 256
+    private const val FLAG_PRIORITY = 512
+    private const val FLAG_RECOIL = 1024
 
     // unbound-cfru.js wire constants for CFRU_TIER_B (matching tools/calc-bundler/unbound-cfru.js).
     private const val CFRU_MOVE_FLAG_SHEER_FORCE = 1 shl 0
@@ -261,17 +279,239 @@ internal object TierBCalcInputs {
         "malignant chain" to 8
     )
 
-    private val expansionAbilitiesByLowercase: Map<String, String> = listOf(
-        "None",
-        "Huge Power", "Pure Power", "Hustle", "Guts",
-        "Blaze", "Torrent", "Overgrow", "Swarm",
-        "Technician", "Adaptability", "Tough Claws", "Iron Fist", "Strong Jaw",
-        "Sheer Force", "Reckless", "Sniper", "Tinted Lens",
-        "Thick Fat", "Filter", "Solid Rock", "Multiscale", "Fur Coat",
-        "Levitate", "Flash Fire", "Water Absorb", "Volt Absorb", "Sap Sipper",
-        "Lightning Rod", "Storm Drain", "Dry Skin",
-        "Sand Force", "Solar Power"
+    /**
+     * Move classes read by the extended abilities, for the ordinary moves above and keyed the same way
+     * (`src/data/moves_info.h`): 16 = sound, 32 = pulse, 64 = slicing, 128 = ballistic, 256 = wind,
+     * 512 = positive priority.
+     */
+    private val expansionMoveClassFlagsByName: Map<String, Int> = mapOf(
+        "accelerock" to 512, "acid spray" to 128, "aerial ace" to 64, "aeroblast" to 256,
+        "air cutter" to 320, "air slash" to 64, "aqua cutter" to 64, "aqua jet" to 512,
+        "aura sphere" to 160, "bleakwind storm" to 256, "blizzard" to 256, "boomburst" to 16,
+        "bug buzz" to 16, "bullet punch" to 512, "ceaseless edge" to 64, "chatter" to 16,
+        "clanging scales" to 16, "cross poison" to 64, "cut" to 64, "dark pulse" to 32,
+        "disarming voice" to 16, "dragon pulse" to 32, "eerie spell" to 16, "egg bomb" to 128,
+        "energy ball" to 128, "extreme speed" to 512, "fairy wind" to 256, "focus blast" to 128,
+        "heat wave" to 256, "hurricane" to 256, "hyper voice" to 16, "ice shard" to 512,
+        "icy wind" to 256, "jet punch" to 512, "kowtow cleave" to 64, "leaf blade" to 64,
+        "mach punch" to 512, "magnet bomb" to 128, "mist ball" to 128, "mud bomb" to 128,
+        "night slash" to 64, "octazooka" to 128, "ominous wind" to 256, "origin pulse" to 32,
+        "overdrive" to 16, "petal blizzard" to 256, "pollen puff" to 128, "psychic noise" to 16,
+        "psycho cut" to 64, "pyro ball" to 128, "quick attack" to 512, "razor leaf" to 64,
+        "razor shell" to 64, "relic song" to 16, "rock wrecker" to 128, "sandsear storm" to 256,
+        "searing shot" to 128, "seed bomb" to 128, "shadow ball" to 128, "shadow sneak" to 512,
+        "silver wind" to 256, "slash" to 64, "sludge bomb" to 128, "snarl" to 16,
+        "sparkling aria" to 16, "springtide storm" to 256, "stone axe" to 64, "syrup bomb" to 128,
+        "torch song" to 16, "vacuum wave" to 512, "water pulse" to 32, "wildbolt storm" to 256,
+        "x-scissor" to 64, "zap cannon" to 128
+    )
+
+    /**
+     * A move whose damage depends on more than its listed power, type, and category, or that this
+     * table admits only when both participants' abilities are stated.
+     *
+     * [effect] and [multiHit] are the `moveEffect` / `multiHit` wire values of
+     * `expansion-tierb-entry.js`; [flags] uses the same bitmask as the ordinary-move tables plus
+     * 1024 = recoil.
+     */
+    internal data class ExtendedMove(
+        val flags: Int,
+        val effect: String? = null,
+        val multiHit: String? = null
+    )
+
+    /**
+     * Reviewed extended moves. Left out because a request cannot state what they read: weights (Low
+     * Kick, Grass Knot, Heavy Slam, Heat Crash), effective speed (Gyro Ball, Electro Ball), the rolled
+     * Magnitude, and Terastallization (Tera Blast).
+     */
+    internal val extendedMovesByName: Map<String, ExtendedMove> = mapOf(
+        "psyshock" to ExtendedMove(0, effect = "TargetDefense"),
+        "psystrike" to ExtendedMove(0, effect = "TargetDefense"),
+        "secret sword" to ExtendedMove(64, effect = "TargetDefense"),
+        "body press" to ExtendedMove(1, effect = "BodyPress"),
+        "foul play" to ExtendedMove(1, effect = "FoulPlay"),
+        "sacred sword" to ExtendedMove(65, effect = "IgnoreTargetStages"),
+        "darkest lariat" to ExtendedMove(1, effect = "IgnoreTargetStages"),
+        "chip away" to ExtendedMove(1, effect = "IgnoreTargetStages"),
+        "knock off" to ExtendedMove(1, effect = "KnockOff"),
+        "acrobatics" to ExtendedMove(1, effect = "Acrobatics"),
+        "eruption" to ExtendedMove(0, effect = "UserHpPower"),
+        "water spout" to ExtendedMove(0, effect = "UserHpPower"),
+        "dragon energy" to ExtendedMove(0, effect = "UserHpPower"),
+        "flail" to ExtendedMove(1, effect = "Flail"),
+        "reversal" to ExtendedMove(1, effect = "Flail"),
+        "facade" to ExtendedMove(1, effect = "Facade"),
+        "brine" to ExtendedMove(0, effect = "Brine"),
+        "venoshock" to ExtendedMove(0, effect = "Venoshock"),
+        "hex" to ExtendedMove(0, effect = "Hex"),
+        "stored power" to ExtendedMove(0, effect = "StoredPower"),
+        "power trip" to ExtendedMove(1, effect = "StoredPower"),
+        "weather ball" to ExtendedMove(128, effect = "WeatherBall"),
+        "earthquake" to ExtendedMove(0, effect = "GrassyTerrainHalved"),
+        "bulldoze" to ExtendedMove(8, effect = "GrassyTerrainHalved"),
+        "freeze-dry" to ExtendedMove(8, effect = "FreezeDry"),
+        "flying press" to ExtendedMove(1, effect = "FlyingPress"),
+        "seismic toss" to ExtendedMove(1, effect = "LevelDamage"),
+        "night shade" to ExtendedMove(0, effect = "LevelDamage"),
+        "super fang" to ExtendedMove(1, effect = "HalfTargetHp"),
+        "dragon rage" to ExtendedMove(0, effect = "DragonRage"),
+        "sonic boom" to ExtendedMove(0, effect = "SonicBoom"),
+        "surf" to ExtendedMove(0),
+        "photon geyser" to ExtendedMove(0),
+        "shell side arm" to ExtendedMove(8),
+        "seasonal beam" to ExtendedMove(0),
+        "double-edge" to ExtendedMove(1025),
+        "take down" to ExtendedMove(1025),
+        "submission" to ExtendedMove(1025),
+        "brave bird" to ExtendedMove(1025),
+        "flare blitz" to ExtendedMove(1033),
+        "wood hammer" to ExtendedMove(1025),
+        "wild charge" to ExtendedMove(1025),
+        "head smash" to ExtendedMove(1025),
+        "volt tackle" to ExtendedMove(1033),
+        "head charge" to ExtendedMove(1025),
+        "light of ruin" to ExtendedMove(1024),
+        "wave crash" to ExtendedMove(1025),
+        "double kick" to ExtendedMove(1, multiHit = "Two"),
+        "bonemerang" to ExtendedMove(0, multiHit = "Two"),
+        "gear grind" to ExtendedMove(1, multiHit = "Two"),
+        "dual chop" to ExtendedMove(1, multiHit = "Two"),
+        "double hit" to ExtendedMove(1, multiHit = "Two"),
+        "dual wingbeat" to ExtendedMove(1, multiHit = "Two"),
+        "twineedle" to ExtendedMove(8, multiHit = "Two"),
+        "twin beam" to ExtendedMove(0, multiHit = "Two"),
+        "tachyon cutter" to ExtendedMove(64, multiHit = "Two"),
+        "dragon darts" to ExtendedMove(0, multiHit = "Two"),
+        "double slap" to ExtendedMove(1, multiHit = "TwoToFive"),
+        "comet punch" to ExtendedMove(3, multiHit = "TwoToFive"),
+        "fury attack" to ExtendedMove(1, multiHit = "TwoToFive"),
+        "pin missile" to ExtendedMove(0, multiHit = "TwoToFive"),
+        "spike cannon" to ExtendedMove(0, multiHit = "TwoToFive"),
+        "barrage" to ExtendedMove(128, multiHit = "TwoToFive"),
+        "fury swipes" to ExtendedMove(1, multiHit = "TwoToFive"),
+        "bone rush" to ExtendedMove(0, multiHit = "TwoToFive"),
+        "arm thrust" to ExtendedMove(1, multiHit = "TwoToFive"),
+        "bullet seed" to ExtendedMove(128, multiHit = "TwoToFive"),
+        "icicle spear" to ExtendedMove(0, multiHit = "TwoToFive"),
+        "rock blast" to ExtendedMove(128, multiHit = "TwoToFive"),
+        "tail slap" to ExtendedMove(1, multiHit = "TwoToFive"),
+        "scale shot" to ExtendedMove(0, multiHit = "TwoToFive")
+    )
+
+    /** Extended moves whose listed power is a placeholder the engine replaces or ignores. */
+    private val placeholderPowerEffects: Set<String> =
+        setOf("Flail", "LevelDamage", "HalfTargetHp", "DragonRage", "SonicBoom")
+
+    private const val FLOWER_GIFT = "Flower Gift"
+    private const val PHOTON_GEYSER = "photon geyser"
+    private const val SHELL_SIDE_ARM = "shell side arm"
+    private const val SEASONAL_BEAM = "seasonal beam"
+
+    /** Exact ability names `expansion-tierb-entry.js` models or has audited as neutral. */
+    internal val expansionAbilitiesByLowercase: Map<String, String> = listOf(
+        "None", "Huge Power", "Pure Power", "Hustle", "Guts", "Blaze", "Torrent", "Overgrow",
+        "Swarm", "Technician", "Adaptability", "Tough Claws", "Iron Fist", "Strong Jaw",
+        "Sheer Force", "Reckless", "Sniper", "Tinted Lens", "Thick Fat", "Filter", "Solid Rock",
+        "Multiscale", "Fur Coat", "Sand Force", "Solar Power", "Levitate", "Flash Fire",
+        "Water Absorb", "Storm Drain", "Dry Skin", "Volt Absorb", "Lightning Rod", "Motor Drive",
+        "Sap Sipper", "Earth Eater", "Well-Baked Body", "Soundproof", "Bulletproof", "Wind Rider",
+        "Queenly Majesty", "Dazzling", "Armor Tail", "Pixilate", "Refrigerate", "Aerilate",
+        "Galvanize", "Normalize", "Liquid Voice", "Mold Breaker", "Teravolt", "Turboblaze",
+        "Vessel of Ruin", "Sword of Ruin", "Tablets of Ruin", "Beads of Ruin", "Dark Aura",
+        "Fairy Aura", "Aura Break", "Cloud Nine", "Air Lock", "Unaware", "Scrappy", "Mind's Eye",
+        "Infiltrator", "Long Reach", "Skill Link", "Parental Bond", "Battle Armor", "Shell Armor",
+        "Unnerve", "Ripen", "Comatose", "Ice Scales", "Fluffy", "Punk Rock", "Heatproof",
+        "Purifying Salt", "Prism Armor", "Shadow Shield", "Marvel Scale", "Grass Pelt",
+        "Flower Gift", "Gorilla Tactics", "Analytic", "Defeatist", "Slow Start", "Water Bubble",
+        "Steelworker", "Steely Spirit", "Transistor", "Dragon's Maw", "Rocky Payload", "Sharpness",
+        "Mega Launcher", "Supreme Overlord", "Protosynthesis", "Quark Drive", "Orichalcum Pulse",
+        "Hadron Engine", "Stakeout", "Neuroforce", "Toxic Boost", "Flare Boost", "Friend Guard",
+        "Battery", "Power Spot", "Stench", "Limber", "Sand Veil", "Static", "Oblivious",
+        "Compound Eyes", "Insomnia", "Immunity", "Shield Dust", "Own Tempo", "Suction Cups",
+        "Shadow Tag", "Effect Spore", "Synchronize", "Clear Body", "Natural Cure", "Serene Grace",
+        "Illuminate", "Poison Point", "Inner Focus", "Magma Armor", "Water Veil", "Magnet Pull",
+        "Rain Dish", "Pressure", "Early Bird", "Flame Body", "Run Away", "Keen Eye",
+        "Hyper Cutter", "Pickup", "Cute Charm", "Sticky Hold", "Shed Skin", "Rock Head",
+        "Arena Trap", "Vital Spirit", "White Smoke", "Tangled Feet", "Snow Cloak", "Poison Heal",
+        "Hydration", "Magic Guard", "No Guard", "Leaf Guard", "Anticipation", "Forewarn",
+        "Ice Body", "Honey Gather", "Frisk", "Bad Dreams", "Contrary", "Cursed Body", "Healer",
+        "Overcoat", "Poison Touch", "Regenerator", "Big Pecks", "Wonder Skin", "Magic Bounce",
+        "Prankster", "Victory Star", "Aroma Veil", "Flower Veil", "Sweet Veil", "Gooey",
+        "Corrosion", "Full Metal Body", "Pastel Veil", "Good as Gold", "Mycelium Might",
+        "Toxic Chain", "Thermal Exchange", "Drizzle", "Drought", "Sand Stream", "Snow Warning",
+        "Electric Surge", "Psychic Surge", "Misty Surge", "Grassy Surge", "Intimidate",
+        "Speed Boost", "Swift Swim", "Chlorophyll", "Sand Rush", "Slush Rush", "Surge Surfer",
+        "Moxie", "Beast Boost"
     ).associateBy { it.lowercase() }
+
+    /** Attacker abilities that read battle history no request carries. */
+    private val unstatableAttackerAbilities: Set<String> = setOf(
+        "Supreme Overlord", "Slow Start", "Stakeout", "Analytic", "Protosynthesis", "Quark Drive"
+    )
+    private val unstatableDefenderAbilities: Set<String> = setOf("Protosynthesis", "Quark Drive")
+
+    /** The second Parental Bond strike sees HP or an item the first strike changed. */
+    private val parentalBondRefusedEffects: Set<String> =
+        setOf("KnockOff", "Brine", "LevelDamage", "HalfTargetHp", "DragonRage", "SonicBoom")
+
+    /**
+     * Admitted moves whose first Parental Bond strike can change what the second one is calculated
+     * from (`additionalEffects` in upstream 1.15.2 `src/data/moves_info.h`): every guaranteed stat
+     * stage change, every chance-based one to a stat the second strike reads (the user's Attack or
+     * Sp. Atk, the target's Defense or Sp. Def), and Core Enforcer's ability suppression. Secret Power
+     * is included because the battle environment, which no request carries, can make it lower Defense.
+     */
+    internal val stateChangingMoves: Set<String> = setOf(
+        "acid", "acid spray", "ancient power", "apple acid", "aqua step", "armor cannon",
+        "bitter malice", "breaking swipe", "bug buzz", "bulldoze", "charge beam", "chilling water",
+        "clanging scales", "close combat", "core enforcer", "crunch", "crush claw", "draco meteor",
+        "dragon ascent", "drum beating", "earth power", "electroweb", "energy ball", "esper wing",
+        "fiery dance", "fire lash", "flame charge", "flash cannon", "fleur cannon", "focus blast",
+        "glaciate", "hammer arm", "headlong rush", "ice hammer", "icy wind", "iron tail", "leaf storm",
+        "liquidation", "low sweep", "lumina crash", "lunge", "luster purge", "make it rain",
+        "metal claw", "meteor mash", "mud shot", "mud-slap", "mystical fire", "mystical power",
+        "ominous wind", "overheat", "pounce", "power-up punch", "psychic", "psycho boost",
+        "psyshield bash", "razor shell", "rock smash", "rock tomb", "secret power", "seed flare",
+        "shadow ball", "shadow bone", "silver wind", "skitter smack", "snarl", "spin out", "spirit break",
+        "struggle bug", "superpower", "thunderous kick", "torch song", "trailblaze", "triple arrows",
+        "trop kick", "v-create"
+    )
+
+    /** `thawsUser` in upstream 1.15.2 `src/data/moves_info.h`: cures Freeze and Frostbite before damage. */
+    private val userThawingMoves: Set<String> = setOf(
+        "flame wheel", "sacred fire", "flare blitz", "scald", "fusion flare", "steam eruption",
+        "burn up", "sizzly slide", "pyro ball", "scorching sands", "hydro steam", "matcha gotcha"
+    )
+
+    private val speciesLockedItemHolders: Map<String, Set<String>> = mapOf(
+        "Light Ball" to setOf("pikachu"),
+        "Thick Club" to setOf("cubone", "marowak"),
+        "Deep Sea Tooth" to setOf("clamperl"),
+        "Deep Sea Scale" to setOf("clamperl"),
+        "Soul Dew" to setOf("latias", "latios"),
+        "Adamant Orb" to setOf("dialga"),
+        "Lustrous Orb" to setOf("palkia"),
+        "Griseous Orb" to setOf("giratina")
+    )
+
+    /** Whether Knock Off can remove these depends on the holder's species. */
+    private val knockOffRefusedItems: Set<String> = setOf("Griseous Orb", "Booster Energy")
+
+    private val moldBreakerAbilities: Set<String> = setOf("Mold Breaker", "Teravolt", "Turboblaze")
+
+    private val extendedWeathers: Map<String, TierBWeather> =
+        TierBWeather.values().filter { it.isExtended }.associateBy { it.engineName }
+
+    private val sunWeathers: Set<TierBWeather> = setOf(TierBWeather.SUN, TierBWeather.HARSH_SUNLIGHT)
+
+    private val terrains: Set<String> = setOf("Electric", "Grassy", "Misty", "Psychic")
+
+    /** `CalcPokemonInput.status` value -> engine status name. "frostbite" is manual-only. */
+    private val statusNames: Map<String, String> = mapOf(
+        "brn" to "Burn", "psn" to "Poison", "tox" to "Toxic", "par" to "Paralysis",
+        "slp" to "Sleep", "frz" to "Freeze", "frostbite" to "Frostbite"
+    )
 
     /**
      * ROM-verified pokeemerald-expansion ability IDs for the 32 modelled Expansion Tier-B abilities.
@@ -321,14 +561,23 @@ internal object TierBCalcInputs {
         "Swarm" to PokemonType.BUG
     )
 
-    private val expansionItemsByLowercase: Map<String, String> = listOf(
-        "None",
-        "Choice Band", "Choice Specs", "Life Orb", "Muscle Band", "Wise Glasses",
-        "Expert Belt", "Eviolite", "Assault Vest",
-        "Silk Scarf", "Black Belt", "Sharp Beak", "Poison Barb", "Soft Sand", "Hard Stone",
-        "Silver Powder", "Spell Tag", "Metal Coat", "Charcoal", "Mystic Water", "Miracle Seed",
-        "Magnet", "Twisted Spoon", "Never-Melt Ice", "Dragon Fang", "Black Glasses",
-        "Fairy Feather", "Pixie Plate"
+    internal val expansionItemsByLowercase: Map<String, String> = listOf(
+        "None", "Choice Band", "Choice Specs", "Life Orb", "Muscle Band", "Wise Glasses",
+        "Expert Belt", "Eviolite", "Assault Vest", "Punching Glove", "Loaded Dice",
+        "Booster Energy", "Deep Sea Scale", "Air Balloon", "Iron Ball", "Soul Dew", "Adamant Orb",
+        "Lustrous Orb", "Griseous Orb", "Light Ball", "Thick Club", "Deep Sea Tooth", "Silk Scarf",
+        "Black Belt", "Sharp Beak", "Poison Barb", "Soft Sand", "Hard Stone", "Silver Powder",
+        "Spell Tag", "Metal Coat", "Charcoal", "Mystic Water", "Miracle Seed", "Magnet",
+        "Twisted Spoon", "Never-Melt Ice", "Dragon Fang", "Black Glasses", "Fairy Feather",
+        "Fist Plate", "Sky Plate", "Toxic Plate", "Earth Plate", "Stone Plate", "Insect Plate",
+        "Spooky Plate", "Iron Plate", "Flame Plate", "Splash Plate", "Meadow Plate", "Zap Plate",
+        "Mind Plate", "Icicle Plate", "Draco Plate", "Dread Plate", "Pixie Plate", "Chilan Berry",
+        "Chople Berry", "Coba Berry", "Kebia Berry", "Shuca Berry", "Charti Berry", "Tanga Berry",
+        "Kasib Berry", "Babiri Berry", "Occa Berry", "Passho Berry", "Rindo Berry", "Wacan Berry",
+        "Payapa Berry", "Yache Berry", "Haban Berry", "Colbur Berry", "Roseli Berry", "Normal Gem",
+        "Fighting Gem", "Flying Gem", "Poison Gem", "Ground Gem", "Rock Gem", "Bug Gem",
+        "Ghost Gem", "Steel Gem", "Fire Gem", "Water Gem", "Grass Gem", "Electric Gem",
+        "Psychic Gem", "Ice Gem", "Dragon Gem", "Dark Gem", "Fairy Gem"
     ).associateBy { it.lowercase() }
 
     private val expansionItemsByNormalizedKey: Map<String, String> =
@@ -776,32 +1025,46 @@ internal object TierBCalcInputs {
             limitations = limitations,
             activeRomSha256 = activeRomSha256
         ) ?: return null
-        val weatherName = when (validated.weather) {
-            TierBWeather.NONE -> "None"
-            TierBWeather.RAIN -> "Rain"
-            TierBWeather.SUN -> "Sun"
-            TierBWeather.SAND -> "Sand"
-        }
+        val attackerAbility = validated.attacker.ability
+        val defenderAbility = validated.defender.ability
+        val move = validated.extendedMove
 
         // Flash Fire on an attacker using a Fire move depends on whether Flash Fire was activated.
-        if (validated.attacker.ability == "Flash Fire" && validated.moveType == PokemonType.FIRE) {
+        // Shell Side Arm makes contact only as a physical move, which the wire operands cannot express.
+        val mayBeFire = validated.moveType == PokemonType.FIRE || move?.effect == "WeatherBall"
+        if ((attackerAbility == "Flash Fire" && mayBeFire) ||
+            attackerAbility in unstatableAttackerAbilities ||
+            defenderAbility in unstatableDefenderAbilities ||
+            (attackerAbility == "Parental Bond" && move?.multiHit == null &&
+                (move?.effect in parentalBondRefusedEffects ||
+                    validated.moveName.trim().lowercase() in stateChangingMoves ||
+                    // The first strike can inflict or cure the status Marvel Scale reads.
+                    defenderAbility == "Marvel Scale")) ||
+            (validated.weather in sunWeathers &&
+                (mayBeCherrimSunshine(validated.attacker) || mayBeCherrimSunshine(validated.defender))) ||
+            (move?.effect == "KnockOff" && validated.defender.item in knockOffRefusedItems) ||
+            (validated.moveName.trim().equals(SHELL_SIDE_ARM, ignoreCase = true) &&
+                (attackerAbility == "Tough Claws" || defenderAbility == "Fluffy"))
+        ) {
             limitations += CalcLimitation.TIER_B_MODIFIER_NOT_MODELLED
             return null
         }
 
-        // HP-dependent abilities require authoritative HP on live reads; manual defaults to full HP.
-        val pinchActiveType = pinchAbilityTypes[validated.attacker.ability]
-        if (request.attacker.origin == CalcInputOrigin.LIVE_READ &&
-            pinchActiveType == validated.moveType &&
-            request.attacker.curHP == null
+        // HP-dependent mechanics require authoritative HP on live reads; manual defaults to full HP.
+        val pinchActiveType = pinchAbilityTypes[attackerAbility]
+        val readsAttackerHp = pinchActiveType == validated.moveType ||
+            (pinchActiveType != null && move?.effect == "WeatherBall") ||
+            attackerAbility == "Defeatist" || move?.effect == "UserHpPower" || move?.effect == "Flail"
+        val readsDefenderHp = defenderAbility == "Multiscale" || defenderAbility == "Shadow Shield" ||
+            move?.effect == "Brine" || move?.effect == "HalfTargetHp"
+        if ((request.attacker.origin == CalcInputOrigin.LIVE_READ && readsAttackerHp && request.attacker.curHP == null) ||
+            (request.defender.origin == CalcInputOrigin.LIVE_READ && readsDefenderHp && request.defender.curHP == null)
         ) {
             limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
             return null
         }
-        if (request.defender.origin == CalcInputOrigin.LIVE_READ &&
-            validated.defender.ability == "Multiscale" &&
-            request.defender.curHP == null
-        ) {
+        // Stored Power also counts accuracy and evasion stages, which live reads do not carry.
+        if (move?.effect == "StoredPower" && request.attacker.origin == CalcInputOrigin.LIVE_READ) {
             limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
             return null
         }
@@ -820,7 +1083,11 @@ internal object TierBCalcInputs {
         return CalcExpansionTierBOperands(
             level = request.attacker.level,
             power = validated.movePower,
-            category = if (validated.isPhysical) "Physical" else "Special",
+            category = when {
+                validated.isAdaptiveCategory -> "Adaptive"
+                validated.isPhysical -> "Physical"
+                else -> "Special"
+            },
             moveType = validated.moveType.displayName,
             attack = validated.attacker.stats.attack,
             spAttack = validated.attacker.stats.spAttack,
@@ -833,7 +1100,7 @@ internal object TierBCalcInputs {
             attackerTypes = validated.attacker.types.map { it.displayName },
             defenderTypes = validated.defender.types.map { it.displayName },
             attackerBurned = validated.attacker.burned,
-            weather = weatherName,
+            weather = validated.weather.engineName,
             isReflect = validated.isReflect,
             isLightScreen = validated.isLightScreen,
             isCrit = request.move.isCrit,
@@ -853,9 +1120,91 @@ internal object TierBCalcInputs {
             isPunch = (moveFlags and FLAG_PUNCH) != 0,
             isBite = (moveFlags and FLAG_BITE) != 0,
             isSheerForce = (moveFlags and FLAG_SHEER_FORCE) != 0,
-            isRecoil = false
+            isRecoil = (moveFlags and FLAG_RECOIL) != 0,
+            extendedOperands = extendedOperands(validated)
         )
     }
+
+    /** Wire operands for every mechanic beyond the ordinary hit; see `EXPANSION_OPTIONAL_FIELDS`. */
+    private fun extendedOperands(validated: ValidatedCommon): Map<String, Any> = buildMap {
+        val attacker = validated.attacker
+        val defender = validated.defender
+        val move = validated.extendedMove
+        val flags = validated.expansionMoveFlags
+        val ignoresTargetAbility = validated.moveName.trim().equals(PHOTON_GEYSER, ignoreCase = true)
+
+        val attackerGrounded = isGrounded(attacker, attacker.ability)
+        if (validated.terrain != null) {
+            val effectiveDefenderAbility =
+                if (ignoresTargetAbility || attacker.ability in moldBreakerAbilities) "None" else defender.ability
+            put("terrain", validated.terrain)
+            put("attackerGrounded", attackerGrounded)
+            put("defenderGrounded", isGrounded(defender, effectiveDefenderAbility))
+        }
+        put("isSound", (flags and FLAG_SOUND) != 0)
+        put("isPulse", (flags and FLAG_PULSE) != 0)
+        put("isSlicing", (flags and FLAG_SLICING) != 0)
+        put("isBallistic", (flags and FLAG_BALLISTIC) != 0)
+        put("isWind", (flags and FLAG_WIND) != 0)
+        put(
+            "isPriority",
+            (flags and FLAG_PRIORITY) != 0 ||
+                (validated.terrain == "Grassy" && attackerGrounded &&
+                    validated.moveName.trim().equals("Grassy Glide", ignoreCase = true))
+        )
+        val normalizedMoveName = validated.moveName.trim().lowercase()
+        put("thawsUser", normalizedMoveName in userThawingMoves)
+        put("isStateChanging", normalizedMoveName in stateChangingMoves)
+        // Unmodified speeds, which order the final modifiers; not the effective speeds of Gyro Ball.
+        put("attackerRawSpeed", attacker.stats.speed)
+        put("defenderRawSpeed", defender.stats.speed)
+        // A holder that could be Sunshine Form was already refused where the form matters.
+        if (attacker.ability == FLOWER_GIFT) put("attackerIsCherrimSunshine", false)
+        if (defender.ability == FLOWER_GIFT) put("defenderIsCherrimSunshine", false)
+        put("attackerStatus", attacker.status)
+        put("defenderStatus", defender.status)
+        if (ignoresTargetAbility) put("ignoresTargetAbility", true)
+        move?.multiHit?.let { put("multiHit", it) }
+        move?.effect?.let { put("moveEffect", it) }
+        when (move?.effect) {
+            "BodyPress" -> {
+                put("attackerDefense", attacker.stats.defense)
+                put("attackerDefenseStage", attacker.boosts.def)
+            }
+            "FoulPlay" -> {
+                put("defenderAttack", defender.stats.attack)
+                put("defenderAttackStage", defender.boosts.atk)
+            }
+            "StoredPower" -> put(
+                "attackerBoostCount",
+                with(attacker.boosts) { listOf(atk, def, spa, spd, spe) }.sumOf { it.coerceAtLeast(0) }
+            )
+        }
+        speciesLockedItemHolders[attacker.item]?.let {
+            put("attackerItemSpeciesMatch", attacker.name.trim().lowercase() in it)
+        }
+        speciesLockedItemHolders[defender.item]?.let {
+            put("defenderItemSpeciesMatch", defender.name.trim().lowercase() in it)
+        }
+    }
+
+    /**
+     * Flower Gift boosts only Sunshine Form Cherrim, whose species ID is not verified per hack and whose
+     * name is the base form's, so in sun a Cherrim holder's form cannot be established.
+     */
+    private fun mayBeCherrimSunshine(participant: ValidatedParticipant): Boolean =
+        participant.ability == FLOWER_GIFT && participant.name.trim().startsWith("cherrim", ignoreCase = true)
+
+    private fun isGrounded(participant: ValidatedParticipant, ability: String): Boolean =
+        participant.item == "Iron Ball" ||
+            !(PokemonType.FLYING in participant.types || ability == "Levitate" || participant.item == "Air Balloon")
+
+    private fun statesAbility(input: CalcPokemonInput): Boolean =
+        (input.ability != null || input.abilityId != null) && CalcInputField.ABILITY !in input.unknownFields
+
+    private fun statesItem(input: CalcPokemonInput): Boolean =
+        !input.itemOutOfDomain &&
+            (input.item != null || input.itemId != null || input.unbound?.partyHeldItemId != null)
 
     fun prepareCfru(
         profile: RomHackProfile,
@@ -930,6 +1279,10 @@ internal object TierBCalcInputs {
             TierBWeather.RAIN -> 1
             TierBWeather.SAND -> 8
             TierBWeather.SUN -> 32
+            else -> {
+                limitations += CalcLimitation.FIELD_CONDITION_NOT_MODELLED
+                return null
+            }
         }
         val screens = (if (validated.isReflect) 1 else 0) + (if (validated.isLightScreen) 2 else 0)
         val atkItem = validated.attacker.cfruItem
@@ -1185,7 +1538,14 @@ internal object TierBCalcInputs {
         return cfruAllItemsByKey[resolvedKey]
     }
 
-    private enum class TierBWeather { NONE, RAIN, SUN, SAND }
+    private enum class TierBWeather(val engineName: String, val isExtended: Boolean = false) {
+        NONE("None"), RAIN("Rain"), SUN("Sun"), SAND("Sand"),
+        SNOW("Snow", isExtended = true),
+        HAIL("Hail", isExtended = true),
+        HARSH_SUNLIGHT("Harsh Sunlight", isExtended = true),
+        HEAVY_RAIN("Heavy Rain", isExtended = true),
+        STRONG_WINDS("Strong Winds", isExtended = true)
+    }
 
     private data class ValidatedParticipant(
         val species: SpeciesInfo,
@@ -1196,12 +1556,14 @@ internal object TierBCalcInputs {
         val curHp: Int,
         val types: List<PokemonType>,
         val boosts: StatBlock,
-        val burned: Boolean,
+        val status: String,
         val ability: String,
         val item: String,
         val cfruAbilityWireId: Int = 0,
         val cfruItem: CfruModelledItem = cfruNoItem
-    )
+    ) {
+        val burned: Boolean get() = status == "Burn"
+    }
 
     private data class ValidatedCommon(
         val attacker: ValidatedParticipant,
@@ -1211,10 +1573,13 @@ internal object TierBCalcInputs {
         val movePower: Int,
         val moveType: PokemonType,
         val isPhysical: Boolean,
+        val isAdaptiveCategory: Boolean,
         val expansionMoveFlags: Int,
+        val extendedMove: ExtendedMove?,
         val isHydratedRomPack: Boolean,
         val hasFairyType: Boolean,
         val weather: TierBWeather,
+        val terrain: String?,
         val isReflect: Boolean,
         val isLightScreen: Boolean
     )
@@ -1239,7 +1604,24 @@ internal object TierBCalcInputs {
             return refuse(CalcLimitation.SPECIES_NOT_IN_PINNED_DATA)
         }
 
-        if (request.field.gameType != CalcGameTypes.SINGLES || !request.field.terrain.isNullOrBlank()) {
+        if (request.field.gameType != CalcGameTypes.SINGLES) {
+            return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
+        }
+
+        // Every mechanic beyond the ordinary hit interacts with abilities (weather suppression, stat and
+        // type overrides, immunities), so it is admitted only when neither ability is an assumption.
+        val abilitiesStated = allowExpansionModifiers &&
+            statesAbility(request.attacker) && statesAbility(request.defender)
+
+        // Terrain additionally needs both items: Air Balloon and Iron Ball decide grounding. No live
+        // reader decodes terrain, so on a live request the value can only be the caller's and could
+        // contradict the observed field.
+        val terrain = request.field.terrain?.takeUnless { it.isBlank() }
+        val hasLiveParticipant = request.attacker.origin == CalcInputOrigin.LIVE_READ ||
+            request.defender.origin == CalcInputOrigin.LIVE_READ
+        if (terrain != null && (terrain !in terrains || hasLiveParticipant || !abilitiesStated ||
+                !statesItem(request.attacker) || !statesItem(request.defender))
+        ) {
             return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
         }
 
@@ -1248,7 +1630,8 @@ internal object TierBCalcInputs {
             "Rain" -> TierBWeather.RAIN
             "Sun" -> TierBWeather.SUN
             "Sand" -> if (allowSandWeather) TierBWeather.SAND else return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
-            else -> return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
+            else -> extendedWeathers[request.field.weather]?.takeIf { abilitiesStated }
+                ?: return refuse(CalcLimitation.FIELD_CONDITION_NOT_MODELLED)
         }
 
         val pack = GameDataPackRegistry.getForProfile(profile, activeRomSha256)
@@ -1264,18 +1647,22 @@ internal object TierBCalcInputs {
         // and unreviewed moves fail closed. Hydrated CFRU ROM packs use CFRU-internal move IDs
         // (distinct from National/Expansion IDs), and Odyssey custom moves (>= 355) are refused.
         val normalizedMoveName = move.name.trim().lowercase()
-        val expansionMoveFlags = expansionOrdinaryMoveFlagsByName[normalizedMoveName]
+        val ordinaryMoveFlags = expansionOrdinaryMoveFlagsByName[normalizedMoveName]
+        val isAdaptiveCategory = allowExpansionModifiers && isAdaptiveCategory(pack, move.id, normalizedMoveName)
+        val extendedMove = extendedMovesByName[normalizedMoveName]
+            ?.takeIf { abilitiesStated && isExtendedMoveStated(it, normalizedMoveName, isAdaptiveCategory, request) }
         val allowedMoveIds = if (isCfru && isHydratedRomPack) cfruOrdinaryHitMoveIds else ordinaryHitMoveIds
         val isOdysseyCustomMove = isCfru &&
             profile.id.equals("pokemon_odyssey", ignoreCase = true) &&
             move.id > ODYSSEY_MAX_AUDITED_MOVE_ID
         val moveAllowed = if (allowExpansionModifiers) {
-            expansionMoveFlags != null
+            ordinaryMoveFlags != null || extendedMove != null
         } else {
             !isOdysseyCustomMove && move.id in allowedMoveIds
         }
-        if (!moveAllowed || !move.categoryVerified ||
-            move.category == MoveCategory.STATUS || move.power !in 2..maxPower
+        val hasPlaceholderPower = extendedMove?.effect in placeholderPowerEffects
+        if (!moveAllowed || (!move.categoryVerified && !isAdaptiveCategory) ||
+            move.category == MoveCategory.STATUS || (move.power !in 2..maxPower && !hasPlaceholderPower)
         ) {
             return refuse(CalcLimitation.TIER_B_MOVE_NOT_MODELLED)
         }
@@ -1290,6 +1677,7 @@ internal object TierBCalcInputs {
             allowExpansionModifiers = allowExpansionModifiers,
             cfruPolicy = cfruPolicy,
             isAttacker = true,
+            allowNonBurnStatus = abilitiesStated,
             limitations = limitations
         )
         val defender = validateParticipant(
@@ -1299,6 +1687,7 @@ internal object TierBCalcInputs {
             allowExpansionModifiers = allowExpansionModifiers,
             cfruPolicy = cfruPolicy,
             isAttacker = false,
+            allowNonBurnStatus = abilitiesStated,
             limitations = limitations
         )
         if (attacker == null || defender == null) return null
@@ -1309,16 +1698,51 @@ internal object TierBCalcInputs {
             defender = defender,
             moveId = move.id,
             moveName = move.name,
-            movePower = move.power,
+            movePower = if (hasPlaceholderPower) 1 else move.power,
             moveType = move.type,
             isPhysical = move.category == MoveCategory.PHYSICAL,
-            expansionMoveFlags = expansionMoveFlags ?: 0,
+            isAdaptiveCategory = isAdaptiveCategory,
+            expansionMoveFlags = extendedMove?.flags
+                ?: ((ordinaryMoveFlags ?: 0) or (expansionMoveClassFlagsByName[normalizedMoveName] ?: 0)),
+            extendedMove = extendedMove,
             isHydratedRomPack = isHydratedRomPack,
             hasFairyType = pack.hasFairyType,
             weather = weather,
+            terrain = terrain,
             isReflect = side?.isReflect == true,
             isLightScreen = side?.isLightScreen == true
         )
+    }
+
+    /**
+     * The higher staged attacking stat picks the category: R.O.W.E. moves with gBattleMoves split == 3,
+     * and Photon Geyser on the upstream-derived packs (R.O.W.E. marks its own moves through the split).
+     */
+    private fun isAdaptiveCategory(
+        pack: com.dualdex.pokemon.GameDataPack,
+        moveId: Int,
+        normalizedMoveName: String
+    ): Boolean = if (RoweDataPack.isRowePack(pack)) {
+        RoweDataPack.isAdaptiveCategoryMove(pack, moveId)
+    } else {
+        normalizedMoveName == PHOTON_GEYSER
+    }
+
+    /** True when [request] states everything [move] reads beyond the participants' abilities. */
+    private fun isExtendedMoveStated(
+        move: ExtendedMove,
+        normalizedMoveName: String,
+        isAdaptiveCategory: Boolean,
+        request: DamageCalculationRequest
+    ): Boolean = when {
+        // Upstream Shell Side Arm picks its category from projected damage with a random tie; only
+        // R.O.W.E.'s split == 3 rule is modelled.
+        normalizedMoveName == PHOTON_GEYSER || normalizedMoveName == SEASONAL_BEAM ||
+            normalizedMoveName == SHELL_SIDE_ARM -> isAdaptiveCategory
+        move.effect == "KnockOff" -> statesItem(request.defender)
+        // Loaded Dice raises the minimum strike count of a two-to-five-hit move.
+        move.effect == "Acrobatics" || move.multiHit == "TwoToFive" -> statesItem(request.attacker)
+        else -> true
     }
 
     private fun validateParticipant(
@@ -1328,6 +1752,7 @@ internal object TierBCalcInputs {
         allowExpansionModifiers: Boolean,
         cfruPolicy: CfruHackPolicy?,
         isAttacker: Boolean,
+        allowNonBurnStatus: Boolean,
         limitations: MutableSet<CalcLimitation>
     ): ValidatedParticipant? {
         fun refuse(reason: CalcLimitation): Nothing? {
@@ -1378,20 +1803,21 @@ internal object TierBCalcInputs {
         }
         if (listOf(stats.attack, stats.spAttack, stats.defense, stats.spDefense, maxHp)
                 .any { it !in 1..999 } ||
+            (allowExpansionModifiers && stats.speed !in 1..999) ||
             (input.curHP != null && input.curHP !in 1..maxHp)
         ) {
             return refuse(CalcLimitation.STAT_VALUES_OUT_OF_RANGE)
         }
 
-        val burned = when {
-            observed?.partyStatus != null -> when (observed.partyStatus) {
-                0L -> if (input.status == null) false else return refuse(CalcLimitation.STATUS_NOT_MODELLED)
-                16L -> if (input.status == "brn") true else return refuse(CalcLimitation.STATUS_NOT_MODELLED)
-                else -> return refuse(CalcLimitation.STATUS_NOT_MODELLED)
-            }
-            input.status == null -> false
-            input.status == "brn" -> true
-            else -> return refuse(CalcLimitation.STATUS_NOT_MODELLED)
+        // statusNameOfWord names only exact encodings. CFRU never sets allowNonBurnStatus, so its raw
+        // word can only be 0 or 16.
+        val observedStatus = observed?.partyStatus
+        if (observedStatus != null && CalcInputPreparation.statusNameOfWord(observedStatus) != input.status) {
+            return refuse(CalcLimitation.STATUS_NOT_MODELLED)
+        }
+        val status = if (input.status == null) "None" else statusNames[input.status]
+        if (status == null || (status != "None" && status != "Burn" && !allowNonBurnStatus)) {
+            return refuse(CalcLimitation.STATUS_NOT_MODELLED)
         }
 
         val canonicalAbility: String
@@ -1433,7 +1859,7 @@ internal object TierBCalcInputs {
             curHp = input.curHP ?: maxHp,
             types = types,
             boosts = boosts,
-            burned = burned,
+            status = status,
             ability = canonicalAbility,
             item = canonicalItem,
             cfruAbilityWireId = cfruAbilityWireId,

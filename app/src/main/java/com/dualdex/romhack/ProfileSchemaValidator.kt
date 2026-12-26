@@ -1,5 +1,6 @@
 package com.dualdex.romhack
 
+import com.dualdex.system.SystemId
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -14,6 +15,7 @@ object ProfileSchemaValidator {
 
     val ID_SLUG_REGEX: Regex = Regex("^[a-z0-9_]+$")
     val SHA256_HEX_REGEX: Regex = Regex("^[0-9a-f]{64}$")
+    val NDS_GAME_CODE_REGEX: Regex = Regex("^[A-Z0-9]{4}$")
 
     val EWRAM_RANGE: LongRange = 0x02000000L..0x0203FFFFL
     val IWRAM_RANGE: LongRange = 0x03000000L..0x03007FFFL
@@ -37,6 +39,16 @@ object ProfileSchemaValidator {
         "partySwitchVerified",
         "partyActionMenuVerified"
     )
+
+    /** Address fields of an `iconTables` entry and the alignment each needs. */
+    private val ICON_TABLE_ADDRESSES = mapOf("iconPointerTable" to 4L, "paletteIndexTable" to 1L, "paletteTable" to 4L)
+    private val ICON_TABLE_COUNTS = mapOf(
+        "speciesCount" to 1..4096,
+        "paletteCount" to 1..16,
+        "frameCount" to 1..2,
+        "unownFormBase" to 1..4096
+    )
+    private val ICON_TABLE_FLAGS = listOf("paletteTableHasPointers", "lz77")
 
     data class ValidationError(
         val profileId: String?,
@@ -395,6 +407,34 @@ object ProfileSchemaValidator {
             }
         }
 
+        if (json.has("systemId")) {
+            val rawSystem = json.opt("systemId")
+            if (SystemId.entries.none { it.id == rawSystem }) {
+                errors.add(
+                    ValidationError(
+                        profileId = profileId,
+                        field = "systemId",
+                        code = "INVALID_SYSTEM_ID",
+                        message = "Field 'systemId' must be one of ${SystemId.entries.joinToString { it.id }}"
+                    )
+                )
+            }
+        }
+
+        if (json.has("gameCodes")) {
+            val arr = json.opt("gameCodes")
+            if (arr !is JSONArray || (0 until arr.length()).any { arr.opt(it) !is String }) {
+                errors.add(
+                    ValidationError(
+                        profileId = profileId,
+                        field = "gameCodes",
+                        code = "INVALID_FIELD_TYPE",
+                        message = "Field 'gameCodes' must be an array of strings"
+                    )
+                )
+            }
+        }
+
         if (json.has("sha256Hashes") && !json.isNull("sha256Hashes")) {
             val arr = json.opt("sha256Hashes")
             if (arr !is JSONArray) {
@@ -431,6 +471,10 @@ object ProfileSchemaValidator {
                     }
                 }
             }
+        }
+
+        if (json.has("iconTables") && !json.isNull("iconTables")) {
+            validateRawIconTables(json.opt("iconTables"), profileId, errors)
         }
 
         if (json.has("customSpecies") && !json.isNull("customSpecies")) {
@@ -527,6 +571,39 @@ object ProfileSchemaValidator {
         }
     }
 
+    private fun validateRawIconTables(raw: Any?, profileId: String?, errors: MutableList<ValidationError>) {
+        fun invalid(field: String, message: String) {
+            errors.add(ValidationError(profileId, field, "INVALID_ICON_TABLE", "$field $message"))
+        }
+        if (raw !is JSONObject) {
+            invalid("iconTables", "must be an object keyed by ROM SHA-256")
+            return
+        }
+        for (sha256 in raw.keys()) {
+            val path = "iconTables.$sha256"
+            val table = raw.opt(sha256) as? JSONObject
+            if (table == null) {
+                invalid(path, "must be an object")
+                continue
+            }
+            for ((name, alignment) in ICON_TABLE_ADDRESSES) {
+                val address = asExactLong(table.opt(name))
+                if (address == null || address !in ROM_RANGE || address % alignment != 0L) {
+                    invalid("$path.$name", "must be a $alignment-byte aligned GBA ROM address")
+                }
+            }
+            for ((name, range) in ICON_TABLE_COUNTS) {
+                val required = name == "speciesCount"
+                if ((required || table.has(name)) && asExactInt(table.opt(name))?.let { it in range } != true) {
+                    invalid("$path.$name", "must be an integer in $range")
+                }
+            }
+            for (name in ICON_TABLE_FLAGS) {
+                if (table.has(name) && table.opt(name) !is Boolean) invalid("$path.$name", "must be a boolean")
+            }
+        }
+    }
+
     private fun validateProfileModel(
         profile: RomHackProfile,
         errors: MutableList<ValidationError>
@@ -608,6 +685,41 @@ object ProfileSchemaValidator {
             )
         }
 
+        if (profile.system == SystemId.NDS) {
+            if (profile.gameCodes.isEmpty() || profile.gameCodes.toSet().size != profile.gameCodes.size ||
+                profile.gameCodes.any { !NDS_GAME_CODE_REGEX.matches(it) }
+            ) {
+                errors.add(
+                    ValidationError(
+                        profileId = pid,
+                        field = "gameCodes",
+                        code = "INVALID_GAME_CODES",
+                        message = "An NDS profile needs distinct 4-character uppercase game codes, got ${profile.gameCodes}"
+                    )
+                )
+            }
+            // These address the GBA readers, which must never run on a DS core.
+            if (profile.gameId != 0 || profile.playerPartyOffset != 0L || profile.enemyPartyOffset != 0L) {
+                errors.add(
+                    ValidationError(
+                        profileId = pid,
+                        field = "gameId",
+                        code = "GBA_LAYOUT_ON_NDS_PROFILE",
+                        message = "An NDS profile must leave gameId, playerPartyOffset and enemyPartyOffset at 0"
+                    )
+                )
+            }
+        } else if (profile.gameCodes.isNotEmpty()) {
+            errors.add(
+                ValidationError(
+                    profileId = pid,
+                    field = "gameCodes",
+                    code = "GAME_CODES_WITHOUT_NDS",
+                    message = "gameCodes is only valid for NDS profiles"
+                )
+            )
+        }
+
         val seenHashes = HashSet<String>()
         for ((index, hash) in profile.sha256Hashes.withIndex()) {
             if (!SHA256_HEX_REGEX.matches(hash)) {
@@ -643,6 +755,19 @@ object ProfileSchemaValidator {
             )
         }
 
+        // gameId selects a GBA layout. A DS layout belongs to its own reader, and gameId stays 0 there.
+        val lacksGameId = profile.system != SystemId.NDS && profile.gameId <= 0
+        if (profile.isVerified && lacksGameId) {
+            errors.add(
+                ValidationError(
+                    profileId = pid,
+                    field = "isVerified",
+                    code = "VERIFIED_WITHOUT_GAME_ID",
+                    message = "isVerified=true requires gameId > 0"
+                )
+            )
+        }
+
         if (profile.memoryLayoutVerified) {
             if (!profile.isVerified) {
                 errors.add(
@@ -654,7 +779,7 @@ object ProfileSchemaValidator {
                     )
                 )
             }
-            if (profile.gameId <= 0) {
+            if (lacksGameId) {
                 errors.add(
                     ValidationError(
                         profileId = pid,
@@ -817,6 +942,19 @@ object ProfileSchemaValidator {
                     message = "docsUrl '$docsUrl' must be a valid https:// URL"
                 )
             )
+        }
+
+        for (sha256 in profile.iconTables.keys) {
+            if (sha256 !in profile.sha256Hashes) {
+                errors.add(
+                    ValidationError(
+                        profileId = pid,
+                        field = "iconTables.$sha256",
+                        code = "ICON_TABLE_WITHOUT_HASH",
+                        message = "iconTables key '$sha256' must be one of this profile's sha256Hashes"
+                    )
+                )
+            }
         }
 
         // Custom species sanity.

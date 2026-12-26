@@ -71,7 +71,11 @@ data class CalcParticipantState(
     val itemProvenance: CalcItemProvenance = CalcItemProvenance.MANUAL,
     /** True when an observed item ID was outside the exact H&S item domain. */
     val itemOutOfDomain: Boolean = false,
-    val unbound: CalcUnboundParticipant? = null
+    val unbound: CalcUnboundParticipant? = null,
+    /** What the party record itself held. [ivs] can be replaced with `copy`; this cannot be rebuilt. */
+    val ivRecord: CalcIvRecord? = null,
+    val gen12: CalcGen12Participant? = null,
+    val gen45: CalcGen45Participant? = null
 ) {
     companion object {
         /**
@@ -79,6 +83,36 @@ data class CalcParticipantState(
          * item. Used by manual entry, where the user asserts these values rather than reading them.
          */
         val NONE: StatBlock = StatBlock()
+    }
+}
+
+/**
+ * The IVs and moves of one parsed party record together with the slot and personality that identify it.
+ *
+ * Only [CalcInputPreparation.fromParsed] creates one, straight from the [ParsedPokemon], and it has no
+ * `copy`, so a holder can neither pair other values with this identity nor another identity with these values.
+ */
+class CalcIvRecord private constructor(
+    internal val partySlot: Int,
+    internal val personality: Long,
+    internal val ivs: StatBlock,
+    internal val moves: List<Int>
+) {
+    override fun equals(other: Any?): Boolean = other is CalcIvRecord &&
+        partySlot == other.partySlot && personality == other.personality && ivs == other.ivs && moves == other.moves
+
+    override fun hashCode(): Int = listOf(partySlot, personality, ivs, moves).hashCode()
+
+    internal companion object {
+        /** Null for a record that is empty, invalid, an egg, or whose IVs were not read. */
+        fun from(parsed: ParsedPokemon, partySlot: Int?): CalcIvRecord? =
+            if (partySlot == null || !parsed.isValid || parsed.isEmpty || parsed.isEgg || !parsed.ivsEvsKnown) null
+            else CalcIvRecord(
+                partySlot, parsed.pid,
+                StatBlock(hp = parsed.hpIv, atk = parsed.attackIv, def = parsed.defenseIv,
+                    spa = parsed.spAttackIv, spd = parsed.spDefenseIv, spe = parsed.speedIv),
+                parsed.moves.toList()
+            )
     }
 }
 
@@ -399,7 +433,8 @@ object CalcInputPreparation {
                     partyHeldItemId = if (it.heldItemKnown) it.heldItem else null,
                     partyStatus = it.statusCondition
                 )
-            }
+            },
+            ivRecord = CalcIvRecord.from(parsed, partySlot)
         )
     }
 
@@ -516,30 +551,37 @@ object CalcInputPreparation {
 
     /**
      * The status string a live read carries: a real status name, null when the Pokemon has none, or
-     * [UNKNOWN_STATUS] for a non-zero condition matching no known bit.
+     * [UNKNOWN_STATUS] for a word that is not exactly one known condition.
      *
-     * The bit layout is the one the battle console already uses for the same purpose. A condition
-     * that matches none of these bits is reported as unknown rather than as no status, so it is
-     * refused instead of being computed as healthy.
+     * The bit layout is the one the battle console already uses for the same purpose. The game never
+     * combines conditions, so a word with contradictory or unclaimed bits is a bad read. It is
+     * reported as unknown and refused; picking one of its bits would compute a wrong status.
      */
     fun statusNameOf(parsed: ParsedPokemon): String? = statusNameOfWord(parsed.statusCondition)
 
-    fun statusNameOfWord(statusCondition: Long): String? = when {
-        statusCondition == 0L -> null
-        (statusCondition and (1L shl 7)) != 0L -> "tox"
-        (statusCondition and (1L shl 3)) != 0L -> "psn"
-        (statusCondition and (1L shl 4)) != 0L -> "brn"
-        (statusCondition and (1L shl 5)) != 0L -> "frz"
-        (statusCondition and (1L shl 6)) != 0L -> "par"
-        (statusCondition and 0x7L) != 0L -> "slp"
-        else -> UNKNOWN_STATUS
+    /**
+     * Names a raw status1 word only when the whole word is one status the engine can produce: a sleep
+     * turn count, a single status bit, or Toxic with its turn counter (bits 8-11). Combined statuses and
+     * stray bits are [UNKNOWN_STATUS], so a corrupt read is refused rather than named after one of its
+     * bits.
+     */
+    fun statusNameOfWord(statusCondition: Long): String? = when (statusCondition) {
+        0L -> null
+        in 1L..7L -> "slp"
+        1L shl 3 -> "psn"
+        1L shl 4 -> "brn"
+        1L shl 5 -> "frz"
+        1L shl 6 -> "par"
+        else -> if (statusCondition and TOXIC_COUNTER_MASK.inv() == 1L shl 7) "tox" else UNKNOWN_STATUS
     }
+
+    private const val TOXIC_COUNTER_MASK: Long = 0xF00L
 
     /** The sentinel a live read uses for an empty held-item slot. */
     const val NO_ITEM: String = "None"
 
     /**
-     * Returned by [statusNameOf] for a non-zero condition that matches no known bit. It is
+     * Returned by [statusNameOf] for a word that is not exactly one known condition. It is
      * deliberately not a real status name, so the policy refuses it instead of computing it.
      */
     const val UNKNOWN_STATUS: String = "unrecognised-status-bits"
@@ -563,10 +605,14 @@ object CalcInputPreparation {
         unknownFields = unknownFields,
         partySlot = partySlot,
         abilityId = abilityId,
-        itemId = itemId,
+        // The sentinel is dropped from [item] because the engines do not know that name, so a manual
+        // "no item" is carried as ITEM_NONE; otherwise it would read as an unstated item.
+        itemId = itemId ?: 0.takeIf { origin == CalcInputOrigin.MANUAL && item == NO_ITEM },
         itemProvenance = itemProvenance,
         itemOutOfDomain = itemOutOfDomain,
-        unbound = unbound
+        unbound = unbound,
+        gen12 = gen12,
+        gen45 = gen45
     )
 
     /**

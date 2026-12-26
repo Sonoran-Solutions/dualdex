@@ -78,6 +78,12 @@ object UserFacingErrorMapper {
     fun missingCore(): String =
         "The mGBA emulation core (libmgba_libretro.so) is missing or could not be loaded. Reinstall DualDex with a build matching your device ABI."
 
+    fun missingNdsCore(): String =
+        "The Nintendo DS emulation core (melonDS DS, libmelondsds_libretro.so) is missing or could not be loaded. Install a DualDex build that includes it for your device ABI."
+
+    fun invalidNdsRom(): String =
+        "Could not open this ROM. Make sure it is a valid, readable Nintendo DS (.nds) file and try again."
+
     fun invalidRom(): String =
         "Could not open this ROM. Make sure it is a valid, readable Game Boy Advance (.gba) file and try again."
 
@@ -155,6 +161,7 @@ object UserFacingErrorMapper {
                 RomCompatibilityMessages.RECOGNIZED_UNVERIFIED_DETAIL
             }
         }
+        RomCompatibilityStatus.COMMUNITY_UNVERIFIED -> RomCompatibilityMessages.COMMUNITY_UNVERIFIED_DETAIL
         RomCompatibilityStatus.UNSUPPORTED -> RomCompatibilityMessages.UNSUPPORTED_DETAIL
     }
 

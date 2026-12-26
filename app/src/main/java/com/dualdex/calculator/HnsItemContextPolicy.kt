@@ -832,7 +832,7 @@ object HnsItemContextPolicy {
 
     private fun turnOrder(c: Context): Proof? = when {
         c.selectedStrikeModelled != true || c.attackerAbilityId == null -> null
-        c.attackerAbilityId == ANALYTIC_ABILITY_ID -> relevant(
+        c.attackerAbilityId == ANALYTIC_ABILITY_ID && !HnsPostBetaMoveAuthority.isFutureSightMove(c.moveId) -> relevant(
             rule = "turn_order_item_attacker_analytic",
             source = "src/battle_util.c:6691",
             rationale = "The attacker's Analytic depends on turn order, which this speed item can change."
@@ -841,7 +841,7 @@ object HnsItemContextPolicy {
             rule = "turn_order_item_ordinary_move",
             source = "src/battle_util.c:6455",
             rationale = "Speed and turn order reach an ordinary move's damage only through Analytic, which the " +
-                "attacker does not have."
+                "attacker does not have or this move's effect excludes."
         )
     }
 

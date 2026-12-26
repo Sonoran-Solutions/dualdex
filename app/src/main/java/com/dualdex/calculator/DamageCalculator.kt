@@ -1,10 +1,21 @@
 package com.dualdex.calculator
 
 import android.content.Context
+import android.content.res.AssetManager
+import com.dualdex.champions.ChampionsBundleRequest
+import com.dualdex.champions.ChampionsBundleResponse
+import com.dualdex.companion.modern.ModernConsoleCatalog
 import com.dualdex.pokemon.ParsedPokemon
 import com.dualdex.pokemon.hns.Hns205SpeciesMechanics
+import com.dualdex.tactics.TacticsMoveTraits
 import org.json.JSONArray
 import org.json.JSONObject
+
+/** The calculator bundles with a QuickJS context of their own. [nativeId] is the `JsCalcRuleset` value in js_calc_engine.h. */
+enum class ModernCalcEngine(internal val nativeId: Int, internal val assetName: String) {
+    CHAMPIONS(CalcRulesetId.CHAMPIONS, ChampionsBundleRequest.ASSET_NAME),
+    GEN69(CalcRulesetId.GEN69, ModernConsoleCatalog.GEN69_ASSET_NAME)
+}
 
 object DamageCalculator {
 
@@ -12,35 +23,114 @@ object DamageCalculator {
         System.loadLibrary("dualdex_native")
     }
 
-    @Volatile private var isInitialized = false
+    private val hosts = CalcEngineHostHolder()
+    @Volatile private var gen45Assets: AssetManager? = null
+    private var isGen45Initialized = false
 
-    private external fun nativeInit(bundleJs: String): Boolean
-    private external fun nativeCalculate(inputJson: String): String?
-    private external fun nativeCleanup()
+    private external fun nativeInitRuleset(ruleset: Int, bundleJs: String): Boolean
+    private external fun nativeCalculateRuleset(ruleset: Int, inputJson: String): String?
+    private external fun nativeCleanupRuleset(ruleset: Int)
+
+    private val readyEngines = mutableSetOf<ModernCalcEngine>()
 
     fun initialize(context: Context): Boolean {
-        if (isInitialized) return true
+        if (hosts.current != null) return true
 
-        try {
-            val bundleJs = context.assets.open("calc_bundle.js").bufferedReader().use { it.readText() }
-            val unboundAddonJs = context.assets.open("unbound_calc_bundle.js").bufferedReader().use { it.readText() }
-            val expansionTierBAddonJs = context.assets.open("expansion_tierb_calc_bundle.js").bufferedReader().use { it.readText() }
-            isInitialized = nativeInit("$bundleJs\n;$unboundAddonJs\n;$expansionTierBAddonJs")
-            return isInitialized
+        val assets = context.applicationContext.assets
+        gen45Assets = assets
+        fun read(name: String) = assets.open(name).bufferedReader().use { it.readText() }
+        fun create() = CalcEngineHost(
+            loadBundle = { engine ->
+                when (engine) {
+                    CalcEngine.DEFAULT -> read("calc_bundle.js") + "\n;" + read("unbound_calc_bundle.js") +
+                        "\n;" + read("expansion_tierb_calc_bundle.js")
+                    CalcEngine.GEN12 -> read("gen12_calc_bundle.js")
+                }
+            },
+            init = ::nativeInitRuleset,
+            evaluate = ::nativeCalculateRuleset,
+            cleanup = ::nativeCleanupRuleset
+        )
+        return try {
+            hosts.initialize(::create)
         } catch (e: Exception) {
             e.printStackTrace()
-            return false
+            false
         }
     }
 
+    /** Loads the Gen 4/5 bundle on first use, so other games never pay for it. Call off the main thread. */
+    @Synchronized
+    private fun ensureGen45(): Boolean {
+        if (isGen45Initialized) return true
+        val source = gen45Assets ?: return false
+        isGen45Initialized = runCatching {
+            val bundle = source.open("gen45_calc_bundle.js").bufferedReader().use { it.readText() }
+            nativeInitRuleset(CalcRulesetId.GEN45, bundle)
+        }.getOrDefault(false)
+        return isGen45Initialized
+    }
+
+    /** Frees the Gen 4/5 engine; the next Gen 4/5 calculation loads it again. */
+    @Synchronized
+    fun releaseGen45() {
+        if (isGen45Initialized) nativeCleanupRuleset(CalcRulesetId.GEN45)
+        isGen45Initialized = false
+    }
+
+    @Synchronized
+    private fun calculateGen45(request: DamageCalculationRequest): DamageCalculationResponse {
+        if (!ensureGen45()) return DamageCalculationResponse(success = false, error = "Calculator not initialized")
+        val response = nativeCalculateRuleset(CalcRulesetId.GEN45, buildCalcRequestJson(request))
+            ?: return DamageCalculationResponse(success = false, error = "Native calculation returned null")
+        return parseCalcResponseJson(request, response)
+    }
+
+    /** Reloads the GBA engine after Gen 1/2 use. Call off the main thread: it evaluates a bundle. */
+    fun restoreDefaultEngine() {
+        runCatching { hosts.current?.ensure(CalcEngine.DEFAULT) }
+    }
+
     fun calculate(request: DamageCalculationRequest): DamageCalculationResponse {
-        if (!isInitialized) return DamageCalculationResponse(success = false, error = "Calculator not initialized")
+        if (Gen45CalcInputs.isTypeSystem(request.typeSystem)) return calculateGen45(request)
+        val host = hosts.current
+            ?: return DamageCalculationResponse(success = false, error = "Calculator not initialized")
         val reqJson = buildCalcRequestJson(request)
-        val resJsonStr = nativeCalculate(reqJson)
+        val engine = if (Gen12CalcInputs.isTypeSystem(request.typeSystem)) CalcEngine.GEN12 else CalcEngine.DEFAULT
+        val resJsonStr = runCatching { host.calculate(engine, reqJson) }.getOrNull()
             ?: return DamageCalculationResponse(success = false, error = "Native calculation returned null")
 
         return parseCalcResponseJson(request, resJsonStr)
     }
+
+    /**
+     * Runs one raw request in [engine], loading its bundle on first use; call it off the main thread.
+     * Null when the engine is unavailable. A refused request is a `success: false` response instead.
+     */
+    fun evaluateModern(context: Context, engine: ModernCalcEngine, requestJson: String): String? {
+        val isReady = synchronized(readyEngines) {
+            engine in readyEngines || loadModern(context, engine).also { if (it) readyEngines += engine }
+        }
+        return if (isReady) nativeCalculateRuleset(engine.nativeId, requestJson) else null
+    }
+
+    private fun loadModern(context: Context, engine: ModernCalcEngine): Boolean = try {
+        nativeInitRuleset(engine.nativeId, context.assets.open(engine.assetName).bufferedReader().use { it.readText() })
+    } catch (e: java.io.IOException) {
+        android.util.Log.e("DualDex", "Cannot read ${engine.assetName}", e)
+        false
+    }
+
+    /** Champions Stat Points, or the EV system of [generation] 6..9 when one is given. */
+    fun calculateModern(context: Context, request: ChampionsBundleRequest, generation: Int? = null): ChampionsBundleResponse =
+        if (generation == null) {
+            ChampionsBundleResponse.parse(evaluateModern(context, ModernCalcEngine.CHAMPIONS, request.toJson()), request.mode)
+        } else {
+            ChampionsBundleResponse.parse(
+                evaluateModern(context, ModernCalcEngine.GEN69, request.toGen69Json(generation)),
+                ChampionsBundleRequest.GEN69_RULESETS.getValue(generation)
+            )
+        }
 
     fun calculateFromParsed(
         attacker: ParsedPokemon,
@@ -88,22 +178,30 @@ internal fun expectedAddonDisplayMetadata(request: DamageCalculationRequest): Ad
     else -> null
 }
 
+/** [value] as a non-empty list of non-negative integers, or null when it is anything else. */
+private fun rollsOrNull(value: Any?): List<Int>? {
+    val array = value as? JSONArray ?: return null
+    return List(array.length()) { (array.opt(it) as? Int)?.takeIf { roll -> roll >= 0 } ?: return null }
+        .takeIf { it.isNotEmpty() }
+}
+
 /** Parses the engine response without loading JNI, shared by production and JVM regressions. */
 internal fun parseCalcResponseJson(
     request: DamageCalculationRequest,
     resJsonStr: String
 ): DamageCalculationResponse {
+    if (Gen12CalcInputs.isTypeSystem(request.typeSystem)) return Gen12CalcInputs.parseResponse(request, resJsonStr)
+    if (Gen45CalcInputs.isTypeSystem(request.typeSystem)) return Gen45CalcInputs.parseResponse(request, resJsonStr)
     val isUnbound = request.typeSystem == UnboundCalcInputs.TYPE_SYSTEM
     val isExpansionTierB = request.typeSystem == TierBCalcInputs.EXPANSION_TYPE_SYSTEM
     val isAddon = isUnbound || isExpansionTierB
     val isTierB = isExpansionTierB ||
         (isUnbound && CalcLimitation.TIER_B_ESTIMATED_ENGINE in request.preparationLimitations)
-    val invalidResultError = if (isUnbound) "Invalid Unbound calculator result" else "Invalid addon calculator result"
-    val invalidRollError = if (isUnbound) "Invalid Unbound damage roll" else "Invalid addon damage roll"
-    val resObj = if (isAddon) {
-        runCatching { JSONObject(resJsonStr) }.getOrNull()
-            ?: return DamageCalculationResponse(success = false, error = invalidResultError)
-    } else JSONObject(resJsonStr)
+    val engine = if (isUnbound) "Unbound " else if (isExpansionTierB) "addon " else ""
+    val invalidResultError = "Invalid ${engine}calculator result"
+    val invalidRollError = "Invalid ${engine}damage roll"
+    val resObj = runCatching { JSONObject(resJsonStr) }.getOrNull()
+        ?: return DamageCalculationResponse(success = false, error = invalidResultError)
     val success = if (isAddon) resObj.opt("success") == true else resObj.optBoolean("success", false)
     if (!success) {
         return DamageCalculationResponse(
@@ -112,24 +210,72 @@ internal fun parseCalcResponseJson(
         )
     }
 
-    val rangeArray = resObj.optJSONArray(if (isAddon) "damage" else "range") ?: JSONArray()
-    val rangeList = mutableListOf<Int>()
-    for (i in 0 until rangeArray.length()) {
-        if (isAddon) {
-            val roll = rangeArray.opt(i) as? Int
-                ?: return DamageCalculationResponse(success = false, error = invalidRollError)
-            rangeList.add(roll)
-        } else {
-            rangeList.add(rangeArray.getInt(i))
+    // Validate the two wire endpoints independently of the full distribution used by the planner.
+    val damage = resObj.opt("damage")
+    val endpoints = rollsOrNull(resObj.opt("range"))
+    val repeated = HnsRepeatedStrikeAuthority.isFamily(request)
+    val isMatrix = !isAddon && (resObj.opt("minDamage") is JSONArray || resObj.opt("maxDamage") is JSONArray ||
+        (damage is JSONArray && (0 until damage.length()).any { damage.opt(it) is JSONArray }))
+    var minDamage = resObj.opt("minDamage") as? Int ?: 0
+    var maxDamage = resObj.opt("maxDamage") as? Int ?: 0
+    val reportedRolls = when {
+        repeated -> {
+            if (resObj.optJSONArray("range")?.length() != 0 || resObj.optJSONArray("damage")?.length() != 0 ||
+                resObj.opt("minDamage") !is Int || resObj.opt("maxDamage") !is Int || minDamage !in 0..maxDamage
+            ) return DamageCalculationResponse(success = false, error = invalidResultError)
+            emptyList()
         }
+        isMatrix -> {
+            val fixedHits = TacticsMoveTraits.fixedHitCount(request.move.name)
+            val matrix = damage as? JSONArray
+            val hits = matrix?.let { rows -> List(rows.length()) { rollsOrNull(rows.opt(it)).orEmpty() } }.orEmpty()
+            val fixed = fixedHits != null && fixedHits == hits.size
+            fun matches(key: String, hit: List<Int>, total: Int) =
+                rollsOrNull(resObj.opt(key)) == hit || (fixed && resObj.opt(key) == total)
+            if (hits.isEmpty() || hits.any { it.isEmpty() } || endpoints?.size != 2 ||
+                endpoints[0].toLong() != hits.sumOf { it.min().toLong() } ||
+                endpoints[1].toLong() != hits.sumOf { it.max().toLong() } ||
+                !matches("minDamage", hits.first(), endpoints[0]) || !matches("maxDamage", hits.last(), endpoints[1])
+            ) return DamageCalculationResponse(success = false, error = "Invalid multi-hit damage")
+            // Only a known, fixed count makes the engine's assumed total usable.
+            minDamage = if (fixed) endpoints[0] else 0
+            maxDamage = if (fixed) endpoints[1] else 0
+            emptyList()
+        }
+        isAddon -> rollsOrNull(damage) ?: return DamageCalculationResponse(success = false, error = invalidRollError)
+        else -> {
+            if (endpoints?.size != 2 || resObj.opt("minDamage") !is Int || resObj.opt("maxDamage") !is Int ||
+                minDamage !in 0..maxDamage
+            ) return DamageCalculationResponse(success = false, error = invalidResultError)
+            // Legacy readers may supply just the endpoints or one fixed value.
+            val rolls = when (damage) {
+                null -> null
+                is Int -> listOf(damage)
+                else -> rollsOrNull(damage) ?: return DamageCalculationResponse(success = false, error = invalidRollError)
+            }
+            if (rolls != null && (minDamage != rolls.min() || maxDamage != rolls.max()))
+                return DamageCalculationResponse(success = false, error = invalidResultError)
+            if (endpoints == listOf(minDamage, maxDamage)) rolls
+            else {
+                // Fixed damage once per hit (Parental Bond Seismic Toss). No total distribution.
+                if (rolls == null || rolls.size !in 2..15 || minDamage != maxDamage ||
+                    endpoints.any { it.toLong() != minDamage.toLong() * rolls.size }
+                ) return DamageCalculationResponse(success = false, error = invalidResultError)
+                emptyList()
+            }
+        }
+    }
+    val rangeList = when {
+        repeated -> emptyList()
+        damage is Int || reportedRolls.isNullOrEmpty() -> endpoints.orEmpty()
+        else -> reportedRolls
     }
     var validatedExpansionEffectiveness: Double? = null
     if (isAddon) {
-        val endpoints = resObj.optJSONArray("range")
         val min = resObj.opt("minDamage") as? Int
         val max = resObj.opt("maxDamage") as? Int
         if (resObj.opt("typeSystem") != request.typeSystem || min == null || max == null ||
-            endpoints == null || endpoints.length() != 2 || endpoints.opt(0) != min || endpoints.opt(1) != max ||
+            endpoints != listOf(min, max) ||
             !validUnboundRolls(rangeList, min, max)
         ) return DamageCalculationResponse(success = false, error = invalidResultError)
 
@@ -180,21 +326,27 @@ internal fun parseCalcResponseJson(
     }
 
     val sequence = parseRepeatedStrikeResult(resObj)
-    if (HnsRepeatedStrikeAuthority.isFamily(request) && sequence == null)
+    val hnsMoveId = if (request.typeSystem == "hns_2_0_5")
+        com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id else null
+    if (repeated != (sequence != null))
         return DamageCalculationResponse(success = false, error = "Repeated-strike result missing or malformed")
     val semiPreview = request.typeSystem == "hns_2_0_5" &&
-        com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id in
-        com.dualdex.pokemon.hns.Hns205MoveEffects.semiInvulnerablePreviewMoveIds
+        hnsMoveId in com.dualdex.pokemon.hns.Hns205MoveEffects.semiInvulnerablePreviewMoveIds
     if (semiPreview && resObj.optString("damageScope") != CalcResultPresentation.DAMAGING_TURN_PREVIEW_SCOPE)
         return DamageCalculationResponse(success = false, error = "Damaging-turn preview scope missing or malformed")
     return DamageCalculationResponse(
         success = true,
-        damageScope = if (semiPreview)
-            CalcResultPresentation.DAMAGING_TURN_PREVIEW_SCOPE else null,
+        // A conditional move keeps its assumptions even if the engine omitted them.
+        damageScope = hnsMoveId?.let { id ->
+            resObj.optNullableString("damageScope")?.takeIf { it.isNotBlank() }
+                ?: HnsPostBetaMoveAuthority.damageScopeCaveat(id, request.hnsLiveBattleState?.attackerTimesGotHit)
+        },
         repeatedStrike = sequence,
-        minDamage = resObj.optInt("minDamage", 0),
-        maxDamage = resObj.optInt("maxDamage", 0),
+        minDamage = minDamage,
+        maxDamage = maxDamage,
         range = rangeList,
+        damageRolls = if (sequence != null) emptyList() else reportedRolls ?: rangeList,
+        rollsAreEndpointsOnly = reportedRolls == null && rangeList.distinct().size > 1,
         desc = resObj.optString("desc", ""),
         moveName = resObj.optString("moveName", ""),
         moveCategory = resObj.optString("moveCategory", ""),
@@ -240,9 +392,19 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
         TierBCalcInputs.EXPANSION_TYPE_SYSTEM ->
             request.expansionTierBOperands?.toJson()?.toString()
                 ?: JSONObject().put("typeSystem", TierBCalcInputs.EXPANSION_TYPE_SYSTEM).toString()
+        // The engine rejects unknown keys, so the internal type-system tag is never sent; an empty
+        // object (operands missing) is refused by it.
+        Gen12CalcInputs.GEN1_TYPE_SYSTEM, Gen12CalcInputs.GEN2_TYPE_SYSTEM ->
+            (request.gen12Operands?.toJson() ?: JSONObject()).toString()
+        Gen45CalcInputs.GEN4_TYPE_SYSTEM, Gen45CalcInputs.GEN5_TYPE_SYSTEM ->
+            (request.gen45Operands?.toJson() ?: JSONObject()).toString()
         else -> JSONObject().apply {
-        val semiInvulnerablePreview = request.typeSystem == "hns_2_0_5" &&
-            com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)?.id in
+        val pinnedHnsMove = if (request.typeSystem == "hns_2_0_5") {
+            com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)
+        } else {
+            null
+        }
+        val semiInvulnerablePreview = pinnedHnsMove?.id in
             com.dualdex.pokemon.hns.Hns205MoveEffects.semiInvulnerablePreviewMoveIds
         put("gen", request.gen)
         if (HnsRepeatedStrikeAuthority.isFamily(request)) {
@@ -320,7 +482,8 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                 })
             }
             request.hnsLiveBattleState?.let { live ->
-                if (semiInvulnerablePreview) {
+                // Sky Drop's grounded phase is proven from the same two operands.
+                if (semiInvulnerablePreview || HnsPostBetaMoveAuthority.isSkyDrop(request)) {
                     live.attackerSemiInvulnerableState?.let { put("hnsAttackerSemiInvulnerableState", it) }
                     live.attackerMultipleTurns?.let { put("hnsMultipleTurns", it) }
                 }
@@ -362,6 +525,16 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                 live.attackerGimmick?.let { put("hnsActiveGimmick", it) }
                 live.attackerSelectedGimmick?.let { put("hnsSelectedGimmick", it) }
                 live.attackerAteBerry?.let { put("hnsAttackerAteBerry", it) }
+                if (HnsRepeatedStrikeCountAuthority.isEscalatingMove(pinnedHnsMove?.id)) {
+                    live.attackerSureHitOnDefender?.let { put("hnsSureHitOnDefender", it) }
+                    live.attackerUsedMicleBerry?.let { put("hnsUsedMicleBerry", it) }
+                }
+                when (pinnedHnsMove?.id) {
+                    HnsPostBetaMoveAuthority.MOVE_RETALIATE ->
+                        live.attackerRetaliateTimer?.let { put("hnsRetaliateTimer", it) }
+                    HnsPostBetaMoveAuthority.MOVE_STOMPING_TANTRUM, HnsPostBetaMoveAuthority.MOVE_TEMPER_FLARE ->
+                        live.attackerStompingTantrumTimer?.let { put("hnsStompingTantrumTimer", it) }
+                }
                 if (live.attackerAnalyticTurnOrder != HnsAnalyticTurnOrder.UNKNOWN) {
                     put("hnsAnalyticTurnOrder", live.attackerAnalyticTurnOrder.name)
                 }
@@ -480,6 +653,12 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                 }
                 live.defenderStatus1?.let { put("status1", it) }
                 live.defenderPersistentVolatiles?.let { put("hnsSubstitute", it.substitute); put("hnsEndured", it.endured) }
+                if (HnsRepeatedStrikeCountAuthority.isEscalatingMove(pinnedHnsMove?.id)) {
+                    live.defenderGlaiveRush?.let { put("hnsGlaiveRush", it) }
+                    live.defenderPersistentVolatiles?.let {
+                        put("hnsForesight", it.foresight); put("hnsMiracleEye", it.miracleEye); put("hnsTelekinesis", it.telekinesis)
+                    }
+                }
                 request.defender.abilityId?.let { put("hnsEffectiveAbilityId", it) }
                 live.defenderSpeciesId?.let { put("hnsSpeciesId", it) }
                 live.defenderNeutralizingGas?.let { put("hnsNeutralizingGas", it) }
@@ -525,14 +704,10 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
         }
         request.hnsLiveBattleState?.defenderChosenMove?.let { defObj.put("hnsChosenMove", it) }
         request.hnsLiveBattleState?.defenderProtectedMethod?.let { defObj.put("hnsProtectedMethod", it) }
+        request.hnsLiveBattleState?.defenderRecordMoves?.let { defObj.put("hnsRecordMoves", JSONArray(it)) }
         put("defender", defObj)
 
         // Move
-        val pinnedHnsMove = if (request.typeSystem == "hns_2_0_5") {
-            com.dualdex.pokemon.hns.HeartAndSoul205DataPack.getMoveByName(request.move.name)
-        } else {
-            null
-        }
         val hnsFixedSingleHitMove = pinnedHnsMove?.let { move ->
             move.power > 0 && com.dualdex.pokemon.hns.HnsMoveMechanicsRegistry.classify(move.id).category.isSupportedFixedSingleHit
         }
@@ -697,7 +872,9 @@ internal fun buildCalcRequestJson(request: DamageCalculationRequest): String =
                         put("hnsMoveFamily", com.dualdex.pokemon.hns.HnsMoveMechanicsCategory.FIXED_SINGLE_HIT_BRINE.name)
                     }
                     val postBetaCategory = com.dualdex.pokemon.hns.HnsMoveMechanicsRegistry.classify(moveId).category
-                    if (HnsPostBetaMoveAuthority.isPostBetaCategory(postBetaCategory)) {
+                    if (HnsPostBetaMoveAuthority.isPostBetaCategory(postBetaCategory) ||
+                        postBetaCategory == com.dualdex.pokemon.hns.HnsMoveMechanicsCategory.ESCALATING_THREE_HIT
+                    ) {
                         put("hnsMoveFamily", postBetaCategory.name)
                     }
                     put("hnsIsEarthquake", moveId in com.dualdex.pokemon.hns.Hns205MoveEffects.fixedSingleHitEarthquakeMoveIds)
@@ -841,6 +1018,7 @@ internal fun parseRepeatedStrikeResult(response: JSONObject): RepeatedStrikeResu
     }
     fun ints(a: JSONArray) = (0 until a.length()).map { integer(a.get(it)) }
     val totals = s.getJSONArray("totals")
+    val later = s.optJSONArray("laterStrikeRolls") ?: JSONArray()
     require(totals.length() in 1..4 && s.getJSONArray("totalUnavailableReasons").length() == 0)
     val parsedTotals = (0 until totals.length()).map { index ->
         val t = totals.getJSONObject(index)
@@ -850,5 +1028,6 @@ internal fun parseRepeatedStrikeResult(response: JSONObject): RepeatedStrikeResu
     val assumptions = s.getJSONArray("assumptions")
     RepeatedStrikeResult(ints(s.getJSONArray("nominalCounts")), ints(s.getJSONArray("firstStrikeRolls")),
         parsedTotals,
-        (0 until assumptions.length()).map(assumptions::getString))
+        (0 until assumptions.length()).map(assumptions::getString),
+        laterStrikeRolls = (0 until later.length()).map { ints(later.getJSONArray(it)) })
 }.getOrNull()

@@ -7,7 +7,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from report_move_coverage import CENSUS, ROOT, report
+from report_move_coverage import CENSUS, ROOT, load_inventory, report
 
 START = "2d57cf8b991b04e676fd6d920ddcdf52159f1735"
 SLICE13 = "c91f024ad50f428fdd99b537e2caa6dab3abd431"
@@ -23,7 +23,7 @@ p.add_argument("--check", action="store_true")
 a = p.parse_args()
 before = json.loads(gzip.decompress(subprocess.check_output(["git", "show", f"{START}:{CENSUS}"], cwd=ROOT)))
 after = json.loads(gzip.decompress(subprocess.check_output(["git", "show", f"{SLICE13}:{CENSUS}"], cwd=ROOT)))
-inventory = json.loads((ROOT / "tools/hns-calc-census/trainer_inventory.json").read_text())
+inventory = load_inventory()
 assert inventory == json.loads(subprocess.check_output(
     ["git", "show", f"{START}:tools/hns-calc-census/trainer_inventory.json"], cwd=ROOT))
 # Preserve the historical ranking as measured at Slice 15's starting main.

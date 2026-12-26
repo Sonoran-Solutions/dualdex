@@ -1,5 +1,9 @@
 package com.dualdex.romhack
 
+import com.dualdex.community.CommunityManifestV1
+import com.dualdex.pokemon.RomIconTableSpec
+import com.dualdex.system.SystemId
+
 data class SpeciesOverride(
     val name: String,
     val type1: String,
@@ -65,8 +69,27 @@ data class RomHackProfile(
     val partySwitchVerified: Boolean = false,
     val partyActionMenuVerified: Boolean = false,
     val gameDataPackId: String? = null,
-    val schemaVersion: Int = CURRENT_SCHEMA_VERSION
+    /**
+     * Optional party mini-icon tables by lowercase ROM SHA-256; each key must be one of
+     * [sha256Hashes]. Addresses belong to one exact build, so they are never shared between hashes.
+     * Omitted means procedural Poké Balls. Resolved by `RuntimeIconTables`.
+     */
+    val iconTables: Map<String, RomIconTableSpec> = emptyMap(),
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    /** Target console. Dual-mode Game Boy cartridges may use either the GB or GBC extension. */
+    val system: SystemId = SystemId.GBA,
+    /** Nintendo DS cartridge game codes (header offset 0x0C) this game ships under; NDS profiles only. */
+    val gameCodes: List<String> = emptyList(),
+    /** The user-imported manifest this profile came from; null for every bundled profile. */
+    val communityManifest: CommunityManifestV1? = null
 ) {
+    /**
+     * True for user-imported metadata. [RuntimeRomTrust] and [RomCompatibility] refuse live memory
+     * for such a profile whatever its other flags say.
+     */
+    val isCommunityManifest: Boolean
+        get() = communityManifest != null
+
     fun isSupportedVanillaGen3(): Boolean =
         isVerified && memoryLayoutVerified && engine.equals("Vanilla", ignoreCase = true) && !hasPhysSpecSplit && customSpecies.isEmpty() && gameId in 1..5
 

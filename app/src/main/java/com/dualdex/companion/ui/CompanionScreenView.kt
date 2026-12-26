@@ -11,12 +11,15 @@ import android.media.ToneGenerator
 import android.net.Uri
 import android.text.TextUtils
 import android.util.Log
+import android.view.FocusFinder
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.TouchDelegate
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.webkit.WebView
 import android.widget.AdapterView
 import android.widget.Checkable
@@ -30,14 +33,15 @@ import androidx.core.content.ContextCompat
 import com.dualdex.R
 import com.dualdex.adaptive.ChromeDensity
 import com.dualdex.adaptive.DisplayLayoutPolicy
+import com.dualdex.champions.ui.ChampionsCompanionScreenView
 import com.dualdex.companion.CompanionNavigation
+import com.dualdex.companion.SecondaryBack
 import com.dualdex.companion.CompanionTab
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.emulator.ShaderFilter
 import com.dualdex.retroachievements.RaSessionState
 import com.dualdex.retroachievements.RetroAchievementsService
 import com.dualdex.romhack.RomCompatibilityMessages
-import com.dualdex.romhack.RomHackProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -64,6 +68,7 @@ class CompanionScreenView(
     private val onStretchChanged: ((Boolean) -> Unit)? = null,
     private val onChooseSavesFolderRequested: (() -> Unit)? = null,
     private val onVisualStyleChanged: (() -> Unit)? = null,
+    private val onRestoredSavesImported: (() -> Unit)? = null,
     private val onCloseOrCollapseRequested: (() -> Unit)? = null,
     /** Single-window host only: 1-tap Clamshell ↔ Auto. Null on the external presentation. */
     private val onQuickClamshellToggle: (() -> Unit)? = null,
@@ -95,6 +100,8 @@ class CompanionScreenView(
     private var headerTargets: List<Pair<View, Rect>> = emptyList()
     internal val sheetHeader: View get() = contextBar
     private val profileLabel: TextView
+    /** Community disclosure: no weight and no ellipsis, unlike [profileLabel]. */
+    private val trustBadge: TextView
     private val liveIndicator: TextView
     private val battleIndicator: TextView
     private var layoutPresetBtn: TextView? = null
@@ -146,6 +153,7 @@ class CompanionScreenView(
     private val battleView: BattleConsoleScreenView get() = battleViewHolder.value
     private val docsViewHolder = lazy { DocsScreenView(context, viewModel) }
     private val docsView: DocsScreenView get() = docsViewHolder.value
+    private val championsView by lazy { ChampionsCompanionScreenView(context, viewModel.championsSession) }
     private val cheatsView: CheatsScreenView by lazy { CheatsScreenView(context, viewModel) }
     private val savesView: SaveStateScreenView by lazy {
         SaveStateScreenView(context, viewModel, onImportSaveRequested, onExportSaveRequested, onChooseSavesFolderRequested)
@@ -159,23 +167,26 @@ class CompanionScreenView(
             onStretchChanged,
             onTabSelected = ::switchTab,
             onChooseSavesFolderRequested = onChooseSavesFolderRequested,
-            onVisualStyleChanged = onVisualStyleChanged
+            onVisualStyleChanged = onVisualStyleChanged,
+            onRestoredSavesImported = onRestoredSavesImported,
+            hostScope = { viewScope }
         )
     }
     private val retroAchievements = RetroAchievementsService.get(context)
     private val achievementsViewHolder = lazy {
         AchievementsScreenView(context, retroAchievements) { navigateTo(CompanionTab.MORE) }
     }
-    private val moreView by lazy { MoreScreenView(context, ::navigateTo, viewModel::openAchievements) }
-    private val hardcoreCheatsNotice by lazy {
-        TextView(context).apply {
-            text = "Cheats are unavailable during Hardcore. Change the mode in More → Achievements."
-            setTextColor(DualDexTheme.Color.textPrimary)
-            textSize = DualDexTheme.Type.body
-            val inset = context.dp(DualDexTheme.Spacing.section)
-            setPadding(inset, inset, inset, inset)
-        }
+    private val moreViewHolder = lazy {
+        MoreScreenView(
+            context,
+            { DiagnosticsSession.sample(viewModel, retroAchievements) },
+            ::navigateTo,
+            viewModel::openAchievements,
+            viewModel::openNuzlocke
+        )
     }
+    private val moreView by moreViewHolder
+    private val nuzlockeView by lazy { NuzlockeScreenView(context, viewModel) { navigateTo(CompanionTab.MORE) } }
     private val richPresenceView = TextView(context).apply {
         textSize = DualDexTheme.Type.meta
         setTextColor(DualDexTheme.Color.textSecondary)
@@ -198,14 +209,23 @@ class CompanionScreenView(
     }
     private var unlockTone: ToneGenerator? = null
     private var achievementsOpen = false
+    private var nuzlockeOpen = false
 
     private var currentTab: CompanionTab = CompanionTab.HOME
+
+    /** Last focused control per screen (Achievements and Nuzlocke share the More tab), kept across rebuilds. */
+    private val focusMemory = FocusMemory<Triple<CompanionTab, Boolean, Boolean>>()
+    private val destination get() = Triple(currentTab, achievementsOpen, nuzlockeOpen)
+    private var contentFocus: View? = null
+    private val focusTracker = ViewTreeObserver.OnGlobalFocusChangeListener { _, focused -> onFocusMoved(focused) }
     private var viewScope: CoroutineScope? = null
 
     init {
         isFocusable = true
         isFocusableInTouchMode = true
         descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+        // A focus parking spot, not something for TalkBack to stop on; children stay visible to it.
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         orientation = VERTICAL
         val navigator = DualDexTheme.isNavigator
         // Shell rim, bezel and bar sizes depend on the chrome density: see applyChromeDensity().
@@ -224,6 +244,8 @@ class CompanionScreenView(
                 contentDescription = "Close companion"
                 setTextColor(DualDexTheme.Color.textPrimary)
                 isFocusable = true
+                isFocusableInTouchMode = false
+                DualDexComponents.applyFocusRing(this)
                 setOnClickListener { close() }
             }
             closeButton = button
@@ -243,6 +265,17 @@ class CompanionScreenView(
             ellipsize = TextUtils.TruncateAt.END
             maxLines = 1
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        trustBadge = DualDexComponents.microLabel(context, "", DualDexTheme.Color.warning).apply {
+            textSize = DualDexTheme.Type.compact
+            letterSpacing = 0f
+            // Wraps to a second line instead of being cut on a very narrow rail or at large text sizes.
+            isSingleLine = false
+            maxLines = 2
+            ellipsize = null
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            contentDescription = "Unverified community profile. ${RomCompatibilityMessages.COMMUNITY_UNVERIFIED_DETAIL}"
+            visibility = View.GONE
         }
         // Text plus colour, so trust is never communicated by colour alone.
         liveIndicator = DualDexComponents.microLabel(context, "● LIVE", DualDexTheme.Color.success).apply {
@@ -285,6 +318,10 @@ class CompanionScreenView(
             }
         )
 
+        // Before the title and the optional actions, so it is measured, and read out, first.
+        contextBar.addView(trustBadge, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = context.dp(DualDexTheme.Spacing.compact)
+        })
         contextBar.addView(profileLabel)
         contextBar.addView(liveIndicator, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
             marginStart = context.dp(DualDexTheme.Spacing.compact)
@@ -376,16 +413,18 @@ class CompanionScreenView(
 
     fun switchTab(tab: CompanionTab) {
         val showAchievements = tab == CompanionTab.MORE && viewModel.achievementsOpen.value
-        val showCheatNotice = tab == CompanionTab.CHEATS && !viewModel.coreCoordinator.raHardcorePolicy.mayUseCheats
-        val unchangedCheats = tab != CompanionTab.CHEATS ||
-            (contentContainer.getChildAt(0) === hardcoreCheatsNotice) == showCheatNotice
+        val showNuzlocke = tab == CompanionTab.MORE && viewModel.nuzlockeOpen.value
         if (currentTab == tab && contentContainer.childCount > 0 &&
-            achievementsOpen == showAchievements && unchangedCheats) {
+            achievementsOpen == showAchievements && nuzlockeOpen == showNuzlocke
+        ) {
             updateNavigationSelection(tab)
             return
         }
+        val hadContentFocus = !isInTouchMode && contentContainer.hasFocus()
+        contentFocus = null // Leaving on purpose: nothing for onFocusMoved to restore.
         currentTab = tab
         achievementsOpen = showAchievements
+        nuzlockeOpen = showNuzlocke
         contentContainer.removeAllViews()
         val activeView: View = when (tab) {
             CompanionTab.HOME -> homeView.apply {
@@ -407,18 +446,187 @@ class CompanionScreenView(
                 refreshUI()
             }
             CompanionTab.DOCS -> docsView.apply { refreshUI() }
-            CompanionTab.CHEATS -> if (showCheatNotice) hardcoreCheatsNotice else cheatsView.apply { refreshUI() }
+            CompanionTab.CHEATS -> cheatsView.apply { refreshUI() }
             CompanionTab.SAVES -> savesView.apply { refreshUI() }
+            CompanionTab.CHAMPIONS -> championsView
             CompanionTab.SETTINGS -> settingsView
             CompanionTab.MORE -> if (showAchievements) {
                 achievementsViewHolder.value.apply { render(retroAchievements.state.value) }
+            } else if (showNuzlocke) {
+                nuzlockeView.apply { refreshUI() }
             } else moreView
         }
         contentContainer.addView(activeView)
         // Feature views must never leave the shared clock/battery context strip hidden.
         updateContextBar()
         updateNavigationSelection(tab)
+        if (hadContentFocus) (contentTarget() ?: selectedTabButton())?.requestFocus()
     }
+
+    // ---- Controller focus: CompanionFocusPolicy decides, this section resolves views ----
+
+    private fun regionOf(view: View?): FocusRegion? {
+        var current = view
+        while (current != null) {
+            when (current) {
+                this -> return FocusRegion.SINK
+                contentContainer -> return FocusRegion.CONTENT
+                navBar -> return FocusRegion.NAV_BAR
+                contextBar -> return FocusRegion.HEADER
+            }
+            current = current.parent as? View
+        }
+        return null
+    }
+
+    private fun selectedTabButton(): View? = tabButtons[CompanionNavigation.primaryTabFor(currentTab)]
+
+    private fun canHoldFocus(view: View) = view.isShown && view.isFocusable && view.isEnabled
+
+    /** The remembered control, else the first one that is not a text field (which opens a keyboard). */
+    private fun contentTarget(): View? {
+        val controls = contentContainer.focusables()
+        return rememberedControl(controls)
+            ?: controls.firstOrNull { !it.onCheckIsTextEditor() }
+            ?: controls.firstOrNull()
+    }
+
+    private fun rememberedControl(controls: List<View>): View? =
+        focusMemory.resolve(destination, controls.focusKeys())
+            ?.let(controls::get)
+            ?.takeIf(::canHoldFocus)
+
+    private fun contentTargetFrom(region: FocusRegion): View? = contentTarget()
+        ?: headerControls().firstOrNull { it.isShown }
+            ?.takeIf { CompanionFocusPolicy.emptyPaneExit(region) == FocusRegion.HEADER }
+        ?: selectedTabButton()
+
+    private fun siblingTab(focused: View, step: Int): View? {
+        val from = tabButtons.entries.firstOrNull { it.value === focused }?.key ?: currentTab
+        return tabButtons[CompanionFocusPolicy.cycle(from, step)]
+    }
+
+    private fun focusDirection(androidDirection: Int): FocusDirection? = when (androidDirection) {
+        View.FOCUS_UP -> FocusDirection.UP
+        View.FOCUS_DOWN -> FocusDirection.DOWN
+        View.FOCUS_LEFT -> FocusDirection.LEFT
+        View.FOCUS_RIGHT -> FocusDirection.RIGHT
+        else -> null
+    }
+
+    override fun focusSearch(direction: Int): View? =
+        resolveFocusMove(this, direction) ?: super.focusSearch(direction)
+
+    override fun focusSearch(focused: View?, direction: Int): View? =
+        focused?.let { resolveFocusMove(it, direction) } ?: super.focusSearch(focused, direction)
+
+    private fun resolveFocusMove(focused: View, androidDirection: Int): View? {
+        val direction = focusDirection(androidDirection) ?: return null
+        val region = regionOf(focused) ?: return null
+        val neighbour = if (region == FocusRegion.SINK) null
+            else FocusFinder.getInstance().findNextFocus(this, focused, androidDirection)
+        return when (CompanionFocusPolicy.resolveMove(region, direction, regionOf(neighbour))) {
+            FocusMove.NEIGHBOUR -> neighbour
+            FocusMove.CONTENT_TARGET -> contentTargetFrom(region)
+            FocusMove.SELECTED_TAB -> selectedTabButton()
+            FocusMove.PREVIOUS_TAB -> siblingTab(focused, -1)
+            FocusMove.NEXT_TAB -> siblingTab(focused, 1)
+            FocusMove.STAY -> focused
+        }
+    }
+
+    /** Enters or leaves a control nested in a clickable card; see [CompanionFocusPolicy.nestedDirection]. */
+    private fun nestedFocusMove(focused: View, androidDirection: Int): View? {
+        val direction = focusDirection(androidDirection) ?: return null
+        fun directionTo(parent: ViewGroup, child: View): FocusDirection {
+            val rect = Rect(0, 0, child.width, child.height)
+            parent.offsetDescendantRectToMyCoords(child, rect)
+            return CompanionFocusPolicy.nestedDirection(
+                (rect.exactCenterX() - parent.width / 2f) / parent.width.coerceAtLeast(1),
+                (rect.exactCenterY() - parent.height / 2f) / parent.height.coerceAtLeast(1)
+            )
+        }
+        if (focused is ViewGroup && focused.isClickable && focused !== this) {
+            focused.focusables().firstOrNull { it !== focused && directionTo(focused, it) == direction }
+                ?.let { return it }
+        }
+        var card = focused.parent as? ViewGroup
+        while (card != null && card !== contentContainer && card !== this) {
+            if (card.isClickable && card.isFocusable) {
+                val leaves = directionTo(card, focused).opposite == direction &&
+                    FocusFinder.getInstance().findNextFocus(card, focused, androidDirection) == null
+                return card.takeIf { leaves }
+            }
+            card = card.parent as? ViewGroup
+        }
+        return null
+    }
+
+    /** The host's router only forwards these keys while no game is receiving them. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val freshPress = event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
+        val androidDirection = when (event.keyCode) {
+            KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1 -> {
+                if (freshPress) cycleTab(if (event.keyCode == KeyEvent.KEYCODE_BUTTON_L1) -1 else 1)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP -> View.FOCUS_UP
+            KeyEvent.KEYCODE_DPAD_DOWN -> View.FOCUS_DOWN
+            KeyEvent.KEYCODE_DPAD_LEFT -> View.FOCUS_LEFT
+            KeyEvent.KEYCODE_DPAD_RIGHT -> View.FOCUS_RIGHT
+            else -> return super.dispatchKeyEvent(event)
+        }
+        // Before the children: a ScrollView moves focus itself and would skip the nested control.
+        if (event.action == KeyEvent.ACTION_DOWN &&
+            findFocus()?.let { nestedFocusMove(it, androidDirection) }?.requestFocus() == true
+        ) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun cycleTab(step: Int) {
+        navigateTo(CompanionFocusPolicy.cycle(currentTab, step))
+        (contentTarget() ?: selectedTabButton())?.requestFocusFromTouch()
+    }
+
+    /**
+     * Screens rebuild rows in place. When that removes, hides or disables the focused control,
+     * Android moves focus to an arbitrary view in the window; bring it back to the same spot.
+     */
+    private fun onFocusMoved(focused: View?) {
+        val previous = contentFocus
+        if (focused != null && regionOf(focused) == FocusRegion.CONTENT) {
+            contentFocus = focused
+            focusMemory.remember(destination, focusKeyOf(focused, contentContainer.focusables().indexOf(focused)))
+        } else if (previous != null) {
+            contentFocus = null
+            if (!canHoldFocus(previous)) post(::restoreContentFocus)
+        }
+    }
+
+    private fun restoreContentFocus() {
+        if (isInTouchMode || !isShown || contentContainer.hasFocus()) return
+        (rememberedControl(contentContainer.focusables()) ?: selectedTabButton())?.requestFocus()
+    }
+
+    private fun backStep(): CompanionBackStep = CompanionFocusPolicy.resolveBack(
+        hasDocsHistory = canHandleDocsBackPress(),
+        hasDetail = backHandler()?.hasBackStep == true,
+        isSecondaryScreen = secondaryBack() != SecondaryBack.NONE,
+        focus = regionOf(findFocus()) ?: FocusRegion.SINK
+    )
+
+    /** Controller B with no game running: one level up. False when there is nothing to leave. */
+    fun handleControllerBack(): Boolean {
+        when (backStep()) {
+            CompanionBackStep.DOCS_HISTORY -> handleDocsBackPress()
+            CompanionBackStep.CLOSE_DETAIL, CompanionBackStep.RETURN_TO_MORE -> handleBackFromSecondary()
+            CompanionBackStep.FOCUS_NAVIGATION -> selectedTabButton()?.requestFocusFromTouch()
+            CompanionBackStep.NONE -> return false
+        }
+        return true
+    }
+
+    private fun backHandler(): CompanionBackHandler? = contentContainer.getChildAt(0) as? CompanionBackHandler
 
     private fun refreshParty() = when (val view = partyView) {
         is PartyScreenView -> view.refreshUI()
@@ -696,7 +904,7 @@ class CompanionScreenView(
                 CompanionTab.BATTLE,
                 CompanionTab.TYPES -> battleView.refreshUI()
                 CompanionTab.DOCS -> docsView.refreshUI()
-                CompanionTab.CHEATS -> if (viewModel.coreCoordinator.raHardcorePolicy.mayUseCheats) cheatsView.refreshUI()
+                CompanionTab.CHEATS -> cheatsView.refreshUI()
                 CompanionTab.SAVES -> savesView.refreshUI()
                 else -> Unit
             }
@@ -728,13 +936,26 @@ class CompanionScreenView(
     fun handleDocsBackPress() =
         currentTab == CompanionTab.DOCS && docsViewHolder.isInitialized() && docsView.handleBackPress()
 
-    fun canNavigateBackFromSecondaryScreen() =
-        currentTab !in CompanionNavigation.primaryTabs ||
-            (currentTab == CompanionTab.MORE && viewModel.achievementsOpen.value)
+    private fun secondaryBack() = CompanionNavigation.secondaryBack(
+        tab = currentTab,
+        achievementsOpen = viewModel.achievementsOpen.value,
+        diagnosticsExpanded = moreViewHolder.isInitialized() && moreView.isDiagnosticsExpanded,
+        nuzlockeOpen = viewModel.nuzlockeOpen.value
+    )
+
+    /** An open detail on any screen, or any secondary screen, has a parent to go back to. */
+    fun canNavigateBackFromSecondaryScreen() = backHandler()?.hasBackStep == true || secondaryBack() != SecondaryBack.NONE
 
     fun handleBackFromSecondary(): Boolean {
-        if (!canNavigateBackFromSecondaryScreen()) return false
-        navigateTo(CompanionTab.MORE) // selectTab also clears achievementsOpen.
+        backHandler()?.takeIf { it.hasBackStep }?.let {
+            it.stepBack()
+            return true
+        }
+        when (secondaryBack()) {
+            SecondaryBack.NONE -> return false
+            SecondaryBack.COLLAPSE_DIAGNOSTICS -> moreView.collapseDiagnostics()
+            SecondaryBack.RETURN_TO_MORE -> navigateTo(CompanionTab.MORE)
+        }
         return true
     }
 
@@ -759,27 +980,15 @@ class CompanionScreenView(
         val inBattle = viewModel.isInBattle.value
         val trust = viewModel.runtimeRomTrust.value
         if (identity != null) {
-            val displayName = identity.displayName.trim().ifBlank { "Game" }
-            val profile = viewModel.activeProfile.value
-            val profileName = RomCompatibilityMessages.profileLabel(profile, trust.status).trim()
-            val baseLabel = if (
-                profileName.isNotBlank() &&
-                !ContextLabelFormatter.namesDescribeSameGame(displayName, profileName)
-            ) {
-                "$displayName · $profileName"
-            } else {
-                displayName
-            }
-            profileLabel.text = if (trust.hasActiveRom && !trust.isVerified && profile.id != RomHackProfile.UNSUPPORTED.id) {
-                "$baseLabel [${RomCompatibilityMessages.badge(trust.status)}]"
-            } else {
-                baseLabel
-            }
-            profileLabel.visibility = View.VISIBLE
+            val labels = ContextLabelFormatter.contextStrip(identity.displayName, viewModel.activeProfile.value, trust)
+            profileLabel.text = labels.title
+            trustBadge.text = labels.pinnedTrustBadge.orEmpty()
         } else {
             profileLabel.text = ""
-            profileLabel.visibility = View.VISIBLE
+            trustBadge.text = ""
         }
+        profileLabel.visibility = View.VISIBLE
+        trustBadge.visibility = if (trustBadge.text.isEmpty()) View.GONE else View.VISIBLE
         liveIndicator.visibility = if (identity != null && trust.hasActiveRom && trust.isVerified) View.VISIBLE else View.GONE
         battleIndicator.visibility = if (inBattle) View.VISIBLE else View.GONE
         contextBar.visibility = View.VISIBLE
@@ -805,6 +1014,7 @@ class CompanionScreenView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        viewTreeObserver.addOnGlobalFocusChangeListener(focusTracker)
         viewScope?.cancel()
         val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
         viewScope = scope
@@ -842,6 +1052,7 @@ class CompanionScreenView(
         scope.launch { viewModel.activeRomIdentity.collectLatest { notifyProfileChanged() } }
         scope.launch { viewModel.runtimeRomTrust.collectLatest { notifyProfileChanged() } }
         scope.launch { viewModel.achievementsOpen.collectLatest { switchTab(viewModel.selectedTab.value) } }
+        scope.launch { viewModel.nuzlockeOpen.collectLatest { switchTab(viewModel.selectedTab.value) } }
         scope.launch {
             viewModel.trainerCardSnapshot.collectLatest {
                 when (viewModel.selectedTab.value) {
@@ -868,11 +1079,6 @@ class CompanionScreenView(
                     CompanionTab.GUIDE -> refreshGuide()
                     else -> Unit
                 }
-            }
-        }
-        scope.launch {
-            viewModel.coreCoordinator.raHardcoreChanges.collectLatest {
-                if (currentTab == CompanionTab.CHEATS) switchTab(currentTab)
             }
         }
         scope.launch { retroAchievements.state.collectLatest(::renderRetroAchievements) }
@@ -910,6 +1116,7 @@ class CompanionScreenView(
     }
 
     override fun onDetachedFromWindow() {
+        viewTreeObserver.removeOnGlobalFocusChangeListener(focusTracker)
         super.onDetachedFromWindow()
         if (isReceiverRegistered) {
             try {

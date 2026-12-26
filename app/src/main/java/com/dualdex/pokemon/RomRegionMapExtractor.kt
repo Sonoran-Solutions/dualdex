@@ -2,74 +2,8 @@ package com.dualdex.pokemon
 
 import android.graphics.Bitmap
 
-/**
- * Clean-room GBA BIOS LZ77 (`0x10`, SWI `0x11` / `0x12`) decompressor.
- *
- * Strictly bounds-checks every header field, input byte, and back-reference displacement,
- * returning `null` on malformed, truncated, or oversized streams without throwing.
- */
-object GbaLz77 {
-    const val MAGIC_LZ77: Int = 0x10
-    const val DEFAULT_MAX_OUTPUT_BYTES: Int = 65536
-
-    /**
-     * Decompresses a GBA LZ77 (`0x10`) stream starting at [offset] in [rom].
-     *
-     * Returns `null` if [offset] is out of bounds, the magic byte is not `0x10`, the 24-bit
-     * little-endian uncompressed length is `0` or exceeds [maxOutputBytes], any read overruns
-     * [rom], or any back-reference has `disp > outPos` or writes past the declared output size.
-     */
-    fun decompress(
-        rom: ByteArray,
-        offset: Int,
-        maxOutputBytes: Int = DEFAULT_MAX_OUTPUT_BYTES
-    ): ByteArray? {
-        if (maxOutputBytes <= 0 || offset < 0 || rom.size - offset < 4) {
-            return null
-        }
-        if ((rom[offset].toInt() and 0xFF) != MAGIC_LZ77) {
-            return null
-        }
-
-        val uncompressedSize =
-            (rom[offset + 1].toInt() and 0xFF) or
-                ((rom[offset + 2].toInt() and 0xFF) shl 8) or
-                ((rom[offset + 3].toInt() and 0xFF) shl 16)
-        if (uncompressedSize <= 0 || uncompressedSize > maxOutputBytes) {
-            return null
-        }
-
-        val out = ByteArray(uncompressedSize)
-        var inPos = offset + 4
-        var outPos = 0
-
-        while (outPos < uncompressedSize) {
-            if (inPos >= rom.size) return null
-            val flags = rom[inPos++].toInt() and 0xFF
-
-            for (bit in 7 downTo 0) {
-                if (outPos >= uncompressedSize) break
-                val isCompressed = ((flags ushr bit) and 1) != 0
-                if (!isCompressed) {
-                    if (inPos >= rom.size) return null
-                    out[outPos++] = rom[inPos++]
-                } else {
-                    if (rom.size - inPos < 2) return null
-                    val b1 = rom[inPos++].toInt() and 0xFF
-                    val b2 = rom[inPos++].toInt() and 0xFF
-                    val len = ((b1 ushr 4) and 0x0F) + 3
-                    val disp = (((b1 and 0x0F) shl 8) or b2) + 1
-                    if (disp > outPos || outPos + len > uncompressedSize) return null
-                    for (i in 0 until len) {
-                        out[outPos] = out[outPos - disp]
-                        outPos++
-                    }
-                }
-            }
-        }
-        return out
-    }
-}
+/** The decompressor lives with the other GBA graphics decoders in `com.dualdex.sprites`. */
+typealias GbaLz77 = com.dualdex.sprites.GbaLz77Decoder
 
 /**
  * Explicit ROM graphics descriptor for runtime GBA region-map backdrop extraction.

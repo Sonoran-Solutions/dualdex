@@ -194,12 +194,14 @@ object CalcDataOverrides {
      *   remain separately checked by request authorization. Status moves retain "Status" in both
      *   modes (Status wins before optionStyle in H&S GetBattleMoveCategory).
      *   When [com.dualdex.pokemon.hns.HnsOptionStyle.PER_MOVE_SPLIT], the pinned per-move category is retained.
+     * - For a manual-only profile, live evidence is recorded as a refusal before it is stripped.
      */
     fun enrichRequest(
         profile: RomHackProfile,
-        request: DamageCalculationRequest,
+        suppliedRequest: DamageCalculationRequest,
         hnsRuntimeRules: CalcHnsRuntimeRules? = null
     ): DamageCalculationRequest {
+        val request = CalcCapabilityPolicy.refuseLiveEvidenceIfManualOnly(profile, suppliedRequest)
         val pack = GameDataPackRegistry.getForProfile(profile)
         if (pack !is HeartAndSoul205DataPack) {
             // Overrides and typeSystem are boundary-owned: callers cannot inject overrides, rules, or typeSystem

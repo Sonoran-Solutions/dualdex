@@ -441,7 +441,7 @@ class HnsLocationRuntimeEvidenceTest {
             )
             // An arrow warp is direction-specific, so the recorded presses must be the ones its
             // behaviour responds to and must never be all four.
-            val directions = edge.getJSONArray("directions").map { it.toString() }
+            val directions = edge.getJSONArray("directions").let { arr -> (0 until arr.length()).map { arr.get(it).toString() } }
             when (path) {
                 "arrow" -> {
                     assertTrue("${edgeKey(edge)} must record its matching press", directions.isNotEmpty())
@@ -504,7 +504,7 @@ class HnsLocationRuntimeEvidenceTest {
         assertEquals(
             "TryDoorWarp requires DIR_NORTH",
             listOf("UP"),
-            door.getJSONArray("directions").map { it.toString() }
+            door.getJSONArray("directions").let { arr -> (0 until arr.length()).map { arr.get(it).toString() } }
         )
         assertTrue(
             "the door path must cite TryDoorWarp",
@@ -604,7 +604,7 @@ class HnsLocationRuntimeEvidenceTest {
         assertEquals("functional", kantoVerdict.getString("verdict"))
         // The gate itself is a manual verdict, because the tool only reports what it observed. The
         // verdict must therefore name the exact badge and story variable, and cite the script lines.
-        val gateEvidence = kantoVerdict.getJSONArray("evidence").joinToString("\n") { it.toString() }
+        val gateEvidence = kantoVerdict.getJSONArray("evidence").let { arr -> (0 until arr.length()).joinToString("\n") { arr.get(it).toString() } }
         assertTrue(
             "the Kanto gate must name the eighth badge",
             gateEvidence.contains("FLAG_BADGE08_GET")

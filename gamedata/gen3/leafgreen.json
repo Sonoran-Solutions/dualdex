@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "leafgreen",
   "base": "firered_rev0",
   "cSymbol": "CONFIG_LEAFGREEN",
@@ -14,11 +14,23 @@
     "Inherits FireRed RAM battle globals, gMain (0x030030F0 +0x439 bit 1), and SaveBlock1 (0x03005008) from firered_rev0.",
     "Declares LeafGreen V1.1 PC storage tables (pc_box_rev1_rom_shift = 0) and exact V1.1 battle-UI callbacks explicitly; HandleInputChooseTarget remains 0 and moveSelectionVerified stays false."
   ],
+  "signature": {
+    "sha256": ["2f978f635b9593f6ca26ec42481c53a6b39f6cddd894ad5c062c1419fac58825"],
+    "headerTitle": {"prefix": ["POKEMON LEAF"]}
+  },
+  "pointers": {
+    "pokemonStorage": {
+      "at": {"gba": "0x03005010"},
+      "base": {"gba": "0x02029314"},
+      "window": 128,
+      "size": "0x83D0"
+    }
+  },
+  "quirks": {
+    "live_battler_family": "LIVE_BATTLER_FAMILY_VANILLA_GEN3",
+    "live_battler_trainer_single": true
+  },
   "fields": {
-    "pokemon_storage_ptr_gba_address": {"gba": "0x03005010"},
-    "pokemon_storage_base_gba_address": {"gba": "0x02029314"},
-    "pokemon_storage_aslr_range": 128,
-    "pokemon_storage_size": "0x83D0",
     "pc_box_current_offset": 0,
     "pc_box_mons_offset": 4,
     "pc_box_count": 14,

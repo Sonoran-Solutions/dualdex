@@ -895,13 +895,13 @@ For each title:
 
 Only after the profile format is mature:
 
-- [ ] document `IntegrationManifest` schema,
-- [ ] validator CLI/tool,
+- [x] document `IntegrationManifest` schema ([Community Integration Manifests v1](docs/COMMUNITY_MANIFESTS.md), manual companion metadata only),
+- [x] validator CLI/tool (`tools/ci/validate_community_manifest.py`),
 - [ ] diagnostics output for memory-layout authors,
 - [ ] community profile repository,
 - [ ] signed/versioned downloadable data profiles,
 - [ ] compatibility matrix generated from manifests/tests,
-- [ ] contribution docs aimed at ROM-hack authors.
+- [x] contribution docs aimed at ROM-hack authors ([Community Integration Manifests v1](docs/COMMUNITY_MANIFESTS.md)).
 
 The ideal long-term outcome is that a hack author can ship a small DualDex compatibility manifest/data pack rather than waiting for DualDex itself to reverse engineer every release.
 

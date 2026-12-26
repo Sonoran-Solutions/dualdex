@@ -155,5 +155,94 @@ class CheckNativeCorePackagingTest(unittest.TestCase):
             self.assertTrue(any("missing packaged canonical core binary" in p for p in missing_problems), missing_problems)
 
 
+def add_nds_core(root: Path) -> dict[str, bytes]:
+    """Add a consistent NDS core to a with_kt sample repo; returns its APK entries."""
+    source, packaged, apk = {}, {}, {}
+    for abi in guard.SUPPORTED_ABIS:
+        data, stripped = f"nds-{abi}".encode(), f"nds-stripped-{abi}".encode()
+        (root / guard.JNILIBS_DIR / abi / guard.NDS_CORE).write_bytes(data)
+        source[abi] = (len(data), hashlib.sha256(data).hexdigest())
+        packaged[abi] = (len(stripped), hashlib.sha256(stripped).hexdigest())
+        apk[f"lib/{abi}/{guard.NDS_CORE}"] = stripped
+    (root / guard.NDS_PROVENANCE_DOC).write_text(
+        "\n".join(
+            [f"| `{a}` | `{guard.NDS_CORE}` | `{n}` | `{s}` | `00` |" for a, (n, s) in source.items()]
+            + [f"| `lib/{a}/{guard.NDS_CORE}` | `{a}` | `{n}` | `{s}` |" for a, (n, s) in packaged.items()]
+        ),
+        encoding="utf-8",
+    )
+    with (root / guard.CORE_PROVENANCE_KT).open("a", encoding="utf-8") as kt:
+        for name, pins in ((guard.NDS_KT_SOURCE_MAP, source), (guard.NDS_KT_APK_MAP, packaged)):
+            rows = ", ".join(f'"{a}" to "{s}"' for a, (_, s) in pins.items())
+            kt.write(f"\nval {name}: Map<String, String> = mapOf({rows})\n")
+    return apk
+
+
+class NdsCorePackagingTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        _, _, arm, x86 = write_sample_repo(self.root, with_kt=True)
+        self.mgba_apk = {"lib/arm64-v8a/libmgba_libretro.so": arm, "lib/x86_64/libmgba_libretro.so": x86}
+
+    def lib(self, abi: str, name: str = guard.NDS_CORE) -> Path:
+        return self.root / guard.JNILIBS_DIR / abi / name
+
+    def apk_problems(self, entries: dict[str, bytes]) -> list[str]:
+        apk = self.root / "app.apk"
+        write_sample_apk(apk, {**self.mgba_apk, **entries})
+        return guard.verify_apk(self.root, apk)
+
+    def assert_problem(self, text: str, problems: list[str]) -> None:
+        self.assertTrue(any(text in p for p in problems), problems)
+
+    def test_absent_core_is_fine(self) -> None:
+        self.assertEqual(guard.verify(self.root), [])
+        self.assertEqual(self.apk_problems({}), [])
+        self.assertEqual(guard.main(["--root", str(self.root)]), 0)
+
+    def test_complete_core_passes(self) -> None:
+        apk = add_nds_core(self.root)
+        self.assertEqual(guard.verify(self.root), [])
+        self.assertEqual(self.apk_problems(apk), [])
+        self.assertEqual(guard.main(["--root", str(self.root)]), 0)
+
+    def test_core_must_cover_every_abi(self) -> None:
+        apk = add_nds_core(self.root)
+        self.lib("x86_64").unlink()
+        self.assert_problem("missing NDS core binary", guard.verify(self.root))
+        apk.pop(f"lib/x86_64/{guard.NDS_CORE}")
+        self.assert_problem("missing packaged NDS core binary", self.apk_problems(apk))
+
+    def test_tampered_core_is_rejected(self) -> None:
+        apk = add_nds_core(self.root)
+        self.lib("arm64-v8a").write_bytes(b"tampered")
+        self.assert_problem("size or sha256 mismatch", guard.verify(self.root))
+        apk[f"lib/arm64-v8a/{guard.NDS_CORE}"] = b"tampered"
+        self.assert_problem("size or sha256 mismatch", self.apk_problems(apk))
+
+    def test_core_without_provenance_is_rejected(self) -> None:
+        apk = add_nds_core(self.root)
+        (self.root / guard.NDS_PROVENANCE_DOC).unlink()
+        self.assert_problem("missing provenance document", guard.verify(self.root))
+        self.assert_problem("missing provenance document", self.apk_problems(apk))
+
+    def test_kotlin_pins_must_match(self) -> None:
+        add_nds_core(self.root)
+        kt = self.root / guard.CORE_PROVENANCE_KT
+        good = kt.read_text(encoding="utf-8")
+        for name in (guard.NDS_KT_SOURCE_MAP, guard.NDS_KT_APK_MAP):
+            kt.write_text(good.replace(name, "RENAMED"), encoding="utf-8")
+            self.assert_problem(name, guard.verify(self.root))
+
+    def test_unprefixed_name_is_rejected(self) -> None:
+        self.lib("x86_64", guard.NDS_FORBIDDEN_DUPLICATE).write_bytes(b"dev build")
+        self.assert_problem("unprefixed core filename", guard.verify(self.root))
+        self.assert_problem(
+            "unprefixed core filename", self.apk_problems({f"lib/x86_64/{guard.NDS_FORBIDDEN_DUPLICATE}": b"dev"})
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

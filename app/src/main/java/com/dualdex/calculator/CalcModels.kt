@@ -1,6 +1,8 @@
 package com.dualdex.calculator
 
 import com.dualdex.pokemon.hns.HnsBattlerGender
+import com.dualdex.pokemon.hns.HnsChallengeSettingsSnapshot
+import com.dualdex.pokemon.hns.HnsChallengeSettingsStatus
 
 data class CalcPokemonInput(
     val species: String,
@@ -53,7 +55,10 @@ data class CalcPokemonInput(
     val itemProvenance: CalcItemProvenance = CalcItemProvenance.MANUAL,
     /** True when an observed item ID was outside the exact H&S item domain. */
     val itemOutOfDomain: Boolean = false,
-    val unbound: CalcUnboundParticipant? = null
+    val unbound: CalcUnboundParticipant? = null,
+    /** Gen 1/2 only; see [CalcGen12Participant] for how DVs and Stat Exp are carried. */
+    val gen12: CalcGen12Participant? = null,
+    val gen45: CalcGen45Participant? = null
 )
 
 data class StatBlock(
@@ -67,7 +72,8 @@ data class StatBlock(
 
 data class CalcMoveInput(
     val name: String,
-    val isCrit: Boolean = false
+    val isCrit: Boolean = false,
+    val gen45: CalcGen45Move? = null
 )
 
 data class SideConditions(
@@ -94,7 +100,8 @@ data class CalcFieldInput(
     val gameType: String = CalcGameTypes.SINGLES,
     val weather: String? = null,
     val terrain: String? = null,
-    val defenderSide: SideConditions? = null
+    val defenderSide: SideConditions? = null,
+    val gen45: CalcGen45Field? = null
 )
 
 data class CalcSpeciesOverride(
@@ -336,6 +343,12 @@ data class CalcHnsLiveBattleState(
     /** Conservative Beak Blast/protection authority; null for legacy/unread packets. */
     val defenderChosenMove: Int? = null,
     val defenderProtectedMethod: Int? = null,
+    /**
+     * The four party-record moves of the observed defender, bound by slot and personality; null when
+     * that identity cannot be shown. The battle moves themselves (`gBattleMons[].moves`) are unread,
+     * so [HnsRepeatedStrikeAuthority] accepts these only where no engine path can have rewritten them.
+     */
+    val defenderRecordMoves: List<Int>? = null,
     val attackerRolloutState: HnsRolloutAuthority.Operands? = null,
     val attackerSlowStartTimer: Int? = null,
     val attackerFlashFireBoosted: Boolean? = null,
@@ -370,6 +383,30 @@ data class CalcHnsLiveBattleState(
     val defenderSelectedGimmick: Int? = null,
     /** `gBattleStruct->partyState[side][slot].ateBerry` for the attacker's authoritative slot; null when unread. */
     val attackerAteBerry: Boolean? = null,
+    /** `gBattleMons[attacker].friendship`; null when unread. Return and Frustration read nothing else. */
+    val attackerFriendship: Int? = null,
+    /**
+     * The attacker's IVs, from the parsed party record whose slot and personality match the observed
+     * battler. The runtime tuple carries no IVs, so an assembled request can never supply these.
+     */
+    val attackerIvs: StatBlock? = null,
+    /** The selected move's own `gBattleMons[attacker].pp` slot before this use; null when unread. */
+    val attackerSelectedMovePp: Int? = null,
+    /** `volatiles.stockpileCounter` (0..3) and `volatiles.furyCutterCounter` (0..5); null when unread. */
+    val attackerStockpileCounter: Int? = null,
+    val attackerFuryCutterCounter: Int? = null,
+    /** `partyState[side][slot].timesGotHit` for the attacker's authoritative slot; null when unread. */
+    val attackerTimesGotHit: Int? = null,
+    /** `battlerState[attacker].stompingTantrumTimer`: 1 means its previous move failed last turn. */
+    val attackerStompingTantrumTimer: Int? = null,
+    /** `gSideTimers[attacker side].retaliateTimer`: 1 means an ally fainted last turn. */
+    val attackerRetaliateTimer: Int? = null,
+    /** Battle-global `gBattleStruct->echoedVoiceCounter` (0..4); null unless both battlers' reads agree. */
+    val echoedVoiceCounter: Int? = null,
+    /** The attacker's `volatiles.battlerWithSureHit` names this defender (Lock-On, Mind Reader); null when unread. */
+    val attackerSureHitOnDefender: Boolean? = null,
+    /** `battlerState[attacker].usedMicleBerry`: its next move is more accurate; null when unread. */
+    val attackerUsedMicleBerry: Boolean? = null,
     val attackerAnalyticTurnOrder: HnsAnalyticTurnOrder = HnsAnalyticTurnOrder.UNKNOWN,
     // --- Gap C4e correction: live field conditions -------------------------------------------
     /**
@@ -471,13 +508,17 @@ data class CalcHnsPersistentVolatiles(
             substitute || endured
 }
 
+/**
+ * Observed battle operands for a Gen III request. The defender's are null for a what-if, whose foe
+ * spread is hypothetical: the engine then derives them from its own Gen III species table.
+ */
 data class CalcVanillaLiveBattleState(
     val attackerRawStats: CalcRawStats,
     val attackerMaxHp: Int,
     val attackerTypes: List<String>,
-    val defenderRawStats: CalcRawStats,
-    val defenderMaxHp: Int,
-    val defenderTypes: List<String>
+    val defenderRawStats: CalcRawStats?,
+    val defenderMaxHp: Int?,
+    val defenderTypes: List<String>?
 )
 
 data class DamageCalculationRequest(
@@ -507,8 +548,40 @@ data class DamageCalculationRequest(
     val hnsLiveBattleState: CalcHnsLiveBattleState? = null,
     val vanillaLiveBattleState: CalcVanillaLiveBattleState? = null,
     val unboundOperands: CalcUnboundOperands? = null,
-    val expansionTierBOperands: CalcExpansionTierBOperands? = null
+    val expansionTierBOperands: CalcExpansionTierBOperands? = null,
+    val gen12Operands: CalcGen12Operands? = null,
+    val gen45Operands: CalcGen45Operands? = null
 )
+
+/**
+ * True when any part of this request was, or claims to have been, read from the running game.
+ *
+ * [CalcPokemonInput.origin] alone is not proof of manual entry: it defaults to
+ * [CalcInputOrigin.MANUAL], so a participant can keep a reader's party slot, numeric IDs, item
+ * provenance or unknown-field record while calling itself manual. A typed-in participant has none
+ * of these. A preparation limitation that only a live read can produce
+ * ([CalcLimitation.describesLiveRead]) counts too, as does a [challengeSettings] snapshot supplied
+ * beside the request that was read from the game, even if its contents were invalid. Check this
+ * before anything strips or normalizes the request.
+ */
+fun DamageCalculationRequest.carriesLiveEvidence(
+    challengeSettings: HnsChallengeSettingsSnapshot? = null
+): Boolean =
+    attacker.carriesLiveEvidence() || defender.carriesLiveEvidence() ||
+        hnsRuntimeRules != null || hnsLiveBattleState != null || vanillaLiveBattleState != null ||
+        gen12Operands?.let { it.attacker.carriesLiveEvidence() || it.defender.carriesLiveEvidence() } == true ||
+        gen45Operands?.let { it.attacker.input.carriesLiveEvidence() || it.defender.input.carriesLiveEvidence() } == true ||
+        preparationLimitations.any { it.describesLiveRead } ||
+        (challengeSettings != null && challengeSettings.status != HnsChallengeSettingsStatus.UNAVAILABLE)
+
+private fun CalcPokemonInput.carriesLiveEvidence(): Boolean =
+    origin != CalcInputOrigin.MANUAL || partySlot != null || abilityId != null || itemId != null ||
+        itemProvenance != CalcItemProvenance.MANUAL || itemOutOfDomain ||
+        unknownFields.isNotEmpty() || unbound != null ||
+        gen12?.finalStats != null || gen12?.badges != null || gen12?.blockers?.any { it.describesLiveRead } == true ||
+        gen45?.isBattler == true || gen45?.blockers?.any { it.describesLiveRead } == true
+
+private fun CalcGen12Side.carriesLiveEvidence(): Boolean = finalStats != null || badges != null
 
 data class DamageCalculationResponse(
     val success: Boolean,
@@ -518,7 +591,15 @@ data class DamageCalculationResponse(
     val repeatedStrike: RepeatedStrikeResult? = null,
     val minDamage: Int = 0,
     val maxDamage: Int = 0,
+    /** Every damage roll the engine listed; only its two endpoints when it gave no flat roll list. */
     val range: List<Int> = emptyList(),
+    /**
+     * Every equally likely damage value with its multiplicity: 16 rolls normally, one for fixed
+     * damage, 39 in Gen 1-2. Empty when the engine reports no single-hit distribution (multi-hit).
+     */
+    val damageRolls: List<Int> = emptyList(),
+    /** The engine omitted its rolls, so [damageRolls] holds only the [range] endpoints. */
+    val rollsAreEndpointsOnly: Boolean = false,
     val desc: String = "",
     val moveName: String = "",
     val moveCategory: String = "",
@@ -526,6 +607,7 @@ data class DamageCalculationResponse(
     val movePower: Int = 0,
     val attackerName: String = "",
     val defenderName: String = "",
+    /** 0 when the engine reported none, because the maximum it needed was not observed. */
     val defenderMaxHP: Int = 0,
     val koChanceText: String = "",
     val effectiveness: Double? = null,
@@ -533,8 +615,25 @@ data class DamageCalculationResponse(
     val immunityCauses: List<CalcImmunityCause> = emptyList(),
     /** Echo of operands read by the H&S calculation path, used to verify caveat neutralization. */
     val engineEcho: CalcEngineOperandEcho? = null,
+    /** Gen 4/5 only: a critical hit was applied, which can differ from the one asked for. */
+    val isCrit: Boolean = false,
+    /**
+     * Gen 4/5 only: the 16 rolls of each hit. With several hits, [range] adds them at equal roll index:
+     * its ends are exact, but the hits roll independently, so it does not list every possible total.
+     */
+    val hitRolls: List<List<Int>> = emptyList(),
     val error: String? = null
-)
+) {
+    /** [damageRolls] when they are a real distribution; endpoints must never be weighted as one. */
+    val exactRolls: List<Int> get() = if (rollsAreEndpointsOnly) emptyList() else damageRolls
+
+    /**
+     * True when the engine described each hit of a multi-hit move separately. [minDamage] and [maxDamage]
+     * are then not the move's damage, and [range] sums a hit count the engine assumed: show neither.
+     */
+    val isPerHitOnly: Boolean
+        get() = range.isNotEmpty() && (range.first() != minDamage || range.last() != maxDamage)
+}
 
 data class RepeatedStrikeTotal(
     val nominalCount: Int,
@@ -549,10 +648,14 @@ data class RepeatedStrikeResult(
     val firstStrikeRolls: List<Int>,
     val totals: List<RepeatedStrikeTotal>,
     val assumptions: List<String>,
-    val totalUnavailableReasons: List<CalcLimitation> = emptyList()
+    val totalUnavailableReasons: List<CalcLimitation> = emptyList(),
+    /** Rolls of strikes 2, 3, ... when each has its own power (Triple Kick, Triple Axel); otherwise empty. */
+    val laterStrikeRolls: List<List<Int>> = emptyList()
 ) {
     val presentation: String get() {
-        val first = "First strike: ${firstStrikeRolls.first()}–${firstStrikeRolls.last()} HP"
+        val first = "First strike: ${firstStrikeRolls.first()}–${firstStrikeRolls.last()} HP" +
+            laterStrikeRolls.mapIndexed { index, rolls -> "\nStrike ${index + 2}: ${rolls.first()}–${rolls.last()} HP" }
+                .joinToString("")
         if (nominalCounts == listOf(2) && totals.size == 1) {
             val total = totals.single()
             val hits = if (total.minExecutedHits == total.maxExecutedHits) "${total.maxExecutedHits} executed hits"

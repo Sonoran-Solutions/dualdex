@@ -23,6 +23,7 @@ typedef struct UnlockNode {
 struct RaBridge {
     rc_client_t* client;
     const rc_memory_regions_t* memory;
+    uint32_t console_id;
     DualDexGbaReadFn read;
     void* read_userdata;
     PendingRequest* requests;
@@ -51,8 +52,14 @@ uint32_t ra_bridge_read_memory(const RaBridge* bridge, uint32_t address, uint8_t
     for (uint32_t i = 0; i < bridge->memory->num_regions; i++) {
         const rc_memory_region_t* region = &bridge->memory->region[i];
         if (address < region->start_address || address > region->end_address) continue;
+        if (region->type == RC_MEMORY_TYPE_UNUSED) return 0;
         if (length - 1 > region->end_address - address) return 0;
         const uint32_t absolute = region->real_address + (address - region->start_address);
+        /* On DS only main RAM has a fixed address. The layout's DTCM entry (0x0E000000) is a
+         * placeholder no reader can check, so it stays unmapped. */
+        if (bridge->console_id == RC_CONSOLE_NINTENDO_DS &&
+            (absolute < DUALDEX_NDS_MAIN_RAM_BASE || absolute >= DUALDEX_NDS_MAIN_RAM_END ||
+             length > DUALDEX_NDS_MAIN_RAM_END - absolute)) return 0;
         return bridge->read(bridge->read_userdata, absolute, out, length) ? length : 0;
     }
     return 0;
@@ -150,7 +157,6 @@ RaBridge* ra_bridge_create(DualDexGbaReadFn read, void* userdata) {
     }
     bridge->read = read;
     bridge->read_userdata = userdata;
-    bridge->memory = rc_console_memory_regions(RC_CONSOLE_GAMEBOY_ADVANCE);
     rc_client_set_userdata(bridge->client, bridge);
     rc_client_set_event_handler(bridge->client, on_event);
     rc_client_set_hardcore_enabled(bridge->client, 0);
@@ -226,7 +232,7 @@ static void RC_CCONV on_game_loaded(int result, const char* error, rc_client_t* 
     if (result == RC_ABORTED) return;
     const rc_client_game_t* game = rc_client_get_game_info(client);
     if (result == RC_NO_GAME_LOADED || result == RC_NOT_FOUND ||
-        (result == RC_OK && (!game || !game->id || game->console_id != RC_CONSOLE_GAMEBOY_ADVANCE ||
+        (result == RC_OK && (!game || !game->id || game->console_id != bridge->console_id ||
             (!rc_client_has_achievements(client) && !rc_client_has_leaderboards(client))))) {
         bridge->game = RA_GAME_NO_SET;
     } else if (result == RC_OK) {
@@ -237,10 +243,35 @@ static void RC_CCONV on_game_loaded(int result, const char* error, rc_client_t* 
     }
 }
 
-void ra_bridge_load_game(RaBridge* bridge, const char* md5) {
+static uint32_t console_of_system(DualDexSystemId system) {
+    switch (system) {
+        case DUALDEX_SYSTEM_GB: return RC_CONSOLE_GAMEBOY;
+        case DUALDEX_SYSTEM_GBC: return RC_CONSOLE_GAMEBOY_COLOR;
+        case DUALDEX_SYSTEM_GBA: return RC_CONSOLE_GAMEBOY_ADVANCE;
+        case DUALDEX_SYSTEM_NDS: return RC_CONSOLE_NINTENDO_DS;
+        default: return RC_CONSOLE_UNKNOWN;
+    }
+}
+
+bool ra_bridge_set_console(RaBridge* bridge, uint32_t console_id, DualDexSystemId active_system) {
+    if (!bridge) return false;
+    const bool allowed = console_id != RC_CONSOLE_UNKNOWN && console_id == console_of_system(active_system);
+    if (bridge->game == RA_GAME_LOADING || bridge->game == RA_GAME_ACTIVE)
+        return allowed && console_id == bridge->console_id;
+    bridge->console_id = allowed ? console_id : RC_CONSOLE_UNKNOWN;
+    bridge->memory = allowed ? rc_console_memory_regions(console_id) : NULL;
+    return allowed;
+}
+
+void ra_bridge_load_game(RaBridge* bridge, const char* md5, uint32_t console_id,
+                         DualDexSystemId active_system) {
     if (!bridge || bridge->login != RA_LOGIN_READY || !md5 ||
         strlen(md5) != 32 || strspn(md5, "0123456789abcdef") != 32) return;
     ra_bridge_unload_game(bridge);
+    if (!ra_bridge_set_console(bridge, console_id, active_system)) {
+        bridge->game = RA_GAME_NO_SET;
+        return;
+    }
     bridge->game = RA_GAME_LOADING;
     rc_client_begin_load_game(bridge->client, md5, on_game_loaded, bridge);
     if (bridge->game == RA_GAME_NO_SET) rc_client_unload_game(bridge->client);
@@ -264,6 +295,9 @@ void ra_bridge_unload_game(RaBridge* bridge) {
     bridge->game = RA_GAME_NONE;
     bridge->processing = false;
     bridge->reset_requested = false;
+    /* The next system may map other memory at the same addresses: no reads until a console is set. */
+    bridge->memory = NULL;
+    bridge->console_id = RC_CONSOLE_UNKNOWN;
     RaUnlockEvent discarded;
     while (ra_bridge_pop_unlock(bridge, &discarded)) {}
 }

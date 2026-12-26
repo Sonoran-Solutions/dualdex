@@ -128,6 +128,8 @@ object CalcRequestBoundary {
             trust = trust,
             request = prepared.request,
             liveReadHint = false,
+            attackerRecord = attacker.ivRecord,
+            defenderRecord = defender.ivRecord,
             challengeSettings = challengeSettings,
             playerBattlerState = playerBattlerState,
             enemyBattlerState = enemyBattlerState,
@@ -574,7 +576,9 @@ object CalcRequestBoundary {
         playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation?,
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation?,
         activeBattle: Boolean,
-        isExactVerified: Boolean
+        isExactVerified: Boolean,
+        attackerRecord: CalcIvRecord?,
+        defenderRecord: CalcIvRecord?
     ): CalcHnsLiveBattleState? {
         val battleContext = activeBattle || playerBattlerState != null || enemyBattlerState != null
         if (!battleContext) return null
@@ -854,6 +858,21 @@ object CalcRequestBoundary {
             attackerBeadsOfRuin = attackerRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileBeadsOfRuin,
             defenderBeadsOfRuin = defenderRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileBeadsOfRuin,
             defenderIsFirstTurn = defenderRuntime?.takeIf { it.firstTurnObserved }?.isFirstTurn,
+            attackerFriendship = attackerRuntime?.friendship,
+            attackerIvs = observedRecord(attackerRecord, attackerRuntime)?.ivs,
+            defenderRecordMoves = observedRecord(defenderRecord, defenderRuntime)?.moves,
+            attackerSelectedMovePp = attackerRuntime?.let { HnsPostBetaMoveAuthority.selectedMovePp(it, request.move.name) },
+            attackerStockpileCounter = attackerRuntime?.stockpileCounter,
+            attackerFuryCutterCounter = attackerRuntime?.furyCutterCounter,
+            attackerTimesGotHit = attackerRuntime?.timesGotHit,
+            attackerStompingTantrumTimer = attackerRuntime?.stompingTantrumTimer,
+            attackerRetaliateTimer = attackerRuntime?.retaliateTimer,
+            echoedVoiceCounter = attackerRuntime?.echoedVoiceCounter
+                ?.takeIf { it == defenderRuntime?.echoedVoiceCounter }, // battle-global: a disagreement is a torn read
+            attackerSureHitOnDefender = attackerRuntime?.battlerWithSureHit?.let { target ->
+                defenderRuntime?.battlerIndex?.let { target == it + 1 }
+            },
+            attackerUsedMicleBerry = attackerRuntime?.usedMicleBerry,
             attackerSupremeOverlordCounter = attackerRuntime?.takeIf { it.supremeOverlordCounterObserved }?.supremeOverlordCounter,
             attackerNeutralizingGas = attackerRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileNeutralizingGas,
             defenderNeutralizingGas = defenderRuntime?.takeIf { it.groupDVolatilesObserved }?.volatileNeutralizingGas,
@@ -1427,6 +1446,19 @@ object CalcRequestBoundary {
         return state
     }
 
+    /**
+     * [record] when it is this observed battler's party record: same slot and same 32-bit
+     * personality, which `gBattleMons` copies from the party. Null when either cannot be shown.
+     */
+    private fun observedRecord(
+        record: CalcIvRecord?,
+        runtime: com.dualdex.pokemon.hns.HnsBattlerRuntimeState?
+    ): CalcIvRecord? {
+        if (record == null || runtime == null || !runtime.personalityObserved) return null
+        if (!slotMatches(record.partySlot, runtime)) return null
+        return record.takeIf { it.personality.toInt() == runtime.personality }
+    }
+
     /** `gBattleStruct->gimmick.activeGimmick[side][slot]`, or null when the slot-matched value was not read. */
     private fun authoritativeObservedGimmick(
         participantPartySlot: Int?,
@@ -1556,6 +1588,7 @@ object CalcRequestBoundary {
             val expectedBoosts = snap.toBoostStatBlock() ?: return false
             val expectedHp = snap.hp.takeIf { it in 1..snap.maxHp } ?: return false
             val expectedStatus = CalcInputPreparation.statusNameOfWord(snap.status1.toLong() and 0xFFFFFFFFL)
+            if (expectedStatus == CalcInputPreparation.UNKNOWN_STATUS) return false
             val expectedTypes = snap.resolveTypes() ?: emptyList()
             return p.origin == CalcInputOrigin.LIVE_READ &&
                 p.unknownFields.isEmpty() &&
@@ -1639,6 +1672,91 @@ object CalcRequestBoundary {
     }
 
     /**
+     * Gen 1/2 authorization. A manual hypothetical needs no ROM. A live read needs the exact verified
+     * ROM and a profile that is itself verified, layout included, plus an answer to whether a battle is
+     * running: in one the battle layout has to be proven as well, exactly like the readers that would
+     * have supplied it, and out of one the absence has to be observed. An unknown answer is refused,
+     * because a party record is wrong for a battler with stages, badge boosts or a status.
+     */
+    private fun authorizeGen12(
+        profile: RomHackProfile,
+        trust: RuntimeRomTrust?,
+        request: DamageCalculationRequest,
+        ruleset: CalcRuleset,
+        isLiveRead: Boolean,
+        inBattle: Boolean,
+        overworldObserved: Boolean
+    ): CalcRequestOutcome {
+        // The shared preparation counts ability and nature as missing; re-derive that verdict from
+        // the fields these games actually have.
+        val limitations = LinkedHashSet(
+            request.preparationLimitations - CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+        )
+        if (Gen12CalcInputs.unknownLiveFields(ruleset, request).isNotEmpty() ||
+            (isLiveRead && !request.isFromLiveRead()) ||
+            listOf(request.attacker, request.defender).any { Gen12CalcInputs.lacksBattleStats(it, inBattle) }
+        ) limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+
+        val exact = CalcCapabilityPolicy.isExactRuntimeVerified(profile, trust)
+        val battleReadable = exact && profile.battleStateReadVerified && trust?.mayReadBattleState == true
+        if ((isLiveRead && !exact) || (inBattle && !battleReadable) ||
+            (isLiveRead && !inBattle && !overworldObserved)
+        ) {
+            limitations += CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
+        }
+        if (inBattle) limitations += CalcLimitation.GEN12_LIVE_FIELD_UNREAD
+
+        val verdict = CalcCapabilityPolicy.evaluate(
+            profile, trust, request.copy(preparationLimitations = limitations.toList())
+        )
+        val authorized = verdict.request ?: return CalcRequestOutcome.Refused(verdict)
+        return CalcRequestOutcome.Ready(authorized, verdict)
+    }
+
+    /**
+     * Gen 4/5 authorization. A manual hypothetical needs no ROM. A live read needs the exact verified ROM
+     * and a profile whose layout is itself verified. In a battle the battle layout has to be proven as
+     * well, both sides have to be the active battlers, and a Gen 5 battle is always refused because no
+     * layout for it is known. Out of battle the absence has to be observed: a party record is wrong for
+     * a Pokemon that is fighting.
+     */
+    private fun authorizeGen45(
+        profile: RomHackProfile,
+        trust: RuntimeRomTrust?,
+        request: DamageCalculationRequest,
+        ruleset: CalcRuleset,
+        liveReadHint: Boolean,
+        activeBattle: Boolean,
+        battlePresence: com.dualdex.battle.BattlePresence?
+    ): CalcRequestOutcome {
+        val limitations = LinkedHashSet(request.preparationLimitations)
+        val participants = listOf(request.attacker, request.defender)
+        if (liveReadHint && !request.isFromLiveRead()) limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+        if (liveReadHint || request.isFromLiveRead()) {
+            val inBattle = activeBattle || battlePresence == com.dualdex.battle.BattlePresence.OBSERVED ||
+                participants.any { it.gen45?.isBattler == true }
+            val readable = Gen45CalcInputs.mayReadLive(profile, trust) && if (inBattle) {
+                profile.battleStateReadVerified && trust?.mayReadBattleState == true
+            } else {
+                battlePresence == com.dualdex.battle.BattlePresence.NOT_OBSERVED
+            }
+            if (!readable) limitations += CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
+            if (inBattle) {
+                limitations += CalcLimitation.GEN45_LIVE_EFFECTS_UNREAD
+                if (ruleset == CalcRuleset.GEN5_NDS) limitations += CalcLimitation.GEN45_GEN5_BATTLE_UNAVAILABLE
+                if (participants.any { it.origin != CalcInputOrigin.LIVE_READ || it.gen45?.isBattler != true }) {
+                    limitations += CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN
+                }
+            }
+        }
+        val verdict = CalcCapabilityPolicy.evaluate(
+            profile, trust, request.copy(preparationLimitations = limitations.toList())
+        )
+        val authorized = verdict.request ?: return CalcRequestOutcome.Refused(verdict)
+        return CalcRequestOutcome.Ready(authorized, verdict)
+    }
+
+    /**
      * The single authorization decision every entrypoint above funnels into.
      *
      * Trust and completeness are evaluated separately because they are separate defects with
@@ -1650,6 +1768,9 @@ object CalcRequestBoundary {
         trust: RuntimeRomTrust?,
         request: DamageCalculationRequest,
         liveReadHint: Boolean,
+        /** The participants' party records; null for an already-assembled request, which proves none. */
+        attackerRecord: CalcIvRecord? = null,
+        defenderRecord: CalcIvRecord? = null,
         challengeSettings: HnsChallengeSettingsSnapshot? = null,
         playerBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
         enemyBattlerState: com.dualdex.pokemon.hns.BattlerRuntimeObservation? = null,
@@ -1658,7 +1779,40 @@ object CalcRequestBoundary {
         livePlayerBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null,
         liveEnemyBattler: com.dualdex.pokemon.LiveBattlerSnapshot? = null
     ): CalcRequestOutcome {
+        // An unverified hack has no trusted memory layout, so any sign that the inputs or the battle
+        // came from the running game refuses the calculation. Only typed-in matchups continue. This
+        // runs on the request as supplied, before any path below strips or rebinds live state.
+        if (CalcCapabilityPolicy.isManualOnly(profile) && (
+                liveReadHint || request.carriesLiveEvidence(challengeSettings) || activeBattle ||
+                    battlePresence == com.dualdex.battle.BattlePresence.OBSERVED ||
+                    playerBattlerState != null || enemyBattlerState != null ||
+                    livePlayerBattler != null || liveEnemyBattler != null
+                )
+        ) {
+            return CalcRequestOutcome.Refused(
+                CalcCapabilityPolicy.evaluate(
+                    profile,
+                    trust,
+                    request.copy(
+                        preparationLimitations = request.preparationLimitations +
+                            CalcLimitation.LIVE_INPUTS_NOT_VERIFIED
+                    )
+                )
+            )
+        }
         val ruleset = CalcCapabilityPolicy.capabilityFor(profile)?.ruleset
+        if (ruleset != null && Gen12CalcInputs.isGen12(ruleset)) {
+            return authorizeGen12(
+                profile, trust, request, ruleset,
+                isLiveRead = liveReadHint || request.isFromLiveRead(),
+                inBattle = activeBattle || battlePresence == com.dualdex.battle.BattlePresence.OBSERVED,
+                overworldObserved = !activeBattle &&
+                    battlePresence == com.dualdex.battle.BattlePresence.NOT_OBSERVED
+            )
+        }
+        if (ruleset != null && Gen45CalcInputs.isGen45(ruleset)) {
+            return authorizeGen45(profile, trust, request, ruleset, liveReadHint, activeBattle, battlePresence)
+        }
         if (ruleset == CalcRuleset.UNBOUND_CFRU) {
             val isLiveRead = liveReadHint || request.isFromLiveRead()
             val hasLiveSnapshots = livePlayerBattler != null || liveEnemyBattler != null
@@ -1946,7 +2100,9 @@ object CalcRequestBoundary {
                     playerBattlerState = playerBattlerState,
                     enemyBattlerState = enemyBattlerState,
                     activeBattle = activeBattle,
-                    isExactVerified = readIsTrusted
+                    isExactVerified = readIsTrusted,
+                    attackerRecord = attackerRecord,
+                    defenderRecord = defenderRecord
                 )
             } else {
                 null
@@ -1967,10 +2123,12 @@ object CalcRequestBoundary {
         // The live field conditions (weather, defender-side screens) are boundary-owned too: in an
         // active battle they are rebound from the observed words so a caller's clear/no-screens
         // default can never stand in for an unobserved live state.
-        val liveBound = CalcDataOverrides.applyHnsMoveAuthority(
-            reconcileLiveFieldConditions(
-                request = identityBound,
-                live = identityBound.hnsLiveBattleState
+        val liveBound = HnsPostBetaMoveAuthority.bindStrikeOperands(
+            CalcDataOverrides.applyHnsMoveAuthority(
+                reconcileLiveFieldConditions(
+                    request = identityBound,
+                    live = identityBound.hnsLiveBattleState
+                )
             )
         )
         // Live provenance is a property of the request. The hint may add it, never remove it.

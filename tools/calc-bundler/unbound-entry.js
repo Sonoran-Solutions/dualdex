@@ -1,4 +1,4 @@
-import { calculateUnboundDamage } from './unbound-cfru';
+import { analyzeUnboundHit } from './unbound-cfru';
 
 const CFRU_TYPE_NAMES = [
   'Normal', 'Fighting', 'Flying', 'Poison', 'Ground', 'Rock', 'Bug', 'Ghost', 'Steel', null,
@@ -15,8 +15,8 @@ function hasExactlyFields(value, ...fields) {
 function calculateUnboundRequest(input) {
   const { typeSystem, field, unbound, display } = input;
   if (!hasExactlyFields(input, 'typeSystem', 'field', 'unbound', 'display') ||
-      !hasExactlyFields(field, 'gameType') || field.gameType !== 'Singles') {
-    throw new TypeError('Expected an Unbound CFRU Singles request');
+      !hasExactlyFields(field, 'gameType') || !['Singles', 'Doubles'].includes(field.gameType)) {
+    throw new TypeError('Expected an Unbound CFRU Singles or Doubles request');
   }
   if (!hasExactlyFields(display, 'attackerName', 'defenderName', 'moveName', 'defenderMaxHP') ||
       !['attackerName', 'defenderName', 'moveName'].every(key =>
@@ -24,7 +24,7 @@ function calculateUnboundRequest(input) {
       !Number.isInteger(display.defenderMaxHP) || display.defenderMaxHP < 1 || display.defenderMaxHP > 999) {
     throw new TypeError('Invalid Unbound result metadata');
   }
-  const damage = calculateUnboundDamage(unbound);
+  const { rolls: damage, movePower, moveType, physical, hits } = analyzeUnboundHit(unbound, field.gameType);
   const minDamage = damage[0];
   const maxDamage = damage[15];
   return {
@@ -35,12 +35,13 @@ function calculateUnboundRequest(input) {
     range: [minDamage, maxDamage],
     minDamage,
     maxDamage,
-    movePower: unbound.power,
-    moveType: CFRU_TYPE_NAMES[unbound.move_type],
-    moveCategory: unbound.category === 0 ? 'Physical' : 'Special',
+    movePower,
+    moveType: CFRU_TYPE_NAMES[moveType],
+    moveCategory: physical ? 'Physical' : 'Special',
     desc: `${display.attackerName} ${display.moveName} vs. ${display.defenderName}: ` +
       `${minDamage}–${maxDamage} HP (${(100 * minDamage / display.defenderMaxHP).toFixed(1)}–` +
-      `${(100 * maxDamage / display.defenderMaxHP).toFixed(1)}%)`,
+      `${(100 * maxDamage / display.defenderMaxHP).toFixed(1)}%)` +
+      (hits[1] === 1 ? '' : hits[0] === hits[1] ? ` over ${hits[0]} hits` : ` over ${hits[0]}–${hits[1]} hits`),
   };
 }
 

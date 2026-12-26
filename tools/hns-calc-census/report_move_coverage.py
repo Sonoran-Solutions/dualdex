@@ -15,6 +15,24 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 START = '3821066e898652509b826526bb8418e8c42adbe2'
 CENSUS = 'tools/hns-calc-census/census.json.gz'
+INVENTORY = 'tools/hns-calc-census/trainer_inventory.json'
+
+
+def load_inventory():
+    """The current inventory as the slice-era reports recorded it.
+
+    Wave 6 added each party member's `ivs` and `friendship`. The historical reports compare the
+    inventory with older commits, so only those two additive fields are removed, and only from
+    `trainers[].party[]`; every other byte of the record must still match exactly.
+    """
+    return slice_era(json.loads((ROOT / INVENTORY).read_text()))
+
+
+def slice_era(inventory):
+    for trainer in inventory['trainers']:
+        for member in trainer['party']:
+            del member['ivs'], member['friendship']
+    return inventory
 
 
 def report(before, after, inventory, metadata, selected_effect="EFFECT_RECOIL", starting_sha=START, selected_moves=None):
@@ -78,7 +96,7 @@ def main():
     a=p.parse_args()
     before=json.loads(gzip.decompress(subprocess.check_output(['git','show',f'{START}:{CENSUS}'],cwd=ROOT)))
     after=json.loads(gzip.decompress((ROOT/CENSUS).read_bytes()))
-    out=report(before,after,json.loads((ROOT/'tools/hns-calc-census/trainer_inventory.json').read_text()),
+    out=report(before,after,load_inventory(),
                json.loads((ROOT/'tools/hns-move-mechanics/hns_move_damage_metadata.json').read_text()))
     text=json.dumps(out,indent=2,sort_keys=True)+'\n'
     if a.check:

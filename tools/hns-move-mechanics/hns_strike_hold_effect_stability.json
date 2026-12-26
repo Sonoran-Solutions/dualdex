@@ -1,0 +1,352 @@
+{
+  "attackerStableHoldEffects": [
+    "HOLD_EFFECT_ABSORB_BULB",
+    "HOLD_EFFECT_ADAMANT_ORB",
+    "HOLD_EFFECT_BIG_ROOT",
+    "HOLD_EFFECT_BINDING_BAND",
+    "HOLD_EFFECT_BLACK_SLUDGE",
+    "HOLD_EFFECT_CAN_ALWAYS_RUN",
+    "HOLD_EFFECT_CELL_BATTERY",
+    "HOLD_EFFECT_DAMP_ROCK",
+    "HOLD_EFFECT_DEEP_SEA_SCALE",
+    "HOLD_EFFECT_DEEP_SEA_TOOTH",
+    "HOLD_EFFECT_DESTINY_KNOT",
+    "HOLD_EFFECT_DOUBLE_PRIZE",
+    "HOLD_EFFECT_DRIVE",
+    "HOLD_EFFECT_ENIGMA_BERRY",
+    "HOLD_EFFECT_EXP_SHARE",
+    "HOLD_EFFECT_FLAME_ORB",
+    "HOLD_EFFECT_FLOAT_STONE",
+    "HOLD_EFFECT_FOCUS_BAND",
+    "HOLD_EFFECT_FOCUS_SASH",
+    "HOLD_EFFECT_FRIENDSHIP_UP",
+    "HOLD_EFFECT_GRIP_CLAW",
+    "HOLD_EFFECT_GRISEOUS_ORB",
+    "HOLD_EFFECT_HEAT_ROCK",
+    "HOLD_EFFECT_HEAVY_DUTY_BOOTS",
+    "HOLD_EFFECT_ICY_ROCK",
+    "HOLD_EFFECT_LAGGING_TAIL",
+    "HOLD_EFFECT_LEEK",
+    "HOLD_EFFECT_LEFTOVERS",
+    "HOLD_EFFECT_LIGHT_BALL",
+    "HOLD_EFFECT_LIGHT_CLAY",
+    "HOLD_EFFECT_LUCKY_EGG",
+    "HOLD_EFFECT_LUCKY_PUNCH",
+    "HOLD_EFFECT_LUMINOUS_MOSS",
+    "HOLD_EFFECT_LUSTROUS_ORB",
+    "HOLD_EFFECT_MACHO_BRACE",
+    "HOLD_EFFECT_MEGA_STONE",
+    "HOLD_EFFECT_MEMORY",
+    "HOLD_EFFECT_METAL_POWDER",
+    "HOLD_EFFECT_PLATE",
+    "HOLD_EFFECT_POWER_ITEM",
+    "HOLD_EFFECT_PREVENT_EVOLVE",
+    "HOLD_EFFECT_QUICK_CLAW",
+    "HOLD_EFFECT_QUICK_POWDER",
+    "HOLD_EFFECT_REPEL",
+    "HOLD_EFFECT_RESIST_BERRY",
+    "HOLD_EFFECT_SAFETY_GOGGLES",
+    "HOLD_EFFECT_SCOPE_LENS",
+    "HOLD_EFFECT_SHED_SHELL",
+    "HOLD_EFFECT_SMOOTH_ROCK",
+    "HOLD_EFFECT_SNOWBALL",
+    "HOLD_EFFECT_SOUL_DEW",
+    "HOLD_EFFECT_STICKY_BARB",
+    "HOLD_EFFECT_TERRAIN_EXTENDER",
+    "HOLD_EFFECT_THICK_CLUB",
+    "HOLD_EFFECT_TOXIC_ORB",
+    "HOLD_EFFECT_WEAKNESS_POLICY",
+    "HOLD_EFFECT_WIDE_LENS",
+    "HOLD_EFFECT_ZOOM_LENS"
+  ],
+  "betweenStrikeStates": [
+    "MOVEEND_SET_VALUES",
+    "MOVEEND_PROTECT_LIKE_EFFECT",
+    "MOVEEND_ABSORB",
+    "MOVEEND_RAGE",
+    "MOVEEND_SYNCHRONIZE_TARGET",
+    "MOVEEND_ABILITIES",
+    "MOVEEND_FORM_CHANGE_ON_HIT",
+    "MOVEEND_ABILITIES_ATTACKER",
+    "MOVEEND_QUEUE_DANCER",
+    "MOVEEND_STATUS_IMMUNITY_ABILITIES",
+    "MOVEEND_SYNCHRONIZE_ATTACKER",
+    "MOVEEND_ATTACKER_INVISIBLE",
+    "MOVEEND_ATTACKER_VISIBLE",
+    "MOVEEND_TARGET_VISIBLE",
+    "MOVEEND_ITEM_EFFECTS_TARGET",
+    "MOVEEND_ITEM_EFFECTS_ATTACKER_1",
+    "MOVEEND_SYMBIOSIS",
+    "MOVEEND_SUBSTITUTE",
+    "MOVEEND_FAINT_BLOCK",
+    "MOVEEND_SKY_DROP_CONFUSE",
+    "MOVEEND_UPDATE_LAST_MOVES",
+    "MOVEEND_MIRROR_MOVE",
+    "MOVEEND_NEXT_TARGET",
+    "MOVEEND_HP_THRESHOLD_ITEMS_TARGET",
+    "MOVEEND_MULTIHIT_MOVE"
+  ],
+  "checkedTimingFlags": {
+    "attacker": [
+      "onAttackerAfterHit",
+      "onHpThreshold",
+      "onStatusChange"
+    ],
+    "target": [
+      "onHpThreshold",
+      "onStatusChange",
+      "onTargetAfterHit"
+    ]
+  },
+  "pinnedCommit": "1f42b74dff0e9fe942419845d040663dd829a973",
+  "referenceSites": {
+    "HOLD_EFFECT_ABSORB_BULB": [
+      "battle_hold_effects.c:ItemBattleEffects"
+    ],
+    "HOLD_EFFECT_ADAMANT_ORB": [
+      "battle_util.c:CalcMoveBasePowerAfterModifiers"
+    ],
+    "HOLD_EFFECT_BIG_ROOT": [
+      "battle_util.c:GetDrainedBigRootHp"
+    ],
+    "HOLD_EFFECT_BINDING_BAND": [
+      "battle_end_turn.c:HandleEndTurnWrap"
+    ],
+    "HOLD_EFFECT_BLACK_SLUDGE": [
+      "battle_hold_effects.c:ItemBattleEffects"
+    ],
+    "HOLD_EFFECT_CAN_ALWAYS_RUN": [
+      "battle_main.c:IsRunningFromBattleImpossible",
+      "battle_util.c:HandleAction_Run",
+      "battle_util.c:TryRunFromBattle"
+    ],
+    "HOLD_EFFECT_CELL_BATTERY": [
+      "battle_hold_effects.c:ItemBattleEffects"
+    ],
+    "HOLD_EFFECT_DAMP_ROCK": [
+      "battle_util.c:sBattleWeatherInfo"
+    ],
+    "HOLD_EFFECT_DEEP_SEA_SCALE": [
+      "battle_util.c:CalcDefenseStat"
+    ],
+    "HOLD_EFFECT_DEEP_SEA_TOOTH": [
+      "battle_util.c:CalcAttackStat"
+    ],
+    "HOLD_EFFECT_DESTINY_KNOT": [],
+    "HOLD_EFFECT_DOUBLE_PRIZE": [
+      "battle_hold_effects.c:ItemBattleEffects",
+      "battle_hold_effects.c:TryDoublePrize",
+      "battle_main.c:DoesPartyHoldDoublePrizeItem"
+    ],
+    "HOLD_EFFECT_DRIVE": [
+      "battle_anim_new.c:AnimTask_TechnoBlast"
+    ],
+    "HOLD_EFFECT_ENIGMA_BERRY": [
+      "battle_hold_effects.c:ItemBattleEffects"
+    ],
+    "HOLD_EFFECT_EXP_SHARE": [
+      "battle_script_commands.c:Cmd_getexp"
+    ],
+    "HOLD_EFFECT_FLAME_ORB": [
+      "battle_end_turn.c:HandleEndTurnThirdEventBlock",
+      "battle_hold_effects.c:ItemBattleEffects",
+      "battle_script_commands.c:BS_TryFlingHoldEffect"
+    ],
+    "HOLD_EFFECT_FLOAT_STONE": [
+      "battle_util.c:GetBattlerWeight"
+    ],
+    "HOLD_EFFECT_FOCUS_BAND": [
+      "battle_util.c:GetAdjustedDamage"
+    ],
+    "HOLD_EFFECT_FOCUS_SASH": [
+      "battle_util.c:GetAdjustedDamage"
+    ],
+    "HOLD_EFFECT_FRIENDSHIP_UP": [
+      "pokemon.c:CalculateFriendshipBonuses"
+    ],
+    "HOLD_EFFECT_GRIP_CLAW": [
+      "battle_util.c:SetWrapTurns"
+    ],
+    "HOLD_EFFECT_GRISEOUS_ORB": [
+      "battle_util.c:CalcMoveBasePowerAfterModifiers"
+    ],
+    "HOLD_EFFECT_HEAT_ROCK": [
+      "battle_util.c:sBattleWeatherInfo"
+    ],
+    "HOLD_EFFECT_HEAVY_DUTY_BOOTS": [
+      "battle_util.c:IsBattlerAffectedByHazards"
+    ],
+    "HOLD_EFFECT_ICY_ROCK": [
+      "battle_util.c:sBattleWeatherInfo"
+    ],
+    "HOLD_EFFECT_LAGGING_TAIL": [
+      "battle_main.c:HandleTurnActionSelectionState"
+    ],
+    "HOLD_EFFECT_LEEK": [
+      "battle_util.c:GetHoldEffectCritChanceIncrease",
+      "battle_util.c:IsBattlerLeekAffected"
+    ],
+    "HOLD_EFFECT_LEFTOVERS": [
+      "battle_hold_effects.c:ItemBattleEffects"
+    ],
+    "HOLD_EFFECT_LIGHT_BALL": [
+      "battle_script_commands.c:BS_TryFlingHoldEffect",
+      "battle_util.c:CalcAttackStat"
+    ],
+    "HOLD_EFFECT_LIGHT_CLAY": [
+      "battle_script_commands.c:BS_SetAuroraVeil",
+      "battle_script_commands.c:SetMoveEffect",
+      "battle_script_commands.c:TrySetLightScreen",
+      "battle_script_commands.c:TrySetReflect"
+    ],
+    "HOLD_EFFECT_LUCKY_EGG": [
+      "battle_script_commands.c:ApplyExperienceMultipliers"
+    ],
+    "HOLD_EFFECT_LUCKY_PUNCH": [
+      "battle_util.c:GetHoldEffectCritChanceIncrease"
+    ],
+    "HOLD_EFFECT_LUMINOUS_MOSS": [
+      "battle_hold_effects.c:ItemBattleEffects"
+    ],
+    "HOLD_EFFECT_LUSTROUS_ORB": [
+      "battle_util.c:CalcMoveBasePowerAfterModifiers"
+    ],
+    "HOLD_EFFECT_MACHO_BRACE": [
+      "battle_main.c:GetBattlerTotalSpeedStat",
+      "pokemon.c:MonGainEVs"
+    ],
+    "HOLD_EFFECT_MEGA_STONE": [
+      "battle_dynamax.c:CanDynamax",
+      "battle_terastal.c:CanTerastallize"
+    ],
+    "HOLD_EFFECT_MEMORY": [],
+    "HOLD_EFFECT_METAL_POWDER": [
+      "battle_util.c:CalcDefenseStat"
+    ],
+    "HOLD_EFFECT_PLATE": [
+      "battle_util.c:CalcMoveBasePowerAfterModifiers"
+    ],
+    "HOLD_EFFECT_POWER_ITEM": [
+      "battle_main.c:GetBattlerTotalSpeedStat",
+      "daycare.c:InheritIVs",
+      "pokemon.c:MonGainEVs"
+    ],
+    "HOLD_EFFECT_PREVENT_EVOLVE": [
+      "daycare.c:DetermineEggSpeciesAndParentSlots",
+      "daycare.c:GetParentToInheritNature",
+      "pokemon.c:DoesMonMeetAdditionalConditions",
+      "pokemon.c:GetEvolutionTargetSpecies"
+    ],
+    "HOLD_EFFECT_QUICK_CLAW": [
+      "battle_main.c:TryChangingTurnOrderEffects"
+    ],
+    "HOLD_EFFECT_QUICK_POWDER": [
+      "battle_main.c:GetBattlerTotalSpeedStat"
+    ],
+    "HOLD_EFFECT_REPEL": [],
+    "HOLD_EFFECT_RESIST_BERRY": [
+      "battle_util.c:GetDefenderItemsModifier"
+    ],
+    "HOLD_EFFECT_SAFETY_GOGGLES": [
+      "battle_end_turn.c:HandleEndTurnWeatherDamage",
+      "battle_util.c:IsAffectedByPowderMove"
+    ],
+    "HOLD_EFFECT_SCOPE_LENS": [
+      "battle_util.c:GetHoldEffectCritChanceIncrease"
+    ],
+    "HOLD_EFFECT_SHED_SHELL": [
+      "battle_main.c:HandleTurnActionSelectionState",
+      "battle_script_commands.c:Cmd_jumpifcantswitch"
+    ],
+    "HOLD_EFFECT_SMOOTH_ROCK": [
+      "battle_util.c:sBattleWeatherInfo"
+    ],
+    "HOLD_EFFECT_SNOWBALL": [
+      "battle_hold_effects.c:ItemBattleEffects"
+    ],
+    "HOLD_EFFECT_SOUL_DEW": [
+      "battle_util.c:CalcDefenseStat",
+      "battle_util.c:CalcMoveBasePowerAfterModifiers"
+    ],
+    "HOLD_EFFECT_STICKY_BARB": [
+      "battle_end_turn.c:HandleEndTurnThirdEventBlock",
+      "battle_hold_effects.c:ItemBattleEffects"
+    ],
+    "HOLD_EFFECT_TERRAIN_EXTENDER": [
+      "battle_util.c:TryChangeBattleTerrain"
+    ],
+    "HOLD_EFFECT_THICK_CLUB": [
+      "battle_util.c:CalcAttackStat"
+    ],
+    "HOLD_EFFECT_TOXIC_ORB": [
+      "battle_end_turn.c:HandleEndTurnThirdEventBlock",
+      "battle_hold_effects.c:ItemBattleEffects",
+      "battle_script_commands.c:BS_TryFlingHoldEffect"
+    ],
+    "HOLD_EFFECT_WEAKNESS_POLICY": [
+      "battle_hold_effects.c:ItemBattleEffects"
+    ],
+    "HOLD_EFFECT_WIDE_LENS": [
+      "battle_util.c:GetTotalAccuracy"
+    ],
+    "HOLD_EFFECT_ZOOM_LENS": [
+      "battle_util.c:GetTotalAccuracy"
+    ]
+  },
+  "sourceSha256": {
+    "ItemBattleEffects": "a2c8176d1c1a03de2910784a717af4625d6c837e5e4f0803c725367f65127b1d",
+    "MoveEndHpThresholdItemsTarget": "4bea330adf1f6c49c98bdaed68d56031831fbc8a666a025939262d52baef5266",
+    "MoveEndItemEffectsAttacker1": "9d75760abc7a17e6a49641294416997fd50f67b0f28538eabcefa048ca9a3a96",
+    "MoveEndItemEffectsTarget": "eb6db0b15dd553862e5ffe766dbf3bf95eb1cf6d858ca3b15b606d769679e33f"
+  },
+  "targetStableHoldEffects": [
+    "HOLD_EFFECT_ADAMANT_ORB",
+    "HOLD_EFFECT_BIG_ROOT",
+    "HOLD_EFFECT_BINDING_BAND",
+    "HOLD_EFFECT_BLACK_SLUDGE",
+    "HOLD_EFFECT_CAN_ALWAYS_RUN",
+    "HOLD_EFFECT_DAMP_ROCK",
+    "HOLD_EFFECT_DEEP_SEA_SCALE",
+    "HOLD_EFFECT_DEEP_SEA_TOOTH",
+    "HOLD_EFFECT_DESTINY_KNOT",
+    "HOLD_EFFECT_DOUBLE_PRIZE",
+    "HOLD_EFFECT_DRIVE",
+    "HOLD_EFFECT_EXP_SHARE",
+    "HOLD_EFFECT_FLAME_ORB",
+    "HOLD_EFFECT_FLOAT_STONE",
+    "HOLD_EFFECT_FRIENDSHIP_UP",
+    "HOLD_EFFECT_GRIP_CLAW",
+    "HOLD_EFFECT_GRISEOUS_ORB",
+    "HOLD_EFFECT_HEAT_ROCK",
+    "HOLD_EFFECT_HEAVY_DUTY_BOOTS",
+    "HOLD_EFFECT_ICY_ROCK",
+    "HOLD_EFFECT_LAGGING_TAIL",
+    "HOLD_EFFECT_LEEK",
+    "HOLD_EFFECT_LEFTOVERS",
+    "HOLD_EFFECT_LIGHT_BALL",
+    "HOLD_EFFECT_LIGHT_CLAY",
+    "HOLD_EFFECT_LUCKY_EGG",
+    "HOLD_EFFECT_LUCKY_PUNCH",
+    "HOLD_EFFECT_LUSTROUS_ORB",
+    "HOLD_EFFECT_MACHO_BRACE",
+    "HOLD_EFFECT_MEGA_STONE",
+    "HOLD_EFFECT_MEMORY",
+    "HOLD_EFFECT_METAL_POWDER",
+    "HOLD_EFFECT_PLATE",
+    "HOLD_EFFECT_POWER_ITEM",
+    "HOLD_EFFECT_PREVENT_EVOLVE",
+    "HOLD_EFFECT_QUICK_CLAW",
+    "HOLD_EFFECT_QUICK_POWDER",
+    "HOLD_EFFECT_REPEL",
+    "HOLD_EFFECT_SAFETY_GOGGLES",
+    "HOLD_EFFECT_SCOPE_LENS",
+    "HOLD_EFFECT_SHED_SHELL",
+    "HOLD_EFFECT_SMOOTH_ROCK",
+    "HOLD_EFFECT_SOUL_DEW",
+    "HOLD_EFFECT_TERRAIN_EXTENDER",
+    "HOLD_EFFECT_THICK_CLUB",
+    "HOLD_EFFECT_TOXIC_ORB",
+    "HOLD_EFFECT_WIDE_LENS",
+    "HOLD_EFFECT_ZOOM_LENS"
+  ]
+}

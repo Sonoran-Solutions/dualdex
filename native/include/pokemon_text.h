@@ -9,7 +9,21 @@ extern "C" {
 #endif
 
 /**
- * Decode Gen 3 character encoded string to null-terminated UTF-8.
+ * One in-game character set: a UTF-8 glyph (at most 4 bytes) per byte value, NULL for the
+ * terminator. Generated from gamedata/encodings/<id>.json into native/src/pokemon_text_tables_gen.h.
+ */
+typedef struct {
+    const char* glyph[256];
+} PokemonTextEncoding;
+
+extern const PokemonTextEncoding POKEMON_TEXT_GEN3_LATIN;
+
+/** pokemon_decode_string() with an explicit character set. */
+size_t pokemon_decode_string_with(const PokemonTextEncoding* encoding, const uint8_t* src, size_t src_len,
+                                  char* dst, size_t dst_size);
+
+/**
+ * Decode Gen 3 character encoded string to null-terminated UTF-8 (POKEMON_TEXT_GEN3_LATIN).
  *
  * @param src Pointer to raw Gen 3 bytes
  * @param src_len Maximum length of src buffer

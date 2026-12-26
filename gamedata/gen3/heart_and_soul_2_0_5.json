@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "heart_and_soul_2_0_5",
   "cSymbol": "CONFIG_HEART_AND_SOUL",
   "gameId": "GAME_HEART_AND_SOUL",
@@ -55,6 +55,31 @@
     "The previous H&S offsets were stale (they matched neither the tagged source nor the compiled",
     "image), and gBattlerPartyIndexes was being read as gBattleMons - 24, wrong by 732 bytes on 2.0.5."
   ],
+  "signature": {
+    "sha256": ["edf76ecf2a1c23a65c62ab63b1c0e775965978c81baeed20e249e96b3417679b"],
+    "headerTitle": {"contains": ["HEARTSOUL", "HNS", "HEART"]}
+  },
+  "pointers": {
+    "saveBlock1": {
+      "at": {"gba": "0x030041D8"},
+      "base": {"ewram": "0x124A4", "note": "Official release ROM gSaveblock1 literal at 0x0817be10 (0x020124A4, 4 bytes below plain make hns 0x020124A8); the 128-byte window covers all ASLR offsets 0..124."},
+      "window": 128,
+      "size": 15760
+    },
+    "saveBlock3": {
+      "at": {"gba": "0x03000178", "note": "SaveBlock3 (ChallengeSettings): gSaveBlock3Ptr runtime-verified at 0x03000178 holding 0x02009218 (4 below the from-source 0x0200921C). The reader requires the pointer VALUE to equal this base exactly."},
+      "base": {"ewram": "0x9218"}
+    },
+    "pokemonStorage": {
+      "at": {"gba": "0x030041DC", "note": "gPokemonStoragePtr (IWRAM); verified in release ROM SetSaveBlocksPointers (0x0817bdf8), StorageGetCurrentBox (0x081db52c), GetBoxedMonPtr (0x081db7a4), and 2-boot headless mGBA runtime probe."},
+      "base": {"ewram": "0x9EC4", "note": "Release ROM gPokemonStorage EWRAM base (0x02009EC4 at 0x0817be14, 4 bytes below plain make hns 0x02009EC8)."},
+      "window": 128,
+      "size": {"value": "0x8560", "note": "sizeof(struct PokemonStorage) = 34144 bytes (currentBox + 14x30x80B boxes + names + wallpapers + 4 fusions); verified in Release-v2.0.5 ELF and release ROM MoveSaveBlocks_ResetHeap (0x0817bf2c)."}
+    },
+    "battleStruct": {
+      "at": {"ewram": "0xB4", "note": "gBattleStruct is a POINTER to the heap-allocated battle struct, read afresh each observation and required to point inside EWRAM before any byte is dereferenced."}
+    }
+  },
   "fields": {
     "player_party_offset": {"ewram": "0x34764"},
     "player_party_count_offset": {"ewram": "0x342A4"},
@@ -133,7 +158,6 @@
     "side_statuses_stride": {"value": 4, "note": "sizeof(u32)"},
     "side_status_reflect_mask": {"value": "0x1", "note": "SIDE_STATUS_REFLECT (1u << 0)"},
     "side_status_light_screen_mask": {"value": "0x2", "note": "SIDE_STATUS_LIGHTSCREEN (1u << 1)"},
-    "battle_struct_ptr_offset": {"ewram": "0xB4", "note": "gBattleStruct is a POINTER to the heap-allocated battle struct, read afresh each observation and required to point inside EWRAM before any byte is dereferenced."},
     "battle_struct_gimmick_offset": {"symbol": "HNS_LIVE_BATTLE_STRUCT_GIMMICK_OFFSET"},
     "battle_struct_event_state_offset": {"symbol": "HNS_LIVE_BATTLE_STRUCT_EVENT_STATE_OFFSET"},
     "event_state_switch_in_bit": {"symbol": "HNS_LIVE_EVENT_STATE_SWITCH_IN_BIT"},
@@ -185,21 +209,11 @@
     "main_struct_gba_address": {"gba": "0x03005BD8", "note": "gMain (IWRAM, 0x43C bytes); inBattle is in the byte at +0x439 (DWARF DW_AT_data_bit_offset 8649)."},
     "main_in_battle_byte_offset": "0x439",
     "main_in_battle_bit": 1,
-    "save_block1_ptr_gba_address": {"gba": "0x030041D8"},
-    "save_block1_base_gba_address": {"ewram": "0x124A4", "note": "Official release ROM gSaveblock1 literal at 0x0817be10 (0x020124A4, 4 bytes below plain make hns 0x020124A8); the 128-byte window covers all ASLR offsets 0..124."},
-    "save_block1_aslr_range": 128,
-    "save_block1_size": 15760,
     "save_block1_pos_offset": "0x4",
     "save_block1_location_offset": "0x8",
     "save_block1_escape_warp_offset": "0x28",
     "save_block1_flags_offset": "0x198C",
     "save_block1_badges_offset": "0x1A98",
-    "save_block3_ptr_gba_address": {"gba": "0x03000178", "note": "SaveBlock3 (ChallengeSettings): gSaveBlock3Ptr runtime-verified at 0x03000178 holding 0x02009218 (4 below the from-source 0x0200921C). The reader requires the pointer VALUE to equal this base exactly."},
-    "save_block3_base_gba_address": {"ewram": "0x9218"},
-    "pokemon_storage_ptr_gba_address": {"gba": "0x030041DC", "note": "gPokemonStoragePtr (IWRAM); verified in release ROM SetSaveBlocksPointers (0x0817bdf8), StorageGetCurrentBox (0x081db52c), GetBoxedMonPtr (0x081db7a4), and 2-boot headless mGBA runtime probe."},
-    "pokemon_storage_base_gba_address": {"ewram": "0x9EC4", "note": "Release ROM gPokemonStorage EWRAM base (0x02009EC4 at 0x0817be14, 4 bytes below plain make hns 0x02009EC8)."},
-    "pokemon_storage_aslr_range": 128,
-    "pokemon_storage_size": {"value": "0x8560", "note": "sizeof(struct PokemonStorage) = 34144 bytes (currentBox + 14x30x80B boxes + names + wallpapers + 4 fusions); verified in Release-v2.0.5 ELF and release ROM MoveSaveBlocks_ResetHeap (0x0817bf2c)."},
     "pc_box_current_offset": 0,
     "pc_box_mons_offset": 4,
     "pc_box_count": 14,

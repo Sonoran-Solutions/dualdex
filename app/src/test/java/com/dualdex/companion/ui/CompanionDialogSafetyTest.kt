@@ -37,7 +37,7 @@ class CompanionDialogSafetyTest {
         for (required in listOf(
             "DualDexComponents.kt", "CompanionPresentation.kt", "CalcTabScreenView.kt", "CheatsScreenView.kt",
             "SettingsScreenView.kt", "PartyScreenView.kt", "DocsScreenView.kt", "MapScreenView.kt",
-            "AppUpdater.kt", "HnsCoverageFactory.kt"
+            "AppUpdater.kt", "HnsCoverageFactory.kt", "ChampionsCompanionScreenView.kt"
         )) {
             assertTrue("scan must include $required", required in names)
         }
@@ -187,7 +187,9 @@ class CompanionDialogSafetyTest {
 
     private fun scannedFiles(): List<File> {
         val module = moduleDir()
-        val tree = companionRoot().walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+        // The Champions companion is hosted by the same shell but lives in its own package.
+        val tree = listOf(companionRoot(), File(module, "src/main/java/com/dualdex/champions"))
+            .flatMap { root -> root.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList() }
         assertTrue("companion tree has no Kotlin sources; the scan would pass vacuously", tree.size >= 20)
         // Companion-reachable dialog callers outside the package: Library update prompt and the
         // debug-only H&S coverage confirmation rendered in Settings.

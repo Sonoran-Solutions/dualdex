@@ -37,6 +37,10 @@ add_library(
     "${NATIVE_ROOT}/src/rowe_raw_decoder.c"
     "${NATIVE_ROOT}/src/gb_gen1_reader.c"
     "${NATIVE_ROOT}/src/gbc_gen2_reader.c"
+    "${NATIVE_ROOT}/src/nds_crypto.c"
+    "${NATIVE_ROOT}/src/nds_gen4_reader.c"
+    "${NATIVE_ROOT}/src/nds_gen5_reader.c"
+    "${NATIVE_ROOT}/src/nds_wire.c"
     "${NATIVE_ROOT}/src/pokemon_text.c"
     "${NATIVE_ROOT}/src/gba_memory_map.c"
     "${NATIVE_ROOT}/src/libretro_host.c"
@@ -61,6 +65,10 @@ target_compile_options(
     PRIVATE
     -fno-strict-aliasing
 )
+
+# 16 KB page-size devices (Android 15+) refuse 4 KB-aligned LOAD segments. NDK r27 still links
+# at 4 KB by default. This covers only the library built here, not the bundled libretro core.
+target_link_options(dualdex_native PRIVATE "-Wl,-z,max-page-size=16384")
 
 find_library(log-lib log)
 

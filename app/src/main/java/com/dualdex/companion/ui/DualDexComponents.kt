@@ -243,6 +243,7 @@ object DualDexComponents {
         textSize = DualDexTheme.Type.screenTitle
         typeface = Typeface.DEFAULT_BOLD
         includeFontPadding = false
+        isAccessibilityHeading = true
     }
 
     fun sectionTitle(context: Context, text: CharSequence): TextView = TextView(context).apply {
@@ -251,6 +252,7 @@ object DualDexComponents {
         textSize = DualDexTheme.Type.sectionTitle
         typeface = Typeface.DEFAULT_BOLD
         includeFontPadding = false
+        isAccessibilityHeading = true
     }
 
     fun divider(context: Context): View = View(context).apply {
@@ -316,7 +318,7 @@ object DualDexComponents {
         isFocusable = true
         isFocusableInTouchMode = false
         isClickable = onClick != null
-        contentDescription = title
+        contentDescription = "$title, $subtitle"
         onClick?.let { setOnClickListener { it() } }
 
         addView(LinearLayout(context).apply {
@@ -376,6 +378,8 @@ object DualDexComponents {
             bar.progressTintList = ColorStateList.valueOf(color)
             bar.tag = color
         }
+        val description = AccessibilityHelpers.hpDescription(current, maximum)
+        if (bar.contentDescription != description) bar.contentDescription = description
     }
 
     fun hpColor(current: Int, maximum: Int): Int {
@@ -459,9 +463,40 @@ object DualDexComponents {
         return StateListDrawable().apply {
             addState(intArrayOf(-android.R.attr.state_enabled), roundedDrawable(context, colors.disabled, DualDexTheme.Radius.control, DualDexTheme.Color.border))
             addState(intArrayOf(android.R.attr.state_pressed), roundedDrawable(context, colors.pressed, DualDexTheme.Radius.control, colors.stroke))
-            addState(intArrayOf(android.R.attr.state_focused), roundedDrawable(context, colors.focused, DualDexTheme.Radius.control, DualDexTheme.Color.focusRing, DualDexTheme.Control.focusStroke))
+            addState(intArrayOf(android.R.attr.state_focused), focusedDrawable(context, colors.focused))
             addState(intArrayOf(android.R.attr.state_selected), roundedDrawable(context, colors.selected, DualDexTheme.Radius.control, DualDexTheme.Color.accent, DualDexTheme.Control.defaultStroke))
             addState(intArrayOf(), roundedDrawable(context, if (selected) colors.selected else colors.normal, DualDexTheme.Radius.control, colors.stroke))
+        }
+    }
+
+    /**
+     * Controller focus: a bright ring with a dark inner line. The line keeps the ring visible on
+     * fills of similar brightness (accent and danger buttons, coloured type chips).
+     */
+    private fun focusedDrawable(context: Context, fill: Int): Drawable {
+        val radius = DualDexTheme.Radius.control
+        val ring = context.dp(DualDexTheme.Control.focusRing)
+        val line = ring + context.dp(DualDexTheme.Control.defaultStroke).coerceAtLeast(1)
+        return LayerDrawable(arrayOf(
+            roundedDrawable(context, DualDexTheme.Color.focusRing, radius),
+            roundedDrawable(context, DualDexTheme.Color.background, radius),
+            roundedDrawable(context, fill, radius)
+        )).apply {
+            setLayerInset(1, ring, ring, ring, ring)
+            setLayerInset(2, line, line, line, line)
+        }
+    }
+
+    /** The same focus ring as an overlay, for controls that keep their own background. */
+    fun applyFocusRing(view: View) {
+        val context = view.context
+        val radius = DualDexTheme.Radius.control
+        val ring = context.dp(DualDexTheme.Control.focusRing)
+        view.foreground = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), LayerDrawable(arrayOf(
+                roundedDrawable(context, DualDexTheme.Color.transparent, radius, DualDexTheme.Color.focusRing, DualDexTheme.Control.focusRing),
+                roundedDrawable(context, DualDexTheme.Color.transparent, radius, DualDexTheme.Color.background)
+            )).apply { setLayerInset(1, ring, ring, ring, ring) })
         }
     }
 
@@ -575,7 +610,7 @@ object DualDexComponents {
             gravity = Gravity.CENTER
             includeFontPadding = false
             isSingleLine = true
-            contentDescription = style.fullName
+            contentDescription = AccessibilityHelpers.statusDescription(label)
             background = PixelStatusPillDrawable(style, pSize)
             setPadding(
                 context.dp(DualDexTheme.Spacing.compact),
@@ -591,7 +626,7 @@ object DualDexComponents {
         val style = PixelStatusPalette.forLabel(label)
         if (pill.text != style.code) pill.text = style.code
         pill.setTextColor(style.textColor)
-        pill.contentDescription = style.fullName
+        pill.contentDescription = AccessibilityHelpers.statusDescription(label)
         (pill.background as? PixelStatusPillDrawable)?.setStatusStyle(style)
     }
 
@@ -627,7 +662,7 @@ object DualDexComponents {
                 text = title,
                 textSizeSp = DualDexTheme.Type.meta,
                 color = accentColor
-            ),
+            ).apply { isAccessibilityHeading = true },
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         )
         addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -756,6 +791,18 @@ class DualDexNavigationItem(
     }
 }
 
+/**
+ * Segments per row so each is at least [minWidth] wide in [available] px: all [count] on one row
+ * where they fit, otherwise the fewest rows with the segments spread evenly over them.
+ */
+internal fun segmentColumns(available: Int, count: Int, minWidth: Int): Int {
+    if (count <= 1 || available >= count * minWidth) return count
+    val perRow = (available / minWidth.coerceAtLeast(1)).coerceAtLeast(1)
+    val rows = (count + perRow - 1) / perRow
+    return (count + rows - 1) / rows
+}
+
+/** Equal-width segments on one row, wrapping onto more rows before any gets narrower than 48 dp. */
 class DualDexSegmentedControl(
     context: Context,
     items: List<String>,
@@ -806,6 +853,51 @@ class DualDexSegmentedControl(
     }
 
     fun getSelectedIndex(): Int = selectedIndex
+
+    /** The segments take the clicks, so disabling the control must disable them too. */
+    override fun setEnabled(enabled: Boolean) {
+        super.setEnabled(enabled)
+        itemViews.forEach { it.isEnabled = enabled }
+    }
+
+    private fun columnsFor(width: Int) = segmentColumns(
+        width - paddingLeft - paddingRight, itemViews.size, context.dp(DualDexTheme.Spacing.touchTarget)
+    )
+
+    // The weighted LinearLayout still handles the ordinary single row.
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val columns = columnsFor(width)
+        if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED || columns >= itemViews.size) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            return
+        }
+        var height = paddingTop + paddingBottom
+        for (row in itemViews.chunked(columns)) {
+            val cell = MeasureSpec.makeMeasureSpec((width - paddingLeft - paddingRight) / row.size, MeasureSpec.EXACTLY)
+            row.forEach { it.measure(cell, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)) }
+            val rowHeight = row.maxOf { it.measuredHeight }
+            row.forEach { it.measure(cell, MeasureSpec.makeMeasureSpec(rowHeight, MeasureSpec.EXACTLY)) }
+            height += rowHeight
+        }
+        setMeasuredDimension(width, resolveSize(height, heightMeasureSpec))
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val columns = columnsFor(r - l)
+        if (columns >= itemViews.size) {
+            super.onLayout(changed, l, t, r, b)
+            return
+        }
+        var y = paddingTop
+        for (row in itemViews.chunked(columns)) {
+            row.forEachIndexed { i, item ->
+                val x = paddingLeft + i * item.measuredWidth
+                item.layout(x, y, x + item.measuredWidth, y + item.measuredHeight)
+            }
+            y += row.first().measuredHeight
+        }
+    }
 
     private fun applySelectionStyles() {
         itemViews.forEachIndexed { index, tv ->

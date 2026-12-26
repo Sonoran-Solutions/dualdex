@@ -18,6 +18,7 @@ import android.webkit.WebViewClient
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.dualdex.community.CommunityManifestV1
 import com.dualdex.companion.CompanionViewModel
 import com.dualdex.romhack.RomHackProfile
 import java.io.ByteArrayInputStream
@@ -536,6 +537,37 @@ object OfflineGuideContent {
     fun isGhostGreyProfile(profile: RomHackProfile): Boolean =
         profile.id.trim().lowercase(Locale.ROOT) in GHOST_GREY_CANONICAL_IDS
 
+    /** Everything below the notice is the manifest author's text and is labelled as such. */
+    private fun buildCommunity(manifest: CommunityManifestV1): GuideDocument = GuideDocument(
+        subtitle = "${manifest.displayName} · Community Profile",
+        title = "${manifest.displayName} — Community Reference",
+        body = buildString {
+            appendLine("Community profile `${manifest.manifestId}` ${manifest.version} by ${manifest.author}.")
+            appendLine("Unverified: written by its author, not checked by DualDex. Live memory reads stay disabled.")
+            appendLine()
+            appendLine(manifest.description)
+            appendLine()
+            appendLine("• Declared mechanics family: ${manifest.calcFamily.id}")
+            manifest.evPolicy?.let { appendLine("• Declared EV policy: ${it.id}") }
+            if (manifest.levelCaps.isNotEmpty()) {
+                appendLine()
+                appendLine("Level Caps:")
+                manifest.levelCaps.forEach { appendLine("• ${it.milestone}: Lv ${it.level}") }
+            }
+            manifest.notes?.let {
+                appendLine()
+                appendLine("Notes:")
+                appendLine(it)
+            }
+            val links = manifest.guideLinks.map { "${it.label}: ${it.url}" } + listOfNotNull(manifest.sourceUrl?.let { "Source: $it" })
+            if (links.isNotEmpty()) {
+                appendLine()
+                appendLine("Links (open from Settings → Community Profiles):")
+                links.forEach { appendLine("• $it") }
+            }
+        }.trimEnd()
+    )
+
     fun build(
         profile: RomHackProfile,
         hasActiveRom: Boolean = !RomHackProfile.isUnsupportedPlaceholder(profile),
@@ -557,6 +589,8 @@ object OfflineGuideContent {
             }
             return GuideDocument(subtitle = subtitle, title = title, body = body)
         }
+
+        profile.communityManifest?.let { return buildCommunity(it) }
 
         val profileTitle = profile.name.ifBlank { "Active ROM" }
         val baseGameText = profile.baseGame.ifBlank { "GBA" }

@@ -449,36 +449,36 @@ class CalcLiveFieldResolverTest {
         // Active non-H&S Singles battler uses live gBattleMons.moves[4]
         assertEquals(
             listOf(53, 85),
-            CalcTabScreenView.resolveDisplayedMoveIds(
+            CalcTabScreenView.resolveDisplayedMoves(
                 inBattle = true,
                 isExactHns = false,
                 isPcBoxHypothetical = false,
                 selectedPartySlot = 1,
-                attackerMoves = partyMoves,
+                attackerMoves = partyMoves, attackerPp = null,
                 livePlayerBattler = transformedLive
-            )
+            ).map { it.id }
         )
         // Bench slot, out of battle, PC Box, or H&S falls back to attackerMoves
         assertEquals(
             listOf(33, 45),
-            CalcTabScreenView.resolveDisplayedMoveIds(
+            CalcTabScreenView.resolveDisplayedMoves(
                 inBattle = true, isExactHns = false, isPcBoxHypothetical = false,
-                selectedPartySlot = 0, attackerMoves = partyMoves, livePlayerBattler = transformedLive
-            )
+                selectedPartySlot = 0, attackerMoves = partyMoves, attackerPp = null, livePlayerBattler = transformedLive
+            ).map { it.id }
         )
         assertEquals(
             listOf(33, 45),
-            CalcTabScreenView.resolveDisplayedMoveIds(
+            CalcTabScreenView.resolveDisplayedMoves(
                 inBattle = false, isExactHns = false, isPcBoxHypothetical = false,
-                selectedPartySlot = 1, attackerMoves = partyMoves, livePlayerBattler = transformedLive
-            )
+                selectedPartySlot = 1, attackerMoves = partyMoves, attackerPp = null, livePlayerBattler = transformedLive
+            ).map { it.id }
         )
         assertEquals(
             listOf(33, 45),
-            CalcTabScreenView.resolveDisplayedMoveIds(
+            CalcTabScreenView.resolveDisplayedMoves(
                 inBattle = true, isExactHns = true, isPcBoxHypothetical = false,
-                selectedPartySlot = 1, attackerMoves = partyMoves, livePlayerBattler = transformedLive
-            )
+                selectedPartySlot = 1, attackerMoves = partyMoves, attackerPp = null, livePlayerBattler = transformedLive
+            ).map { it.id }
         )
     }
 

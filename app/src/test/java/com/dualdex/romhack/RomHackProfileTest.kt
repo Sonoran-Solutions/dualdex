@@ -6,8 +6,10 @@ import com.dualdex.calculator.CalcRuleset
 import com.dualdex.calculator.CalcSupport
 import com.dualdex.pokemon.GameDataPackRegistry
 import com.dualdex.pokemon.GbaGame
+import com.dualdex.pokemon.nextwave.NextWaveHackCatalog
 import com.dualdex.pokemon.rowe.RoweDataPack
 import com.dualdex.pokemon.unbound.UnboundDataPack
+import com.dualdex.system.SystemId
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -139,7 +141,10 @@ class RomHackProfileTest {
             "gs_chronicles" to "GAME_GS_CHRONICLES",
             "pokemon_odyssey" to "GAME_POKEMON_ODYSSEY"
         )
-        val profiles = loadBundledProfiles()
+        // Hacks with no verified memory layout select no native layout at all (GAME_UNKNOWN).
+        val unverifiedScaffolds = NextWaveHackCatalog.hacks.map { it.profileId }.toSet()
+        // DS profiles have no GBA layout ID; ndsProfilesDeclareTheirSystemGameCodesAndNothingVerified covers them.
+        val profiles = loadBundledProfiles().filter { it.system != SystemId.NDS }
         val nativeIds = nativeGameIds()
 
         val reservedWave2NativeIds = emptyMap<String, Int>()
@@ -156,10 +161,16 @@ class RomHackProfileTest {
         GbaGame.values().forEach { game ->
             assertEquals("${game.name} Kotlin/native mapping", nativeIds.getValue("GAME_${game.name}"), game.id)
         }
-        assertEquals(expectedGames.keys + activeCustomNativeIds.keys, profiles.map { it.id }.toSet())
-        profiles.forEach { profile ->
+        // Game Boy profiles have no layout in the GBA reader, so they must keep GAME_UNKNOWN (0).
+        val (gameBoyProfiles, gbaProfiles) = profiles.partition { it.system != SystemId.GBA }
+        assertEquals(9, gameBoyProfiles.size)
+        gameBoyProfiles.forEach { assertEquals("${it.id} profile gameId", 0, it.gameId) }
+        assertEquals(expectedGames.keys + activeCustomNativeIds.keys + unverifiedScaffolds, gbaProfiles.map { it.id }.toSet())
+        gbaProfiles.forEach { profile ->
             val customNative = activeCustomNativeIds[profile.id]
-            if (customNative != null) {
+            if (profile.id in unverifiedScaffolds) {
+                assertEquals("${profile.id} must claim no native layout", 0, profile.gameId)
+            } else if (customNative != null) {
                 assertEquals("${profile.id} profile gameId", nativeIds.getValue(customNative), profile.gameId)
             } else {
                 assertNativeGameId(profile, expectedGames.getValue(profile.id), nativeIds)
@@ -169,7 +180,9 @@ class RomHackProfileTest {
 
     @Test
     fun unverifiedProfileScaffoldsStayFailClosedAndNeverStealBaseGameRoms() {
-        val scaffoldIds = emptySet<String>()
+        val scaffoldIds = setOf(
+            "run_and_bun", "inflamed_red", "inclement_emerald", "firered_rocket_edition", "firered_omega"
+        )
         val wave2HackIds = setOf(
             "emerald_legacy",
             "emerald_kaizo",
@@ -189,7 +202,8 @@ class RomHackProfileTest {
             assertFalse("${profile.id} must have battleStateReadVerified=false", profile.battleStateReadVerified)
             assertTrue("${profile.id} must have empty sha256Hashes", profile.sha256Hashes.isEmpty())
             assertEquals("${profile.id} must have gameId=0", 0, profile.gameId)
-            assertEquals("${profile.id} must use modern pack", "modern", profile.gameDataPackId)
+            val expectedPack = if (profile.engine == "Vanilla") "gen3_vanilla" else "modern"
+            assertEquals("${profile.id} data pack", expectedPack, profile.gameDataPackId)
         }
 
         // Both unverified scaffolds and verified Wave 2 hacks must stay fail-closed on unknown SHA
@@ -266,7 +280,7 @@ class RomHackProfileTest {
           "playerPartyOffset": 33702532,
           "enemyPartyOffset": 33701932,
           "docsUrl": null,
-          "headerTitles": ["BPRE", "GHOSTGREY"],
+          "headerTitles": ["GHOSTGREY", "POKEMONGHOST"],
           "sha256Hashes": ["abcdef1234567890"],
           "customSpecies": {
             "500": { "name": "Lichtoise", "type1": "Water", "type2": "Ghost", "hp": 79, "atk": 63, "def": 100, "spa": 85, "spd": 105, "spe": 78 }
@@ -484,6 +498,47 @@ class RomHackProfileTest {
     }
 
     @Test
+    fun bundledGhostGreyClaimsNoGameCodeAndIsNeverSelectedByOne() {
+        val profiles = loadBundledProfiles()
+        val ghostGrey = profiles.single { it.id == "ghost_grey" }
+        assertEquals(listOf("GHOSTGREY", "POKEMONGHOST"), ghostGrey.headerTitles)
+        assertTrue(ghostGrey.sha256Hashes.isEmpty())
+
+        for (order in listOf(profiles, listOf(ghostGrey) + (profiles - ghostGrey))) {
+            // Every FireRed-based hack ships as BPRE, so an unknown one must not become Ghost Grey.
+            for (title in listOf("POKEMON FIRE", "SOME HACK", "BPRE", "")) {
+                for (name in listOf("BPRE.gba", "rom.gba", "")) {
+                    val expanded = RomHackDetector.detectCompatibilityFromBytes(
+                        gbaHeader(title, "BPRE"), unknownSha, order, name, 2 * RomHackDetector.RETAIL_ROM_SIZE
+                    )
+                    assertNoVanillaTrust(expanded)
+                    assertNull("$title / $name", expanded.detectedProfile)
+
+                    val retailSize = RomHackDetector.detectCompatibilityFromBytes(
+                        gbaHeader(title, "BPRE"), unknownSha, order, name, RomHackDetector.RETAIL_ROM_SIZE
+                    )
+                    assertEquals("$title / $name", "vanilla_firered", retailSize.profile.id)
+                    assertEquals(RomCompatibilityStatus.RECOGNIZED_UNVERIFIED, retailSize.status)
+                    assertFalse(retailSize.mayReadLiveMemory)
+                }
+            }
+            // Its own names still identify it, without granting trust.
+            for ((title, name, method) in listOf(
+                Triple("GHOSTGREY", "", ProfileMatchMethod.HEADER_TITLE),
+                Triple("POKEMONGHOST", "", ProfileMatchMethod.HEADER_TITLE),
+                Triple("POKEMON FIRE", "Pokemon Ghost Grey v1.gba", ProfileMatchMethod.FILENAME_KEYWORD)
+            )) {
+                val named = RomHackDetector.detectCompatibilityFromBytes(
+                    gbaHeader(title, "BPRE"), unknownSha, order, name, RomHackDetector.RETAIL_ROM_SIZE
+                )
+                assertEquals("ghost_grey", named.profile.id)
+                assertEquals(method, named.matchMethod)
+                assertNoVanillaTrust(named)
+            }
+        }
+    }
+
+    @Test
     fun exactUnboundHashVerifiesRegardlessOfFilenameCaseOrKnownLength() {
         val profiles = loadBundledProfiles()
         assertEquals(listOf(unboundSha), profiles.single { it.id == "unbound" }.sha256Hashes)
@@ -662,7 +717,7 @@ class RomHackProfileTest {
         val profilesDir = File(repositoryRoot(), "app/src/main/assets/profiles")
         val loaded = ProfileLoader.loadAllProfilesValidated(profilesDir)
         assertTrue("Unexpected profile load failures: ${loaded.failures}", loaded.failures.isEmpty())
-        assertEquals(17, loaded.profiles.size)
+        assertEquals(44, loaded.profiles.size)
         loaded.profiles.forEach { profile ->
             assertEquals("${profile.id} schemaVersion", RomHackProfile.CURRENT_SCHEMA_VERSION, profile.schemaVersion)
         }
@@ -684,5 +739,36 @@ class RomHackProfileTest {
             assertFalse("$uiId must keep interactiveControlsVerified=false", unlocked.interactiveControlsVerified)
         }
         assertFalse("ghost_grey must keep battleStateReadVerified=false", byId.getValue("ghost_grey").battleStateReadVerified)
+        assertEquals(
+            setOf(
+                "ghost_grey", "run_and_bun", "inflamed_red", "inclement_emerald", "firered_rocket_edition", "firered_omega",
+                "gb_red", "gb_blue", "gb_yellow", "gbc_gold", "gbc_silver", "gbc_crystal",
+                "gbc_polished_crystal", "gbc_crystal_clear", "gbc_prism"
+            ),
+            loaded.profiles.filterNot { it.isVerified || it.system == SystemId.NDS }.map { it.id }.toSet()
+        )
+    }
+
+    @Test
+    fun ndsProfilesDeclareTheirSystemGameCodesAndNothingVerified() {
+        val expected = mapOf(
+            "nds_diamond" to listOf("ADAE"), "nds_pearl" to listOf("APAE"), "nds_platinum" to listOf("CPUE"),
+            "nds_heartgold" to listOf("IPKE"), "nds_soulsilver" to listOf("IPGE"),
+            "nds_black" to listOf("IRBO"), "nds_white" to listOf("IRAO"),
+            "nds_black2" to listOf("IREO"), "nds_white2" to listOf("IRDO"),
+            "nds_renegade_platinum" to listOf("CPUE"), "nds_platinum_kaizo" to listOf("CPUE"),
+            "nds_sacred_gold_storm_silver" to listOf("IPKE", "IPGE"),
+            "nds_blaze_black2_volt_white2_redux" to listOf("IREO", "IRDO")
+        )
+        val nds = ProfileLoader.loadAllProfilesValidated(File(repositoryRoot(), "app/src/main/assets/profiles"))
+            .profiles.filter { it.system == SystemId.NDS }
+        assertEquals(expected, nds.associate { it.id to it.gameCodes })
+        nds.forEach { profile ->
+            assertFalse(profile.id, profile.isVerified || profile.memoryLayoutVerified)
+            assertFalse(profile.id, profile.battleStateReadVerified || profile.battleUiVerified)
+            assertTrue(profile.id, profile.sha256Hashes.isEmpty())
+            assertEquals("${profile.id} has no GBA layout", 0, profile.gameId)
+            assertEquals(profile.id, 0L, profile.playerPartyOffset + profile.enemyPartyOffset)
+        }
     }
 }

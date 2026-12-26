@@ -70,6 +70,7 @@ class MoveTileModelTest {
         assertEquals("~58–69%", MoveTileModels.compactDamageText(pres(support = CalcSupport.ESTIMATED), 100))
         assertEquals("~58–69%", MoveTileModels.compactDamageText(pres(confidence = DamageConfidence.ESTIMATE), 100))
         assertEquals("58–69 HP", MoveTileModels.compactDamageText(pres(), null))
+        assertEquals("No damage", MoveTileModels.compactDamageText(pres(min = 0, max = 0), 100))
         assertEquals("Damage n/a", MoveTileModels.compactDamageText(pres(min = 0, max = 0, confidence = DamageConfidence.UNAVAILABLE), 100))
     }
 

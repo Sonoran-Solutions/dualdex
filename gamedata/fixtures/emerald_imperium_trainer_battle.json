@@ -1,0 +1,210 @@
+{
+  "schemaVersion": 1,
+  "id": "emerald_imperium_trainer_battle",
+  "profile": "emerald_imperium",
+  "description": "Expansion trainer single battle: 0x60-byte battle entries and a species above the Gen III range.",
+  "scenario": {
+    "playerParty": [
+      {
+        "pid": 16909060,
+        "tid": 12345,
+        "sid": 54321,
+        "nickname": "EMBER",
+        "otName": "TESTER",
+        "species": 1000,
+        "level": 12,
+        "hp": 30,
+        "maxHp": 33,
+        "stats": [17, 15, 20, 19, 16],
+        "moves": [10, 45, 52, 0],
+        "pp": [35, 40, 25, 0],
+        "experience": 1261,
+        "friendship": 90,
+        "heldItem": 139,
+        "ivs": [31, 0, 15, 7, 30, 1],
+        "evs": [4, 8, 15, 16, 23, 42],
+        "ppBonuses": [1, 0, 2, 3],
+        "abilityNum": 2
+      }
+    ],
+    "enemyParty": [
+      {
+        "pid": 305419896,
+        "tid": 12345,
+        "sid": 54321,
+        "nickname": "ZIGZAGOON",
+        "otName": "TESTER",
+        "species": 263,
+        "level": 3,
+        "hp": 14,
+        "maxHp": 16,
+        "stats": [7, 8, 8, 6, 7],
+        "moves": [33, 45, 0, 0],
+        "pp": [35, 40, 0, 0],
+        "experience": 27,
+        "friendship": 70,
+        "ivs": [1, 2, 3, 4, 5, 6],
+        "abilityNum": 1
+      }
+    ],
+    "battle": {"typeFlags": "0x8", "battlers": [{"position": 0, "partySlot": 0}, {"position": 1, "partySlot": 0}]},
+    "location": {
+      "mapGroup": 3,
+      "mapNum": 19,
+      "warpId": -1,
+      "warpX": 11,
+      "warpY": 14,
+      "x": 12,
+      "y": 15,
+      "escapeMapGroup": 3,
+      "escapeMapNum": 1
+    }
+  },
+  "regions": {
+    "ewram": {
+      "0x002C0": "08000000000000000000000000000000",
+      "0x00340": "00000000020000000000000000000000",
+      "0x00350": "00010000000000000000000000000000",
+      "0x00360": "e80311000f001400130010000a002d00",
+      "0x00370": "34000000000000000606060606060606",
+      "0x00380": "000000000000000000001e000c002100",
+      "0x00390": "8b000000000000000000000000000000",
+      "0x003A0": "00000000000000000000000004030201",
+      "0x003B0": "0000000000000000393031d400000000",
+      "0x003C0": "07010700080008000600070021002d00",
+      "0x003D0": "00000000000000000606060606060606",
+      "0x003E0": "000000000000000000000e0003001000",
+      "0x00400": "00000000000000000000000078563412",
+      "0x00410": "0000000000000000393031d400000000",
+      "0x0DB30": "000000000c000f000313ff000b000e00",
+      "0x0DB50": "00000000000000000301000000000000",
+      "0x375F0": "000000000001010004030201393031d4",
+      "0x37600": "bfc7bcbfccffffffffff0202cebfcdce",
+      "0x37610": "bfccff0014cf0000d530b8d5d03733d5",
+      "0x37620": "dc6933d53d3333d5228fd0d63d333395",
+      "0x37630": "37331ed5093333d51e1b2ad5393b3cc5",
+      "0x37640": "2a1933d53d3333d5000000000cff1e00",
+      "0x37650": "210011000f0014001300100000000000",
+      "0x37850": "78563412393031d4d4c3c1d4bbc1c9c9",
+      "0x37860": "c8ff0202cebfcdcebfccff0026a80000",
+      "0x37870": "466705c65a6605c6412005c6606628c6",
+      "0x37880": "416605c6624e05c6416605c6416605c6",
+      "0x37890": "416605c6416605c6006a57ca416605e6",
+      "0x378A0": "0000000003ff0e001000070008000800",
+      "0x378B0": "06000700000000000000000000000000"
+    },
+    "iwram": {
+      "0x04650": "00020000000000000000000000000000",
+      "0x06210": "000000000000000034db000200000000",
+      "0x06220": "f8130102000000000000000000000000"
+    }
+  },
+  "expected": {
+    "playerParty": [
+      {
+        "pid": 16909060,
+        "tid": 12345,
+        "sid": 54321,
+        "nickname": "EMBER",
+        "otName": "TESTER",
+        "species": 1000,
+        "heldItem": 139,
+        "experience": 1261,
+        "friendship": 90,
+        "isEgg": false,
+        "nature": "Timid",
+        "effectiveNature": "Timid",
+        "abilitySlot": 2,
+        "gigantamaxFactor": false,
+        "shiny": "no",
+        "moves": [10, 45, 52, 0],
+        "pp": [35, 40, 25, 0],
+        "ppBonuses": [1, 0, 2, 3],
+        "ivs": [31, 0, 15, 7, 30, 1],
+        "evs": [4, 8, 15, 16, 23, 42],
+        "level": 12,
+        "status": 0,
+        "hp": 30,
+        "maxHp": 33,
+        "stats": [17, 15, 20, 19, 16]
+      }
+    ],
+    "activePlayerSlot": 0,
+    "enemyParty": [
+      {
+        "pid": 305419896,
+        "tid": 12345,
+        "sid": 54321,
+        "nickname": "ZIGZAGOON",
+        "otName": "TESTER",
+        "species": 263,
+        "heldItem": 0,
+        "experience": 27,
+        "friendship": 70,
+        "isEgg": false,
+        "nature": "Gentle",
+        "effectiveNature": "Gentle",
+        "abilitySlot": 1,
+        "gigantamaxFactor": false,
+        "shiny": "no",
+        "moves": [33, 45, 0, 0],
+        "pp": [35, 40, 0, 0],
+        "ppBonuses": [0, 0, 0, 0],
+        "ivs": [1, 2, 3, 4, 5, 6],
+        "evs": [0, 0, 0, 0, 0, 0],
+        "level": 3,
+        "status": 0,
+        "hp": 14,
+        "maxHp": 16,
+        "stats": [7, 8, 8, 6, 7]
+      }
+    ],
+    "battle": {
+      "lifecycle": "active",
+      "kind": "trainerSingle",
+      "typeFlags": 8,
+      "partySlots": [0, 0],
+      "positions": [0, 1],
+      "activeEnemy": "slot",
+      "activeEnemySlot": 0
+    },
+    "liveBattlers": {
+      "player": {
+        "partySlot": 0,
+        "species": 1000,
+        "level": 12,
+        "hp": 30,
+        "maxHp": 33,
+        "stats": [17, 15, 20, 19, 16],
+        "moves": [10, 45, 52, 0],
+        "fieldStateObserved": true
+      },
+      "opponent": {
+        "partySlot": 0,
+        "species": 263,
+        "level": 3,
+        "hp": 14,
+        "maxHp": 16,
+        "stats": [7, 8, 8, 6, 7],
+        "moves": [33, 45, 0, 0],
+        "fieldStateObserved": true
+      }
+    },
+    "location": {
+      "mapGroup": 3,
+      "mapNum": 19,
+      "warpId": -1,
+      "warpX": 11,
+      "warpY": 14,
+      "x": 12,
+      "y": 15,
+      "escapeMapGroup": 3,
+      "escapeMapNum": 1,
+      "isIndoors": true
+    },
+    "trainerCard": null,
+    "bag": null,
+    "pokedex": null,
+    "pcBox": {"box": 0, "slots": {}}
+  }
+}

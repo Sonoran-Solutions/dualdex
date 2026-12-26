@@ -44,6 +44,68 @@ typedef enum {
 } PartyDiscoveryPolicy;
 
 /**
+ * How the battle globals are turned into a lifecycle verdict.
+ *
+ * CFRU_CAPTURED trusts only the exact gBattleTypeFlags values this build declares
+ * (`battle_type_flags_*`), binds every battler to its party record by PID/OTID, and takes enemy
+ * occupancy from mapped battlers because the enemy count byte stays zero for the whole battle
+ * (docs/CFRU_LIVE_BATTLE_EVIDENCE.md, docs/UNBOUND_BATTLE_TRAINER_EVIDENCE.md).
+ */
+typedef enum {
+    BATTLE_STATE_ENGINE_FLAGS = 0,
+    BATTLE_STATE_CFRU_CAPTURED = 1
+} BattleStateModel;
+
+/**
+ * Which struct BattlePokemon / field-state ABI the live battler snapshot decodes. NONE keeps the
+ * snapshot unavailable; a build opts in only with captured evidence.
+ */
+typedef enum {
+    LIVE_BATTLER_FAMILY_NONE = 0,
+    LIVE_BATTLER_FAMILY_VANILLA_GEN3 = 1,
+    LIVE_BATTLER_FAMILY_EXPANSION = 2,
+    LIVE_BATTLER_FAMILY_ROWE = 3,
+    LIVE_BATTLER_FAMILY_CFRU = 4,          // with the gNewBS / terrain / Battle Circus extension
+    LIVE_BATTLER_FAMILY_CFRU_NO_EXT = 5    // CFRU BattlePokemon without that extension (Odyssey)
+} LiveBattlerFamily;
+
+/** One bag pocket: ItemSlot array offset inside SaveBlock1 and its slot count. */
+typedef struct {
+    uint16_t offset;
+    uint8_t capacity;
+} BagPocketLayout;
+
+/** Pokedex bitfields and the three-part National Dex unlock check. */
+typedef struct {
+    uint32_t sb1_seen1_off;
+    uint32_t sb1_seen2_off;
+    uint32_t sb1_nat_flag_byte_off;
+    uint8_t  sb1_nat_flag_mask;
+    uint32_t sb1_nat_var_off;
+    uint16_t nat_var_val;
+    uint32_t sb2_owned_off;
+    uint32_t sb2_seen_off;
+    uint32_t sb2_nat_magic_off;
+    uint8_t  nat_magic_val;
+    uint32_t dex_bytes;              // 0 = this build declares no Pokedex layout
+    int      max_dex_entries;
+} PokedexLayout;
+
+/**
+ * Trainer card, bag and Pokedex members of SaveBlock1/SaveBlock2, generated from the profile's
+ * `saveData` section. `money`, `flags` and the pockets are SaveBlock1-relative; the encryption key
+ * is SaveBlock2-relative. A pocket table with zero capacities means the bag is undeclared.
+ */
+typedef struct {
+    uint16_t key_offset;
+    uint16_t money_offset;
+    uint16_t flags_offset;
+    uint16_t first_badge_flag;
+    BagPocketLayout pockets[BAG_POCKET_COUNT];
+    PokedexLayout pokedex;
+} SaveDataLayout;
+
+/**
  * Battle lifecycle as reported by the game's own battle state, deliberately finer-grained than
  * "in battle / not in battle" because the transition windows are exactly where a reader that
  * guesses will show a stale opponent.
@@ -362,6 +424,12 @@ typedef struct {
     uint32_t save_block3_ptr_gba_address;    // absolute GBA address of `gSaveBlock3Ptr`, 0 = unavailable
     uint32_t save_block3_base_gba_address;   // absolute GBA address of the compiled `gSaveblock3`
 
+    // SaveBlock2 and the trainer/bag/Pokedex members. `save_data` is never inherited: a NULL
+    // pointer keeps those readers closed even when the build inherits SaveBlock1.
+    uint32_t save_block2_ptr_gba_address;    // absolute GBA address of `gSaveBlock2Ptr`, 0 = unavailable
+    uint32_t save_block2_size;               // sizeof(struct SaveBlock2)
+    const SaveDataLayout* save_data;         // NULL = trainer card, bag and Pokedex unavailable
+
     // Exact-build PC storage. Either a dynamic IWRAM pointer + ASLR window
     // (`pokemon_storage_ptr_gba_address != 0 && pokemon_storage_aslr_range >= 4`) or a static
     // EWRAM base (`pokemon_storage_ptr_gba_address == 0 && pokemon_storage_base_gba_address != 0 &&
@@ -390,6 +458,23 @@ typedef struct {
 
     PokemonStorageLayout storage_layout;     // which BoxPokemon bit layout to parse
     PartyDiscoveryPolicy player_party_policy;// Discovery policy: authoritative static vs heuristic
+
+    // Build quirks (profile `quirks` section, never inherited). Zero is always the conservative
+    // answer: no captured mode, no live battler snapshot.
+    BattleStateModel battle_state_model;
+    uint32_t battle_type_flags_wild_single;    // exact captured gBattleTypeFlags, 0 = not captured
+    uint32_t battle_type_flags_trainer_single; // exact captured gBattleTypeFlags, 0 = not captured
+    uint32_t battle_type_flags_two_opponents;  // exact captured gBattleTypeFlags, 0 = not captured
+    bool     battle_outcome_is_diagnostic;     // gBattleOutcome does not mark teardown on this build
+    LiveBattlerFamily live_battler_family;
+    bool     live_battler_wild_single;         // wild singles have capture evidence
+    bool     live_battler_trainer_single;      // trainer singles have capture evidence
+    uint32_t new_bs_ability_override_offset;   // *gNewBS-relative per-battler ability override
+    uint32_t new_bs_gem_used_offset;           // *gNewBS-relative byte holding the consumed-gem bit
+    uint32_t new_bs_gem_used_mask;             // the consumed-gem bit in that byte
+    uint32_t new_bs_dynamax_timer_offset;      // *gNewBS-relative per-battler Dynamax timer
+    uint32_t save_block1_player_party_offset;  // SaveBlock1.playerParty, used only when no SaveBlock1
+                                               // base is declared; 0 = the Emerald offset (0x238)
 
     bool     has_evs;                  // False for Ghost Grey
     bool     has_ivs;                  // False for Ghost Grey
@@ -1102,6 +1187,30 @@ typedef struct {
     bool     ate_berry;
     bool     autotomize_count_observed;
     uint8_t  volatile_autotomize_count;
+    // Live move-power operands (Wave 6). Every group has its own observed flag and is published
+    // only when the read succeeded AND the value is inside the domain the pinned source can
+    // produce, so an unread or corrupt word is never a zero counter, zero PP or zero friendship.
+    bool     friendship_observed;
+    uint8_t  friendship;               // gBattleMons[battler].friendship
+    bool     moves_observed;           // moves[] and pp[] were read together
+    uint16_t moves[4];                 // gBattleMons[battler].moves (MOVE_NONE = empty slot)
+    uint8_t  pp[4];                    // gBattleMons[battler].pp
+    bool     move_counters_observed;
+    uint8_t  volatile_stockpile_counter;   // 0..3
+    uint8_t  volatile_fury_cutter_counter; // 0..5
+    bool     times_got_hit_observed;
+    uint8_t  times_got_hit;            // PartyState.timesGotHit of the authoritative party slot
+    bool     stomping_tantrum_timer_observed;
+    uint8_t  stomping_tantrum_timer;   // 0..2; the damage path tests == 1
+    bool     retaliate_timer_observed;
+    uint8_t  retaliate_timer;          // 0..2 for this battler's own side; tests == 1
+    bool     echoed_voice_counter_observed;
+    uint8_t  echoed_voice_counter;     // 0..4, battle-global
+    // Accuracy operands of the moves that roll accuracy on every strike.
+    bool     sure_hit_target_observed;
+    uint8_t  volatile_battler_with_sure_hit; // 0 = none, else target battler index + 1 (Lock-On, Mind Reader)
+    bool     used_micle_berry_observed;
+    bool     used_micle_berry;
     uint16_t analytic_current_move;
     bool     contact_reaction_state_observed;
     uint16_t chosen_move;
@@ -1114,6 +1223,10 @@ typedef struct {
     uint16_t locked_move;
     bool     analytic_turn_order_observed;
     uint8_t  analytic_turn_order; // 0 UNKNOWN, 1 LAST_TO_MOVE, 2 NOT_LAST_TO_MOVE
+    // This battler's gBattlerPositions value (bit 0 = side), which any battler index can hold.
+    // Independent of doubles_observed.
+    bool     battler_position_observed;
+    uint8_t  battler_position;
     bool doubles_observed;
     uint32_t doubles_operands[58]; // version 1, count, absent, Follow Me x2, action flags (Mold Breaker/Pledge); 4 x 13 records
 } BattlerRuntimeState;

@@ -6,8 +6,19 @@ import com.dualdex.adaptive.ExternalMonitorRole
 import com.dualdex.adaptive.TouchControlsPreference
 import com.dualdex.adaptive.UserLayoutOverride
 import com.dualdex.companion.ui.CompanionVisualStyle
+import com.dualdex.emulator.ConsoleShader
+import com.dualdex.emulator.FloatingStickConfig
 import com.dualdex.emulator.InputManager
 import com.dualdex.emulator.ShaderFilter
+import com.dualdex.emulator.TouchControlsLayoutEngine
+import com.dualdex.emulator.TouchCustomLayout
+import com.dualdex.emulator.TouchErgonomicsConfig
+import com.dualdex.emulator.TouchHapticStrength
+import com.dualdex.emulator.TouchLayoutPreset
+import com.dualdex.emulator.TouchLayoutProfileKey
+import com.dualdex.emulator.TouchVisualSkin
+import com.dualdex.emulator.TurboCadence
+import com.dualdex.emulator.TurboConfig
 import com.dualdex.retroachievements.RaHardcorePolicy
 
 /** When the on-screen touch controls are shown (#153). */
@@ -18,6 +29,11 @@ fun TouchOverlayMode.toTouchControlsPreference() = when (this) {
     TouchOverlayMode.ALWAYS -> TouchControlsPreference.ALWAYS
     TouchOverlayMode.NEVER -> TouchControlsPreference.CONTROLLER_ONLY
     TouchOverlayMode.HYBRID -> TouchControlsPreference.HYBRID_UTILITY_ONLY
+}
+
+/** Vibration for on-screen controls. [CRISP] is the platform's virtual-key effect. */
+enum class TouchHapticMode(val strength: TouchHapticStrength) {
+    OFF(TouchHapticStrength.OFF), LIGHT(TouchHapticStrength.SUBTLE), CRISP(TouchHapticStrength.NORMAL)
 }
 
 enum class CompanionToggleShortcut { L3, R3, OFF }
@@ -97,6 +113,46 @@ fun effectiveRewindHotkey(
     configuredHotkey: RewindHotkey,
     policy: RaHardcorePolicy
 ): RewindHotkey = if (!rewindEnabled || !policy.mayUseRewind) RewindHotkey.OFF else configuredHotkey
+
+/** Original Game Boy (DMG) colors. [coreOptionValue] is mGBA's own name for its `mgba_gb_colors` option. */
+enum class DmgPalette(val label: String, val coreOptionValue: String) {
+    GRAYSCALE("Grayscale", "Grayscale"),
+    DMG_GREEN("DMG Green", "DMG Green"),
+    POCKET("Game Boy Pocket", "GB Pocket"),
+    LIGHT("Game Boy Light", "GB Light")
+}
+
+/** One row of the shader picker: a plain [ShaderFilter], or a [ConsoleShader] drawn in its place. */
+data class ShaderPreset(val filter: ShaderFilter, val console: ConsoleShader?) {
+    val label: String
+        get() = when (console) {
+            ConsoleShader.GBA_COLOR_CORRECT -> "GBA LCD Color Correction"
+            ConsoleShader.GBC_LCD_GRID -> "GBC LCD Color Correction"
+            ConsoleShader.DMG_GREEN -> "DMG Green LCD"
+            null -> filter.displayName
+        }
+    val description: String get() = console?.description ?: filter.description
+
+    companion object {
+        /** Console presets are offered only when the running renderer can draw them. */
+        fun choices(consoleShaders: Boolean): List<ShaderPreset> =
+            ShaderFilter.entries.map { ShaderPreset(it, null) } +
+                if (consoleShaders) ConsoleShader.entries.map { ShaderPreset(ShaderFilter.NEAREST, it) } else emptyList()
+    }
+}
+
+/**
+ * Live effects only the hosting Activity can apply, because it owns the renderer, core and audio
+ * driver. Installed by its [DisplayAudioBinding] and cleared when it is destroyed. Settings hides a control whose
+ * hook is null, so it never offers a switch that does nothing.
+ */
+object DisplayAudioHost {
+    var applyConsoleShader: ((ConsoleShader?) -> Unit)? = null
+    var applyIntegerScaling: ((Boolean) -> Unit)? = null
+    var applyDmgPalette: ((DmgPalette) -> Unit)? = null
+    var applyPitchSteadyAudio: ((Boolean) -> Unit)? = null
+}
+
 open class SettingsManager(private val prefs: SharedPreferences) {
 
     val lastSchemaMigrationOutcome: StorageSchemaMigration.Outcome
@@ -105,7 +161,7 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         get() = lastSchemaMigrationOutcome
 
     /**
-     * True when persisted storage/settings schema is newer than supported by this build.
+     * True when persisted storage/settings schema is newer than supported by this build, or unreadable.
      * All preference writes and destructive legacy cleanups are blocked to protect newer data.
      */
     val isSchemaReadOnly: Boolean
@@ -134,14 +190,14 @@ open class SettingsManager(private val prefs: SharedPreferences) {
     }
 
     val storageSchemaVersion: Int
-        get() = prefs.getInt(StorageSchemaMigration.KEY_STORAGE_SCHEMA_VERSION, 0)
+        get() = StorageSchemaMigration.storedVersion(prefs, StorageSchemaMigration.KEY_STORAGE_SCHEMA_VERSION)
 
     val settingsSchemaVersion: Int
-        get() = prefs.getInt(StorageSchemaMigration.KEY_SETTINGS_SCHEMA_VERSION, 0)
+        get() = StorageSchemaMigration.storedVersion(prefs, StorageSchemaMigration.KEY_SETTINGS_SCHEMA_VERSION)
 
     var shaderFilter: ShaderFilter
         get() {
-            val name = prefs.getString(KEY_SHADER_FILTER, ShaderFilter.NEAREST.name)
+            val name = prefs.safeString(KEY_SHADER_FILTER, ShaderFilter.NEAREST.name)
             return try {
                 ShaderFilter.valueOf(name ?: ShaderFilter.NEAREST.name)
             } catch (e: Exception) {
@@ -152,9 +208,39 @@ open class SettingsManager(private val prefs: SharedPreferences) {
             editIfWritable { putString(KEY_SHADER_FILTER, value.name) }
         }
 
+    /** Console-style shader drawn instead of [shaderFilter]; null when a plain filter is in use. */
+    val consoleShader: ConsoleShader?
+        get() = ConsoleShader.entries.firstOrNull { it.name == prefs.safeString(KEY_CONSOLE_SHADER, null) }
+
+    /** A console preset leaves [shaderFilter] stored as it was, for builds that know only that key. */
+    var shaderPreset: ShaderPreset
+        get() = consoleShader?.let { ShaderPreset(ShaderFilter.NEAREST, it) } ?: ShaderPreset(shaderFilter, null)
+        set(value) = editIfWritable {
+            if (value.console != null) {
+                putString(KEY_CONSOLE_SHADER, value.console.name)
+            } else {
+                remove(KEY_CONSOLE_SHADER)
+                putString(KEY_SHADER_FILTER, value.filter.name)
+            }
+        }
+
+    var dmgPalette: DmgPalette
+        get() = DmgPalette.entries.firstOrNull { it.name == prefs.safeString(KEY_DMG_PALETTE, null) } ?: DmgPalette.GRAYSCALE
+        set(value) = editIfWritable { putString(KEY_DMG_PALETTE, value.name) }
+
+    /** Scale the picture only by whole numbers, leaving a border, so every pixel is the same size. */
+    var isIntegerScalingEnabled: Boolean
+        get() = prefs.safeBoolean(KEY_INTEGER_SCALING, false)
+        set(value) = editIfWritable { putBoolean(KEY_INTEGER_SCALING, value) }
+
+    /** Keep the normal pitch during fast-forward (WSOLA) instead of the chipmunk effect. */
+    var isPitchSteadyFastForwardEnabled: Boolean
+        get() = prefs.safeBoolean(KEY_PITCH_STEADY_AUDIO, true)
+        set(value) = editIfWritable { putBoolean(KEY_PITCH_STEADY_AUDIO, value) }
+
     /** Companion visual style (#133). Navigator by default; Quiet Handheld stays selectable for A/B. */
     var companionVisualStyle: CompanionVisualStyle
-        get() = prefs.getString(KEY_COMPANION_VISUAL_STYLE, null)
+        get() = prefs.safeString(KEY_COMPANION_VISUAL_STYLE, null)
             ?.let { name -> CompanionVisualStyle.values().firstOrNull { it.name == name } }
             ?: CompanionVisualStyle.NAVIGATOR
         set(value) {
@@ -162,20 +248,20 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         }
 
     var fastForwardMultiplier: Int
-        get() = prefs.getInt(KEY_FAST_FORWARD, MIN_SPEED).coerceIn(MIN_SPEED, MAX_SPEED)
+        get() = prefs.safeInt(KEY_FAST_FORWARD, MIN_SPEED).coerceIn(MIN_SPEED, MAX_SPEED)
         set(value) {
             editIfWritable { putInt(KEY_FAST_FORWARD, value) }
         }
 
     var triggerShortcutMode: TriggerShortcutMode
-        get() = TriggerShortcutMode.values().firstOrNull { it.name == prefs.getString(KEY_TRIGGER_MODE, null) }
+        get() = TriggerShortcutMode.values().firstOrNull { it.name == prefs.safeString(KEY_TRIGGER_MODE, null) }
             ?: TriggerShortcutMode.QUICK_SAVE_LOAD
         set(value) {
             editIfWritable { putString(KEY_TRIGGER_MODE, value.name) }
         }
 
     var swapAB: Boolean
-        get() = prefs.getBoolean(KEY_SWAP_AB, false)
+        get() = prefs.safeBoolean(KEY_SWAP_AB, false)
         set(value) {
             editIfWritable { putBoolean(KEY_SWAP_AB, value) }
         }
@@ -186,64 +272,194 @@ open class SettingsManager(private val prefs: SharedPreferences) {
      */
     fun migrateSwapABDefault(manufacturer: String?, brand: String?, model: String?) {
         if (isSchemaReadOnly) return
-        if (prefs.getBoolean(KEY_SWAP_AB_MIGRATED, false)) return
+        if (prefs.safeBoolean(KEY_SWAP_AB_MIGRATED, false)) return
         val e = prefs.edit().putBoolean(KEY_SWAP_AB_MIGRATED, true)
         if (!prefs.contains(KEY_SWAP_AB)) e.putBoolean(KEY_SWAP_AB, swapABByDefault(manufacturer, brand, model))
         e.apply()
     }
 
     var isAutoPauseOnModalOverlayEnabled: Boolean
-        get() = prefs.getBoolean(KEY_AUTO_PAUSE_MODAL, true)
+        get() = prefs.safeBoolean(KEY_AUTO_PAUSE_MODAL, true)
         set(value) = editIfWritable { putBoolean(KEY_AUTO_PAUSE_MODAL, value) }
+
+    /** Stops decorative companion motion even when Android's own animations stay on. */
+    var isReduceMotionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_REDUCE_MOTION, false)
+        set(value) = editIfWritable { putBoolean(KEY_REDUCE_MOTION, value) }
 
     var companionToggleShortcut: CompanionToggleShortcut
         get() {
-            val stored = prefs.getString(KEY_COMPANION_SHORTCUT, null)
+            val stored = prefs.safeString(KEY_COMPANION_SHORTCUT, null)
             return CompanionToggleShortcut.values().firstOrNull { it.name == stored } ?: CompanionToggleShortcut.L3
         }
         set(value) = editIfWritable { putString(KEY_COMPANION_SHORTCUT, value.name) }
 
     var externalMonitorRole: ExternalMonitorRole
-        get() = ExternalMonitorRole.entries.firstOrNull { it.name == prefs.getString(KEY_MONITOR_ROLE, null) }
+        get() = ExternalMonitorRole.entries.firstOrNull { it.name == prefs.safeString(KEY_MONITOR_ROLE, null) }
             ?: ExternalMonitorRole.COMPANION
         set(value) = editIfWritable { putString(KEY_MONITOR_ROLE, value.name) }
 
     var userLayoutOverride: UserLayoutOverride
-        get() = UserLayoutOverride.entries.firstOrNull { it.name == prefs.getString(KEY_LAYOUT_OVERRIDE, null) }
+        get() = UserLayoutOverride.entries.firstOrNull { it.name == prefs.safeString(KEY_LAYOUT_OVERRIDE, null) }
             ?: UserLayoutOverride.AUTO
         set(value) = editIfWritable { putString(KEY_LAYOUT_OVERRIDE, value.name) }
 
-    private fun Float.asScale() = if (isNaN()) 1f else coerceIn(0.80f, 1.25f)
-    private fun Float.asOpacity() = if (isNaN()) 0.55f else coerceIn(0.25f, 0.90f)
-
     var touchControlsScale: Float
-        get() = prefs.getFloat(KEY_TOUCH_SCALE, 1f).asScale()
-        set(value) = editIfWritable { putFloat(KEY_TOUCH_SCALE, value.asScale()) }
+        get() = TouchControlsLayoutEngine.clampScale(
+            prefs.safeFloat(KEY_TOUCH_SCALE, TouchControlsLayoutEngine.DEFAULT_SCALE)
+        )
+        set(value) = editIfWritable { putFloat(KEY_TOUCH_SCALE, TouchControlsLayoutEngine.clampScale(value)) }
 
     var touchControlsOpacity: Float
-        get() = prefs.getFloat(KEY_TOUCH_OPACITY, 0.55f).asOpacity()
-        set(value) = editIfWritable { putFloat(KEY_TOUCH_OPACITY, value.asOpacity()) }
+        get() = TouchControlsLayoutEngine.clampOpacity(
+            prefs.safeFloat(KEY_TOUCH_OPACITY, TouchControlsLayoutEngine.DEFAULT_OPACITY)
+        )
+        set(value) = editIfWritable { putFloat(KEY_TOUCH_OPACITY, TouchControlsLayoutEngine.clampOpacity(value)) }
+
+    /** Unknown names, wrong types and out-of-range or non-finite numbers all read back as safe values. */
+    var touchErgonomics: TouchErgonomicsConfig
+        get() {
+            val default = TouchErgonomicsConfig()
+            val preset = prefs.safeString(KEY_TOUCH_PRESET)
+            return TouchErgonomicsConfig(
+                preset = TouchLayoutPreset.entries.firstOrNull { it.name == preset } ?: default.preset,
+                dpadDeadzoneFraction = prefs.safeFloat(KEY_TOUCH_DEADZONE, default.dpadDeadzoneFraction),
+                diagonalBiasDegrees = prefs.safeFloat(KEY_TOUCH_DIAGONAL, default.diagonalBiasDegrees),
+                dpadOffsetXDp = prefs.safeFloat(KEY_TOUCH_DPAD_X, default.dpadOffsetXDp),
+                dpadOffsetYDp = prefs.safeFloat(KEY_TOUCH_DPAD_Y, default.dpadOffsetYDp),
+                faceOffsetXDp = prefs.safeFloat(KEY_TOUCH_FACE_X, default.faceOffsetXDp),
+                faceOffsetYDp = prefs.safeFloat(KEY_TOUCH_FACE_Y, default.faceOffsetYDp),
+                hapticStrength = readTouchHapticStrength(),
+                swapShouldersWithMirror = prefs.safeBoolean(KEY_TOUCH_SWAP_SHOULDERS, default.swapShouldersWithMirror)
+            ).sanitized()
+        }
+        set(value) = editIfWritable {
+            val clean = value.sanitized()
+            putString(KEY_TOUCH_PRESET, clean.preset.name)
+            putFloat(KEY_TOUCH_DEADZONE, clean.dpadDeadzoneFraction)
+            putFloat(KEY_TOUCH_DIAGONAL, clean.diagonalBiasDegrees)
+            putFloat(KEY_TOUCH_DPAD_X, clean.dpadOffsetXDp)
+            putFloat(KEY_TOUCH_DPAD_Y, clean.dpadOffsetYDp)
+            putFloat(KEY_TOUCH_FACE_X, clean.faceOffsetXDp)
+            putFloat(KEY_TOUCH_FACE_Y, clean.faceOffsetYDp)
+            putString(KEY_TOUCH_HAPTIC, clean.hapticStrength.name)
+            remove(KEY_LEGACY_TOUCH_HAPTICS)
+            putBoolean(KEY_TOUCH_SWAP_SHOULDERS, clean.swapShouldersWithMirror)
+        }
+
+    private fun SharedPreferences.Editor.removeTouchLayout() {
+        TOUCH_ERGONOMICS_KEYS.forEach { remove(it) }
+        remove(KEY_TOUCH_SCALE)
+        remove(KEY_LEGACY_TOUCH_HAPTICS)
+        TouchLayoutProfileKey.ALL.forEach { remove(KEY_TOUCH_LAYOUT_PREFIX + it.storageId) }
+    }
+
+    /** All profile edits, preset, calibration, offsets, haptics and size. Visibility mode and opacity are not layout. */
+    fun resetTouchLayoutToDefaults() = editIfWritable { removeTouchLayout() }
 
     fun resetAdaptiveDefaults() = editIfWritable {
+        removeTouchLayout()
         remove(KEY_LAYOUT_OVERRIDE)
         remove(KEY_MONITOR_ROLE)
         remove(KEY_TOUCH_OVERLAY)
-        remove(KEY_TOUCH_SCALE)
         remove(KEY_TOUCH_OPACITY)
         remove(KEY_COMPANION_SHORTCUT)
         remove(KEY_AUTO_PAUSE_MODAL)
     }
 
     var touchOverlayMode: TouchOverlayMode
-        get() = TouchOverlayMode.values().firstOrNull { it.name == prefs.getString(KEY_TOUCH_OVERLAY, null) }
-            ?: TouchOverlayMode.AUTO
+        get() {
+            val name = prefs.safeString(KEY_TOUCH_OVERLAY)
+            return TouchOverlayMode.entries.firstOrNull { it.name == name } ?: TouchOverlayMode.AUTO
+        }
         set(value) {
             editIfWritable { putString(KEY_TOUCH_OVERLAY, value.name) }
         }
 
+    var touchVisualSkin: TouchVisualSkin
+        get() {
+            val name = prefs.safeString(KEY_TOUCH_SKIN)
+            return TouchVisualSkin.entries.firstOrNull { it.name == name } ?: TouchVisualSkin.MODERN_TRANSLUCENT
+        }
+        set(value) = editIfWritable { putString(KEY_TOUCH_SKIN, value.name) }
+
+    /** Replaces the on-screen D-pad with a stick that appears on the D-pad side. */
+    var isFloatingStickEnabled: Boolean
+        get() = prefs.safeBoolean(KEY_TOUCH_FLOATING_STICK, false)
+        set(value) = editIfWritable { putBoolean(KEY_TOUCH_FLOATING_STICK, value) }
+
+    /** See [FloatingStickConfig.diagonalBias]; 0 is 4-way. */
+    var floatingStickDiagonalBias: Float
+        get() = FloatingStickConfig.clampBias(
+            prefs.safeFloat(KEY_TOUCH_STICK_DIAGONALS, FloatingStickConfig.DEFAULT_DIAGONAL_BIAS)
+        )
+        set(value) = editIfWritable { putFloat(KEY_TOUCH_STICK_DIAGONALS, FloatingStickConfig.clampBias(value)) }
+
+    /** On-screen auto-fire. The input router disables pulses during RetroAchievements Hardcore. */
+    var touchTurbo: TurboConfig
+        get() {
+            val cadence = prefs.safeString(KEY_TOUCH_TURBO_CADENCE)
+            return TurboConfig(
+                buttons = prefs.safeInt(KEY_TOUCH_TURBO_BUTTONS, 0) and TurboConfig.ELIGIBLE_MASK,
+                cadence = TurboCadence.entries.firstOrNull { it.name == cadence } ?: TurboCadence.HZ_15
+            )
+        }
+        set(value) = editIfWritable {
+            putInt(KEY_TOUCH_TURBO_BUTTONS, value.buttons and TurboConfig.ELIGIBLE_MASK)
+            putString(KEY_TOUCH_TURBO_CADENCE, value.cadence.name)
+        }
+
+    private fun readTouchHapticStrength(): TouchHapticStrength {
+        val name = prefs.safeString(KEY_TOUCH_HAPTIC)
+        val current = TouchHapticStrength.entries.firstOrNull { it.name == name }
+        val default = TouchHapticStrength.NORMAL
+        if (!prefs.contains(KEY_LEGACY_TOUCH_HAPTICS)) return current ?: default
+
+        val legacy = prefs.safeString(KEY_LEGACY_TOUCH_HAPTICS)
+        val strength = current ?: TouchHapticMode.entries.firstOrNull { it.name == legacy }?.strength ?: default
+        editIfWritable {
+            putString(KEY_TOUCH_HAPTIC, strength.name)
+            remove(KEY_LEGACY_TOUCH_HAPTICS)
+        }
+        return strength
+    }
+
+    /** Compatibility for callers using the original three haptic levels. */
+    var touchHapticMode: TouchHapticMode
+        get() {
+            val strength = readTouchHapticStrength()
+            return TouchHapticMode.entries.firstOrNull { it.strength == strength } ?: TouchHapticMode.CRISP
+        }
+        set(value) = editIfWritable {
+            putString(KEY_TOUCH_HAPTIC, value.strength.name)
+            remove(KEY_LEGACY_TOUCH_HAPTICS)
+        }
+
+    /**
+     * In [TouchOverlayMode.AUTO], fade the controls out on gamepad input and restore them on a screen
+     * touch. Off keeps them on screen. The other modes are explicit choices and ignore this.
+     */
+    var isTouchAutoHideOnGamepad: Boolean
+        get() = prefs.safeBoolean(KEY_TOUCH_AUTO_HIDE, true)
+        set(value) = editIfWritable { putBoolean(KEY_TOUCH_AUTO_HIDE, value) }
+
+    /** The custom layout for [key]; missing or corrupt data is the console default. */
+    fun touchLayout(key: TouchLayoutProfileKey): TouchCustomLayout =
+        TouchCustomLayout.fromJson(prefs.safeString(KEY_TOUCH_LAYOUT_PREFIX + key.storageId, null))
+
+    /** Saves every entry in one edit; a default layout removes its stored value. */
+    fun setTouchLayouts(layouts: Map<TouchLayoutProfileKey, TouchCustomLayout>) = editIfWritable {
+        for ((key, layout) in layouts) {
+            val name = KEY_TOUCH_LAYOUT_PREFIX + key.storageId
+            if (layout.isDefault) remove(name) else putString(name, layout.toJson())
+        }
+    }
+
+    fun resetAllTouchLayouts() = setTouchLayouts(TouchLayoutProfileKey.ALL.associateWith { TouchCustomLayout.DEFAULT })
+
     /** Speed step remembered per ROM (by storage key); falls back to the global step. */
     fun romSpeed(romKey: String?): Int =
-        romKey?.let { prefs.getInt(KEY_ROM_SPEED_PREFIX + it, 0) }?.takeIf { it > 0 }?.coerceIn(MIN_SPEED, MAX_SPEED)
+        romKey?.let { prefs.safeInt(KEY_ROM_SPEED_PREFIX + it, 0) }?.takeIf { it > 0 }?.coerceIn(MIN_SPEED, MAX_SPEED)
             ?: fastForwardMultiplier
 
     fun setRomSpeed(romKey: String?, speed: Int) {
@@ -261,19 +477,19 @@ open class SettingsManager(private val prefs: SharedPreferences) {
 
     var isSmartFastForwardEnabled: Boolean
         // ponytail: off until verified on a real ROM (#153 review); flip the default once it is.
-        get() = prefs.getBoolean(KEY_SMART_FAST_FORWARD, false)
+        get() = prefs.safeBoolean(KEY_SMART_FAST_FORWARD, false)
         set(value) {
             editIfWritable { putBoolean(KEY_SMART_FAST_FORWARD, value) }
         }
 
     var isRewindEnabled: Boolean
-        get() = prefs.getBoolean(KEY_REWIND_ENABLED, false)
+        get() = prefs.safeBoolean(KEY_REWIND_ENABLED, false)
         set(value) {
             editIfWritable { putBoolean(KEY_REWIND_ENABLED, value) }
         }
 
     var rewindHotkey: RewindHotkey
-        get() = RewindHotkey.values().firstOrNull { it.name == prefs.getString(KEY_REWIND_HOTKEY, null) }
+        get() = RewindHotkey.values().firstOrNull { it.name == prefs.safeString(KEY_REWIND_HOTKEY, null) }
             ?: RewindHotkey.SELECT_L1
         set(value) {
             editIfWritable { putString(KEY_REWIND_HOTKEY, value.name) }
@@ -281,68 +497,68 @@ open class SettingsManager(private val prefs: SharedPreferences) {
 
     /** Boot-time resume (#153): on ROM load, boot the newest eligible save state. */
     var isBootResumeEnabled: Boolean
-        get() = prefs.getBoolean(KEY_BOOT_RESUME, true)
+        get() = prefs.safeBoolean(KEY_BOOT_RESUME, true)
         set(value) {
             editIfWritable { putBoolean(KEY_BOOT_RESUME, value) }
         }
 
     var retroAchievementsHardcore: Boolean
-        get() = prefs.getBoolean("key_ra_hardcore", false)
+        get() = prefs.safeBoolean("key_ra_hardcore", false)
         set(value) {
             editIfWritable { putBoolean("key_ra_hardcore", value) }
         }
 
     var retroAchievementsBanners: Boolean
-        get() = prefs.getBoolean("key_ra_banners", true)
+        get() = prefs.safeBoolean("key_ra_banners", true)
         set(value) {
             editIfWritable { putBoolean("key_ra_banners", value) }
         }
 
     var retroAchievementsSound: Boolean
-        get() = prefs.getBoolean("key_ra_sound", false)
+        get() = prefs.safeBoolean("key_ra_sound", false)
         set(value) {
             editIfWritable { putBoolean("key_ra_sound", value) }
         }
 
     /** Smart fast-forward's learned field/battle callbacks, per ROM SHA-256. */
-    fun smartFastForwardLearned(romSha256: String): String? = prefs.getString(KEY_SMART_FF_LEARNED + romSha256, null)
+    fun smartFastForwardLearned(romSha256: String): String? = prefs.safeString(KEY_SMART_FF_LEARNED + romSha256, null)
 
     fun setSmartFastForwardLearned(romSha256: String, encoded: String) =
         editIfWritable { putString(KEY_SMART_FF_LEARNED + romSha256, encoded) }
 
     var isAudioEnabled: Boolean
-        get() = prefs.getBoolean(KEY_AUDIO_ENABLED, true)
+        get() = prefs.safeBoolean(KEY_AUDIO_ENABLED, true)
         set(value) {
             editIfWritable { putBoolean(KEY_AUDIO_ENABLED, value) }
         }
 
     var isStretchToFitEnabled: Boolean
-        get() = prefs.getBoolean(KEY_STRETCH_TO_FIT, false)
+        get() = prefs.safeBoolean(KEY_STRETCH_TO_FIT, false)
         set(value) {
             editIfWritable { putBoolean(KEY_STRETCH_TO_FIT, value) }
         }
 
     var romsFolderUri: String?
-        get() = prefs.getString(KEY_ROMS_FOLDER_URI, null)
+        get() = prefs.safeString(KEY_ROMS_FOLDER_URI, null)
         set(value) {
             editIfWritable { putString(KEY_ROMS_FOLDER_URI, value) }
         }
 
     var savesFolderUri: String?
-        get() = prefs.getString(KEY_SAVES_FOLDER_URI, null)
+        get() = prefs.safeString(KEY_SAVES_FOLDER_URI, null)
         set(value) {
             editIfWritable { putString(KEY_SAVES_FOLDER_URI, value) }
         }
 
     /** #153 opt-in: SAF tree where `<rom>.sav` is shared with other emulators; null = sharing off. */
     var shareSavesFolderUri: String?
-        get() = prefs.getString(KEY_SHARE_SAVES_FOLDER_URI, null)
+        get() = prefs.safeString(KEY_SHARE_SAVES_FOLDER_URI, null)
         set(value) {
             editIfWritable { putString(KEY_SHARE_SAVES_FOLDER_URI, value) }
         }
 
     var lastPlayedRomUri: String?
-        get() = prefs.getString(KEY_LAST_PLAYED_ROM_URI, null)
+        get() = prefs.safeString(KEY_LAST_PLAYED_ROM_URI, null)
         set(value) {
             editIfWritable {
                 if (value == null) remove(KEY_LAST_PLAYED_ROM_URI)
@@ -351,7 +567,7 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         }
 
     var lastPlayedRomTitle: String?
-        get() = prefs.getString(KEY_LAST_PLAYED_ROM_TITLE, null)
+        get() = prefs.safeString(KEY_LAST_PLAYED_ROM_TITLE, null)
         set(value) {
             editIfWritable {
                 if (value == null) remove(KEY_LAST_PLAYED_ROM_TITLE)
@@ -369,7 +585,7 @@ open class SettingsManager(private val prefs: SharedPreferences) {
 
     /** Optional status bar above the game (#153). Off by default. */
     var isGameStatusBarEnabled: Boolean
-        get() = prefs.getBoolean(KEY_GAME_STATUS_BAR, false)
+        get() = prefs.safeBoolean(KEY_GAME_STATUS_BAR, false)
         set(value) {
             editIfWritable { putBoolean(KEY_GAME_STATUS_BAR, value) }
         }
@@ -378,9 +594,9 @@ open class SettingsManager(private val prefs: SharedPreferences) {
     var isBattleAutoOpenEnabled: Boolean
         get() {
             val hasCurrentValue = prefs.contains(KEY_BATTLE_AUTO_OPEN)
-            val currentValue = prefs.getBoolean(KEY_BATTLE_AUTO_OPEN, true)
+            val currentValue = prefs.safeBoolean(KEY_BATTLE_AUTO_OPEN, true)
             val hasLegacyValue = prefs.contains(LEGACY_KEY_BATTLE_AUTO_OPEN)
-            val legacyValue = prefs.getBoolean(LEGACY_KEY_BATTLE_AUTO_OPEN, true)
+            val legacyValue = prefs.safeBoolean(LEGACY_KEY_BATTLE_AUTO_OPEN, true)
             val resolvedValue = BattleAutoOpenPreference.resolve(
                 hasCurrentValue = hasCurrentValue,
                 currentValue = currentValue,
@@ -405,34 +621,34 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         }
 
     var isInteractiveBattleControlsEnabled: Boolean
-        get() = prefs.getBoolean(KEY_INTERACTIVE_BATTLE_CONTROLS_ENABLED, false)
+        get() = prefs.safeBoolean(KEY_INTERACTIVE_BATTLE_CONTROLS_ENABLED, false)
         set(value) {
             editIfWritable { putBoolean(KEY_INTERACTIVE_BATTLE_CONTROLS_ENABLED, value) }
         }
 
     /** Whether Battle-tab move tiles show the damage % line. Display only; Details keeps it. */
     var isMoveTileDamageShown: Boolean
-        get() = prefs.getBoolean(KEY_MOVE_TILE_DAMAGE_SHOWN, true)
+        get() = prefs.safeBoolean(KEY_MOVE_TILE_DAMAGE_SHOWN, true)
         set(value) {
             editIfWritable { putBoolean(KEY_MOVE_TILE_DAMAGE_SHOWN, value) }
         }
 
     /** Whether Battle-tab move tiles show the effectiveness label. Display only; Details keeps it. */
     var isMoveTileEffectivenessShown: Boolean
-        get() = prefs.getBoolean(KEY_MOVE_TILE_EFFECTIVENESS_SHOWN, true)
+        get() = prefs.safeBoolean(KEY_MOVE_TILE_EFFECTIVENESS_SHOWN, true)
         set(value) {
             editIfWritable { putBoolean(KEY_MOVE_TILE_EFFECTIVENESS_SHOWN, value) }
         }
 
     var legacySavesCheckedOnFirstOpen: Boolean
-        get() = prefs.getBoolean(KEY_LEGACY_SAVES_CHECKED, false)
+        get() = prefs.safeBoolean(KEY_LEGACY_SAVES_CHECKED, false)
         set(value) {
             editIfWritable { putBoolean(KEY_LEGACY_SAVES_CHECKED, value) }
         }
 
     /** Whether the first-run inline onboarding card on the Library screen has been dismissed. */
     var isOnboardingDismissed: Boolean
-        get() = prefs.getBoolean(KEY_ONBOARDING_DISMISSED, false)
+        get() = prefs.safeBoolean(KEY_ONBOARDING_DISMISSED, false)
         set(value) {
             editIfWritable { putBoolean(KEY_ONBOARDING_DISMISSED, value) }
         }
@@ -461,15 +677,41 @@ open class SettingsManager(private val prefs: SharedPreferences) {
         private const val KEY_SWAP_AB = "key_swap_ab"
         private const val KEY_SWAP_AB_MIGRATED = "key_swap_ab_device_default_applied"
         private const val KEY_AUTO_PAUSE_MODAL = "auto_pause_modal_overlay"
+        private const val KEY_REDUCE_MOTION = "reduce_motion"
         private const val KEY_COMPANION_SHORTCUT = "companion_toggle_shortcut"
         const val KEY_MONITOR_ROLE = "external_monitor_role"
         const val KEY_LAYOUT_OVERRIDE = "adaptive_layout_override"
         private const val KEY_TOUCH_SCALE = "touch_controls_scale"
         private const val KEY_TOUCH_OPACITY = "touch_controls_opacity"
+        private const val KEY_TOUCH_PRESET = "touch_layout_preset"
+        private const val KEY_TOUCH_DEADZONE = "touch_dpad_deadzone"
+        private const val KEY_TOUCH_DIAGONAL = "touch_dpad_diagonal_bias"
+        private const val KEY_TOUCH_DPAD_X = "touch_dpad_offset_x"
+        private const val KEY_TOUCH_DPAD_Y = "touch_dpad_offset_y"
+        private const val KEY_TOUCH_FACE_X = "touch_face_offset_x"
+        private const val KEY_TOUCH_FACE_Y = "touch_face_offset_y"
+        private const val KEY_TOUCH_HAPTIC = "touch_haptic_strength"
+        private const val KEY_TOUCH_SWAP_SHOULDERS = "touch_swap_shoulders_with_mirror"
+        private val TOUCH_ERGONOMICS_KEYS = listOf(
+            KEY_TOUCH_PRESET, KEY_TOUCH_DEADZONE, KEY_TOUCH_DIAGONAL, KEY_TOUCH_DPAD_X, KEY_TOUCH_DPAD_Y,
+            KEY_TOUCH_FACE_X, KEY_TOUCH_FACE_Y, KEY_TOUCH_HAPTIC, KEY_TOUCH_SWAP_SHOULDERS
+        )
         private const val KEY_TOUCH_OVERLAY = "key_touch_overlay_mode"
+        private const val KEY_TOUCH_SKIN = "touch_controls_skin"
+        private const val KEY_TOUCH_FLOATING_STICK = "touch_floating_stick"
+        private const val KEY_TOUCH_STICK_DIAGONALS = "touch_floating_stick_diagonals"
+        private const val KEY_TOUCH_TURBO_BUTTONS = "touch_turbo_buttons"
+        private const val KEY_TOUCH_TURBO_CADENCE = "touch_turbo_cadence"
+        private const val KEY_LEGACY_TOUCH_HAPTICS = "touch_haptic_mode"
+        private const val KEY_TOUCH_AUTO_HIDE = "touch_auto_hide_on_gamepad"
+        private const val KEY_TOUCH_LAYOUT_PREFIX = "touch_layout_"
         private const val KEY_ROM_SPEED_PREFIX = "key_rom_speed_"
         private const val KEY_TRIGGER_MODE = "key_trigger_shortcut_mode"
         private const val KEY_SHADER_FILTER = "key_shader_filter"
+        private const val KEY_CONSOLE_SHADER = "key_console_shader"
+        private const val KEY_DMG_PALETTE = "key_dmg_palette"
+        private const val KEY_INTEGER_SCALING = "key_integer_scaling"
+        private const val KEY_PITCH_STEADY_AUDIO = "key_pitch_steady_audio"
         private const val KEY_FAST_FORWARD = "key_fast_forward"
         private const val KEY_SMART_FAST_FORWARD = "key_smart_fast_forward"
         private const val KEY_REWIND_ENABLED = "key_rewind_enabled"

@@ -239,6 +239,55 @@ class LiveBattleCalcWiringTest {
     }
 
     @Test
+    fun `Unbound live status words must be exactly one condition`() {
+        val profile = bundledProfile("unbound")
+        fun snap(status1: Int, player: Boolean) = if (player) {
+            liveSnap(LiveBattlerTypeEncoding.CFRU, 6, 10, 2, 20, partySlot = 1, status1 = status1)
+        } else {
+            liveSnap(LiveBattlerTypeEncoding.CFRU, 9, 11, 11, 20, battlerIndex = 1, status1 = status1)
+        }
+        fun build(
+            player: LiveBattlerSnapshot,
+            enemy: LiveBattlerSnapshot,
+            change: (CalcParticipantState) -> CalcParticipantState = { it }
+        ) = CalcRequestBoundary.build(
+            profile = profile, trust = exactTrust(profile),
+            attacker = change(CalcInputPreparation.fromLiveBattler(player, "Charizard")),
+            defender = CalcInputPreparation.fromLiveBattler(enemy, "Blastoise"),
+            move = CalcMoveInput("Flamethrower"), field = CalcFieldInput(gameType = CalcGameTypes.SINGLES),
+            activeBattle = true, battlePresence = BattlePresence.OBSERVED,
+            livePlayerBattler = player, liveEnemyBattler = enemy
+        )
+        fun assertRefused(word: Int, outcome: CalcRequestOutcome) {
+            val label = "status1 0x${word.toString(16)}"
+            assertTrue("$label must refuse, got $outcome", outcome is CalcRequestOutcome.Refused)
+            assertTrue(
+                label, CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN in
+                    (outcome as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            )
+        }
+
+        for ((word, operand) in listOf(0 to 0, 0x08 to 8, 0x10 to 16, 0x20 to 32, 0x40 to 64, 0x80 to 128, 0x380 to 128)) {
+            val outcome = build(snap(word, player = true), snap(0, player = false))
+            assertTrue("status1 $word, got $outcome", outcome is CalcRequestOutcome.Ready)
+            val json = JSONObject(buildCalcRequestJson((outcome as CalcRequestOutcome.Ready).request))
+            assertEquals(operand, json.getJSONObject("unbound").getInt("attacker_status"))
+        }
+        // Poison+burn, poison+Frostbite, Toxic+burn, unknown bit with poison, stray Toxic counter, sign bit.
+        for (word in listOf(0x18, 0x28, 0x90, 0x1008, 0x300, 0x0B, 0x80000008.toInt())) {
+            val player = snap(word, player = true)
+            assertRefused(word, build(player, snap(0, player = false)))
+            assertRefused(word, build(snap(0, player = true), snap(word, player = false)))
+            // Renaming the condition or hiding the unknown field cannot bypass the raw word.
+            for (name in listOf("psn", "tox", null, CalcInputPreparation.UNKNOWN_STATUS)) {
+                assertRefused(word, build(player, snap(0, player = false)) {
+                    it.copy(status = name, unknownFields = emptyList())
+                })
+            }
+        }
+    }
+
+    @Test
     fun `Radical Red and Odyssey live Singles battles resolve Ready and Odyssey Aether refuses`() {
         // Radical Red v4.10
         val rr = bundledProfile("radical_red")
@@ -1171,5 +1220,41 @@ class LiveBattleCalcWiringTest {
             CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN in
                 (spoofedOutcome as CalcRequestOutcome.Refused).verdict.blockingLimitations
         )
+    }
+
+    @Test
+    fun `caller terrain and malformed status words are refused against matching live snapshots`() {
+        fun outcome(id: String, field: CalcFieldInput = CalcFieldInput(), status1: Int = 0): CalcRequestOutcome {
+            val profile = bundledProfile(id)
+            val isCfru = id == "radical_red"
+            val encoding = if (isCfru) LiveBattlerTypeEncoding.CFRU else LiveBattlerTypeEncoding.EXPANSION_1BASED
+            val (fire, flying, water) = if (isCfru) Triple(10, 2, 11) else Triple(11, 3, 12)
+            val none = if (isCfru) 20 else 10
+            val player = liveSnap(encoding, 6, fire, flying, none, ability = 66 /* Blaze */, status1 = status1, fieldStatuses = 0)
+            val enemy = liveSnap(encoding, 9, water, water, none, ability = if (isCfru) 0 else 67 /* Torrent */, battlerIndex = 1, fieldStatuses = 0)
+            return CalcRequestBoundary.build(
+                profile = profile, trust = exactTrust(profile),
+                attacker = CalcInputPreparation.fromLiveBattler(player, "Charizard"),
+                defender = CalcInputPreparation.fromLiveBattler(enemy, "Blastoise"),
+                move = CalcMoveInput("Flamethrower"), field = field,
+                activeBattle = true, battlePresence = BattlePresence.OBSERVED,
+                livePlayerBattler = player, liveEnemyBattler = enemy
+            )
+        }
+        fun assertRefused(reason: CalcLimitation, outcome: CalcRequestOutcome) {
+            assertTrue("Expected refusal, got $outcome", outcome is CalcRequestOutcome.Refused)
+            val reasons = (outcome as CalcRequestOutcome.Refused).verdict.blockingLimitations
+            assertTrue("Expected $reason, got $reasons", reason in reasons)
+        }
+        for (id in listOf("emerald_imperium", "radical_red")) {
+            assertTrue("$id without terrain", outcome(id) is CalcRequestOutcome.Ready)
+            for (terrain in listOf("Electric", "Grassy", "Misty", "Psychic")) {
+                assertRefused(CalcLimitation.FIELD_CONDITION_NOT_MODELLED, outcome(id, CalcFieldInput(terrain = terrain)))
+            }
+            assertTrue("$id burned", outcome(id, status1 = 0x10) is CalcRequestOutcome.Ready)
+            for (word in listOf(0x11, 0x30, 0x10010)) {
+                assertRefused(CalcLimitation.LIVE_PARTICIPANT_STATE_UNKNOWN, outcome(id, status1 = word))
+            }
+        }
     }
 }

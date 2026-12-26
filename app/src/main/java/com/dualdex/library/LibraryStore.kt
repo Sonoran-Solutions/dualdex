@@ -9,6 +9,9 @@ import com.dualdex.romhack.RomCompatibilityStatus
 import com.dualdex.romhack.RomHackDetector
 import com.dualdex.romhack.RomHackProfile
 import com.dualdex.settings.SettingsManager
+import com.dualdex.settings.safeBoolean
+import com.dualdex.settings.safeString
+import com.dualdex.settings.safeStringSet
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,7 +20,7 @@ import java.io.InputStream
 import java.io.SequenceInputStream
 import java.util.Locale
 
-/** Per-ROM library preferences (hidden, custom name, cover, SteamGridDB key, persisted URIs, last-played). Local only. */
+/** Per-ROM library preferences (hidden, favorite, custom name, cover, SteamGridDB key, persisted URIs, last-played). Local only. */
 class LibraryPrefs internal constructor(
     private val prefs: SharedPreferences,
     private val isReadOnly: () -> Boolean = { false }
@@ -33,13 +36,21 @@ class LibraryPrefs internal constructor(
     }
 
     fun isHidden(uri: String) = uri in hidden()
-    fun hidden(): Set<String> = prefs.getStringSet("hidden", emptySet()).orEmpty()
+    fun hidden(): Set<String> = prefs.safeStringSet("hidden")
     fun setHidden(uri: String, hide: Boolean) {
         val next = hidden().toMutableSet().apply { if (hide) add(uri) else remove(uri) }
         editIfWritable { putStringSet("hidden", next) }
     }
 
-    fun customName(uri: String): String? = prefs.getString("name:$uri", null)
+    /** Pinned ROMs, keyed like last-played times; see [RomLibraryIndex.withFavorite]. */
+    fun favorites(): Set<String> = prefs.safeStringSet(KEY_FAVORITES)
+    fun isFavorite(uri: String, sha256: String?): Boolean = RomLibraryIndex.isFavorite(favorites(), uri, sha256)
+    fun setFavorite(uri: String, sha256: String?, favorite: Boolean) {
+        val next = RomLibraryIndex.withFavorite(favorites(), uri, sha256, favorite)
+        editIfWritable { putStringSet(KEY_FAVORITES, next) }
+    }
+
+    fun customName(uri: String): String? = prefs.safeString("name:$uri", null)
     fun setCustomName(uri: String, name: String?) {
         editIfWritable {
             if (name.isNullOrBlank()) remove("name:$uri") else putString("name:$uri", name.trim())
@@ -47,14 +58,14 @@ class LibraryPrefs internal constructor(
     }
 
     /** Explicit "play anyway" acknowledgement for an unsupported ROM, keyed by SHA-256. */
-    fun isUnsupportedAccepted(sha256: String) = prefs.getBoolean("accept:$sha256", false)
+    fun isUnsupportedAccepted(sha256: String) = prefs.safeBoolean("accept:$sha256", false)
     fun acceptUnsupported(sha256: String) {
         editIfWritable { putBoolean("accept:$sha256", true) }
     }
 
     /** User-supplied SteamGridDB API key. Stored only in app-private prefs; never bundled. */
     var steamGridDbKey: String?
-        get() = prefs.getString("steamgriddb_key", null)
+        get() = prefs.safeString("steamgriddb_key", null)
         set(value) {
             editIfWritable {
                 if (value.isNullOrBlank()) remove("steamgriddb_key") else putString("steamgriddb_key", value.trim())
@@ -62,13 +73,13 @@ class LibraryPrefs internal constructor(
         }
 
     fun lastPlayedAtMs(uriString: String, sha256: String? = null): Long? {
-        val map = RomLibraryIndex.parseLastPlayedMap(prefs.getString(KEY_LAST_PLAYED_MAP, null))
+        val map = RomLibraryIndex.parseLastPlayedMap(prefs.safeString(KEY_LAST_PLAYED_MAP, null))
         return RomLibraryIndex.lookupLastPlayed(map, uriString, sha256)
     }
 
     fun recordLastPlayed(uriString: String, sha256: String?, playedAtMs: Long) {
         if (isReadOnly() || playedAtMs <= 0L) return
-        val existing = RomLibraryIndex.parseLastPlayedMap(prefs.getString(KEY_LAST_PLAYED_MAP, null))
+        val existing = RomLibraryIndex.parseLastPlayedMap(prefs.safeString(KEY_LAST_PLAYED_MAP, null))
         val updated = RomLibraryIndex.withRecordedLastPlayed(existing, uriString, sha256, playedAtMs)
         editIfWritable {
             putString(KEY_LAST_PLAYED_MAP, RomLibraryIndex.encodeLastPlayedMap(updated))
@@ -76,7 +87,7 @@ class LibraryPrefs internal constructor(
     }
 
     fun persistedRomUris(): List<String> =
-        RomLibraryIndex.parsePersistedUriList(prefs.getString(KEY_PERSISTED_ROM_URIS, null))
+        RomLibraryIndex.parsePersistedUriList(prefs.safeString(KEY_PERSISTED_ROM_URIS, null))
 
     fun addPersistedRomUri(uriString: String) {
         val trimmed = uriString.trim()
@@ -107,6 +118,7 @@ class LibraryPrefs internal constructor(
     }
 
     companion object {
+        private const val KEY_FAVORITES = "favorites"
         private const val KEY_LAST_PLAYED_MAP = "last_played_at_ms_json"
         private const val KEY_PERSISTED_ROM_URIS = "persisted_rom_uris_json"
     }
@@ -137,8 +149,9 @@ internal class PatchRefreshTracker(initialHandledSavedKey: Any? = null) {
         triggerScan: (currentFolderUri: String?) -> Unit
     ): Boolean = when (status) {
         is PatchFlow.Status.Patching -> onPatching()
-        is PatchFlow.Status.Saved -> onSaved(status, currentFolderUri, triggerScan)
-        PatchFlow.Status.Idle, is PatchFlow.Status.Failed -> false
+        // The id, not the status: a compatibility refresh of the same save needs no new scan.
+        is PatchFlow.Status.Saved -> onSaved(status.saveId, currentFolderUri, triggerScan)
+        PatchFlow.Status.Idle, is PatchFlow.Status.ChooseBase, is PatchFlow.Status.Failed -> false
     }
 
     internal fun onPatching(): Boolean {
@@ -209,9 +222,10 @@ object LibraryScanner {
                 found.mapNotNull { doc ->
                     val key = doc.uri.toString()
                     seen += key
-                    val verdict = cache.lookup(key, doc.length(), doc.lastModified())
-                        ?: runCatching { inspect(context, doc, profiles) }.getOrNull()?.also { cache.put(it) }
                     val name = doc.name ?: return@mapNotNull null
+                    val verdict = verdictFor(cache, profiles, key, name, doc.length(), doc.lastModified()) {
+                        context.contentResolver.openInputStream(doc.uri)
+                    }
                     ScannedRomRecord(
                         title = name.substringBeforeLast('.'),
                         fileName = name,
@@ -250,12 +264,7 @@ object LibraryScanner {
                 val file = File(uri.path ?: uriStr)
                 val size = file.length()
                 val mtime = file.lastModified()
-                val verdict = cache.lookup(uriStr, size, mtime)
-                    ?: runCatching {
-                        val (header, sums) = headerAndChecksums(file.inputStream())
-                        val compat = RomHackDetector.detectCompatibilityFromBytes(header, sums.sha256, profiles, file.name, size)
-                        ScanVerdict(uriStr, size, mtime, sums.sha256, compat.status, compat.detectedProfile?.name.orEmpty())
-                    }.getOrNull()?.also { cache.put(it) }
+                val verdict = verdictFor(cache, profiles, uriStr, file.name, size, mtime) { file.inputStream() }
                 seen += uriStr
                 persistedRecords += ScannedRomRecord(
                     title = file.name.substringBeforeLast('.'),
@@ -275,8 +284,9 @@ object LibraryScanner {
                 }
                 val size = doc.length()
                 val mtime = doc.lastModified()
-                val verdict = cache.lookup(uriStr, size, mtime)
-                    ?: runCatching { inspect(context, doc, profiles) }.getOrNull()?.also { cache.put(it) }
+                val verdict = verdictFor(cache, profiles, uriStr, name, size, mtime) {
+                    context.contentResolver.openInputStream(uri)
+                }
                 seen += uriStr
                 persistedRecords += ScannedRomRecord(
                     title = name.substringBeforeLast('.'),
@@ -348,12 +358,7 @@ object LibraryScanner {
             seenKeys += uriString
             val size = file.length()
             val mtime = file.lastModified()
-            val verdict = cache.lookup(uriString, size, mtime)
-                ?: runCatching {
-                    val (header, sums) = headerAndChecksums(file.inputStream())
-                    val compat = RomHackDetector.detectCompatibilityFromBytes(header, sums.sha256, profiles, file.name, size)
-                    ScanVerdict(uriString, size, mtime, sums.sha256, compat.status, compat.detectedProfile?.name.orEmpty())
-                }.getOrNull()?.also { cache.put(it) }
+            val verdict = verdictFor(cache, profiles, uriString, file.name, size, mtime) { file.inputStream() }
             ScannedRomRecord(
                 title = file.name.substringBeforeLast('.'),
                 fileName = file.name,
@@ -394,14 +399,23 @@ object LibraryScanner {
         }
     }
 
-    private fun inspect(context: Context, doc: DocumentFile, profiles: List<RomHackProfile>): ScanVerdict? {
-        val (header, sums) = context.contentResolver.openInputStream(doc.uri)?.let(::headerAndChecksums) ?: return null
-        val compat = RomHackDetector.detectCompatibilityFromBytes(header, sums.sha256, profiles, doc.name.orEmpty(), doc.length())
+    /** The cached verdict for [key] while its name, size and mtime are unchanged, else a new one; null if unreadable. */
+    internal fun verdictFor(
+        cache: RomScanCache,
+        profiles: List<RomHackProfile>,
+        key: String,
+        name: String,
+        size: Long,
+        mtime: Long,
+        open: () -> InputStream?
+    ): ScanVerdict? = cache.lookup(key, size, mtime, name) ?: runCatching {
+        val (header, sums) = open()?.let(::headerAndChecksums) ?: return@runCatching null
+        val compat = RomHackDetector.detectCompatibilityFromBytes(header, sums.sha256, profiles, name, size)
         // No detected profile (unsupported, or a base-game hack with no profile): no profile name, so
         // the library never labels or searches cover art by the "Unsupported ROM" placeholder.
         val profileName = compat.detectedProfile?.name.orEmpty()
-        return ScanVerdict(doc.uri.toString(), doc.length(), doc.lastModified(), sums.sha256, compat.status, profileName)
-    }
+        ScanVerdict(key, size, mtime, sums.sha256, compat.status, profileName, name)
+    }.getOrNull()?.also { cache.put(it) }
 
     /** Reads the 192-byte header and checksums the whole stream; [input] is always closed. */
     internal fun headerAndChecksums(input: InputStream): Pair<ByteArray, RomChecksums> = input.use {

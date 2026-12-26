@@ -1,11 +1,7 @@
 package com.dualdex.companion.ui
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Typeface
-import android.graphics.drawable.ClipDrawable
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
@@ -23,7 +19,7 @@ import com.dualdex.pokemon.PokemonType
 import com.dualdex.pokemon.SpeciesDatabase
 import com.dualdex.pokemon.TypeChart
 import com.dualdex.pokemon.NatureTable
-import com.dualdex.pokemon.resolveMove
+import com.dualdex.pokemon.gen12.Gen12GameSystem
 import com.dualdex.pokemon.resolveSpeciesByRomSpeciesId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +76,7 @@ class ClassicPartyScreenView(
     )
 
     private val memberSelectorLayout: LinearLayout
+    private val teamSynergy = TeamSynergyView(context)
     private val detailContainer: LinearLayout
     private val chipHolders = ArrayList<MemberHolder>()
     private var detailHolder: DetailHolder? = null
@@ -132,7 +129,14 @@ class ClassicPartyScreenView(
                 context.dp(DualDexTheme.Spacing.major)
             )
         }
-        verticalScroll.addView(detailContainer)
+        verticalScroll.addView(LinearLayout(context).apply {
+            orientation = VERTICAL
+            addView(teamSynergy, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = context.dp(DualDexTheme.Spacing.section)
+                marginEnd = context.dp(DualDexTheme.Spacing.section)
+            })
+            addView(detailContainer)
+        })
         addView(verticalScroll)
 
         refreshUI()
@@ -144,6 +148,7 @@ class ClassicPartyScreenView(
         viewScope = CoroutineScope(Dispatchers.Main + SupervisorJob()).also { scope ->
             scope.launch { viewModel.playerParty.collectLatest { refreshUI() } }
             scope.launch { viewModel.selectedMemberIndex.collectLatest { refreshUI() } }
+            scope.launch { viewModel.challengeSettings.collectLatest { refreshUI() } }
             scope.launch { viewModel.runtimeRomTrust.collectLatest { refreshUI() } }
             scope.launch {
                 viewModel.activePlayerBattlerIndex.collectLatest { activeIndex ->
@@ -166,6 +171,7 @@ class ClassicPartyScreenView(
         val party = render.party
         val selected = render.selectedMemberIndex.coerceIn(0, (party.size - 1).coerceAtLeast(0))
         updateSelector(render, party, selected)
+        teamSynergy.bind(party, viewModel.activeProfile.value, render.visual.pack, viewModel.challengeSettings.value)
         updateDetail(render, party, selected)
     }
 
@@ -204,12 +210,12 @@ class ClassicPartyScreenView(
                 ).apply {
                     marginEnd = if (index == party.lastIndex) 0 else context.dp(DualDexTheme.Spacing.compact)
                 })
-                bindMember(holder, mon, index == selectedIdx, pack)
+                bindMember(holder, index, mon, index == selectedIdx, pack)
             }
             return
         }
 
-        party.forEachIndexed { index, mon -> bindMember(chipHolders[index], mon, index == selectedIdx, pack) }
+        party.forEachIndexed { index, mon -> bindMember(chipHolders[index], index, mon, index == selectedIdx, pack) }
     }
 
     private fun createMemberSlot(index: Int, selected: Boolean): MemberHolder {
@@ -245,7 +251,7 @@ class ClassicPartyScreenView(
             textSize = DualDexTheme.Type.compact
             gravity = Gravity.CENTER
         }
-        val hpBar = createHpBar()
+        val hpBar = DualDexComponents.createHpBar(context)
         val hpText = TextView(context).apply {
             setTextColor(DualDexTheme.Color.textSecondary)
             textSize = DualDexTheme.Type.compact
@@ -292,6 +298,7 @@ class ClassicPartyScreenView(
 
     private fun bindMember(
         holder: MemberHolder,
+        index: Int,
         mon: ParsedPokemon,
         selected: Boolean,
         pack: com.dualdex.pokemon.GameDataPack
@@ -301,8 +308,10 @@ class ClassicPartyScreenView(
         holder.name.text = mon.nickname.ifBlank { species.name }
         holder.name.setTextColor(if (selected) DualDexTheme.Color.accent else DualDexTheme.Color.textPrimary)
         holder.level.text = "Lv. ${mon.level}"
-        holder.hpText.text = "${mon.currentHp}/${mon.maxHp}"
-        updateHpBar(holder.hpBar, mon.currentHp, mon.maxHp)
+        holder.hpText.text = SemanticBadges.hpText(mon.currentHp, mon.maxHp)
+        holder.root.contentDescription =
+            PartySlotModel.classicAccessibilityLabel(index, mon, holder.name.text.toString())
+        DualDexComponents.updateHpBar(holder.hpBar, mon.currentHp, mon.maxHp)
     }
 
     private fun onMemberSelected(index: Int) {
@@ -401,7 +410,7 @@ class ClassicPartyScreenView(
             setPadding(0, context.dp(DualDexTheme.Spacing.section), 0, context.dp(DualDexTheme.Spacing.tight))
         }
         summary.addView(hpLabel)
-        val hpBar = createHpBar()
+        val hpBar = DualDexComponents.createHpBar(context)
         summary.addView(hpBar, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(8)))
 
         val nature = TextView(context).apply {
@@ -538,10 +547,13 @@ class ClassicPartyScreenView(
             if (mon.isShiny) append(" ★")
         }
         holder.level.text = "Lv. ${mon.level}"
+        holder.level.contentDescription = if (mon.isEgg) "Egg" else null
         holder.speciesLabel.text = speciesDisplayName
-        holder.hpLabel.text = "HP  ${mon.currentHp} / ${mon.maxHp}"
-        holder.hpLabel.setTextColor(hpColor(mon.currentHp, mon.maxHp))
-        updateHpBar(holder.hpBar, mon.currentHp, mon.maxHp)
+        holder.hpLabel.text = "HP  ${SemanticBadges.hpText(mon.currentHp, mon.maxHp)}"
+        holder.hpLabel.contentDescription =
+            if (mon.isEgg) "No HP, Egg" else AccessibilityHelpers.hpDescription(mon.currentHp, mon.maxHp)
+        holder.hpLabel.setTextColor(DualDexComponents.hpColor(mon.currentHp, mon.maxHp))
+        DualDexComponents.updateHpBar(holder.hpBar, mon.currentHp, mon.maxHp)
 
         val nature = NatureTable.get(mon.nature)
         val isHns = !pack.allowGlobalFallback || pack.id.startsWith("hns")
@@ -562,7 +574,18 @@ class ClassicPartyScreenView(
             stat.value.text = values[index].toString()
             stat.detail.text = if (mon.ivsEvsKnown) "IV ${ivs[index]} · EV ${evs[index]}" else "IV — · EV —"
         }
-        holder.evTotal.text = if (mon.ivsEvsKnown) "EV total  ${mon.totalEvs} / 510" else "EV total  Unavailable"
+        holder.evTotal.text = PartySlotModel.statFooter(mon, pack.generation)
+        if (pack.generation <= 2) {
+            // DVs and Stat Exp instead of IVs and EVs, and none of the later games' fields.
+            holder.nature.text = PartySlotModel.hiddenPowerLabel(mon, pack.generation).orEmpty()
+            holder.heldItem.text = PartySlotModel.gbHeldItemLabel(
+                mon, pack.generation, Gen12GameSystem.forProfile(viewModel.activeProfile.value)?.itemVariant
+            ).orEmpty()
+            PartySlotModel.statCells(mon, pack.generation).forEachIndexed { index, cell ->
+                holder.stats[index].value.text = cell?.value ?: "—"
+                holder.stats[index].detail.text = cell?.detail.orEmpty()
+            }
+        }
 
         holder.moves.forEachIndexed { index, moveHolder ->
             val moveId = mon.moves.getOrNull(index) ?: 0
@@ -570,7 +593,7 @@ class ClassicPartyScreenView(
                 moveHolder.row.visibility = View.GONE
                 return@forEachIndexed
             }
-            val move = pack.resolveMove(moveId)
+            val move = PartySlotModel.moveOf(mon, moveId, pack)
             val pwrText = move.powerDisplay
             val accText = if (move.accuracy > 0) "${move.accuracy}%" else "—"
             val ppMax = if (move.pp > 0) move.pp.toString() else "—"
@@ -660,47 +683,5 @@ class ClassicPartyScreenView(
             ).apply { marginEnd = context.dp(DualDexTheme.Spacing.tight) })
         }
         container.addView(row)
-    }
-
-    private fun createHpBar(): ProgressBar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
-        max = 1000
-        progressDrawable = hpProgressDrawable(DualDexTheme.Color.success)
-        tag = DualDexTheme.Color.success
-    }
-
-    private fun updateHpBar(bar: ProgressBar, current: Int, maximum: Int) {
-        val ratio = if (maximum > 0) current.toFloat() / maximum else 0f
-        val color = hpColor(current, maximum)
-        bar.progress = (ratio.coerceIn(0f, 1f) * 1000).toInt()
-        if (bar.tag != color) {
-            bar.progressTintList = ColorStateList.valueOf(color)
-            bar.tag = color
-        }
-    }
-
-    private fun hpProgressDrawable(color: Int): LayerDrawable {
-        val track = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = context.dp(DualDexTheme.Radius.pill).toFloat()
-            setColor(DualDexTheme.Color.surfaceDisabled)
-        }
-        val fill = ClipDrawable(GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = context.dp(DualDexTheme.Radius.pill).toFloat()
-            setColor(color)
-        }, Gravity.START, ClipDrawable.HORIZONTAL)
-        return LayerDrawable(arrayOf(track, fill)).apply {
-            setId(0, android.R.id.background)
-            setId(1, android.R.id.progress)
-        }
-    }
-
-    private fun hpColor(current: Int, maximum: Int): Int {
-        val ratio = if (maximum > 0) current.toFloat() / maximum else 0f
-        return when {
-            ratio > 0.5f -> DualDexTheme.Color.success
-            ratio > 0.2f -> DualDexTheme.Color.warning
-            else -> DualDexTheme.Color.danger
-        }
     }
 }

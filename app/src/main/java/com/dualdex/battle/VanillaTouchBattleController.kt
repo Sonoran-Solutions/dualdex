@@ -9,6 +9,16 @@ import kotlinx.coroutines.sync.Mutex
 /**
  * Snapshot of verified vanilla Gen III single-battle state required by
  * [VanillaTouchBattleController] to authorize and drive bottom-screen touch macros.
+ *
+ * [playerBattlerCount] counts the player side's battler *positions*, so a Double Battle with one
+ * partner fainted still reports 2. Exactly 1 is the only observation that proves a move cannot open
+ * the target prompt, and so the only one input is allowed in.
+ *
+ * [partyMenuCursorSlot] is `gPartyMenu.slotId`: 0..5 for a party slot, 7 on CANCEL. Ruby and Sapphire
+ * have no `gPartyMenu`; a reader for them must report the same convention from its own proven source.
+ *
+ * [raHardcoreActive] refuses everything on its own. The dispatcher's `isInteractiveAllowed` is
+ * checked as well, so either source being closed is enough.
  */
 data class VanillaBattleControlContext(
     val exactRuntimeVerified: Boolean,
@@ -24,8 +34,12 @@ data class VanillaBattleControlContext(
     val moveSlotOccupied: List<Boolean> = emptyList(),
     val partyMenuCursorSupported: Boolean = true,
     val battlePresence: BattlePresence = if (inBattle) BattlePresence.OBSERVED else BattlePresence.UNKNOWN,
-    val stateGeneration: Long = 0L
-)
+    val stateGeneration: Long = 0L,
+    val raHardcoreActive: Boolean = false
+) {
+    /** See [playerBattlerCount]. */
+    val isSingleTargetSafe: Boolean get() = playerBattlerCount == 1
+}
 
 /**
  * Pure per-action eligibility flags derived from a [VanillaBattleControlContext] so UI controls
@@ -42,10 +56,11 @@ data class BattleTouchActionAvailability(
 
     companion object {
         fun from(ctx: VanillaBattleControlContext): BattleTouchActionAvailability {
-            val baseEligible = ctx.exactRuntimeVerified &&
+            val baseEligible = !ctx.raHardcoreActive &&
+                ctx.exactRuntimeVerified &&
                 ctx.userEnabled &&
                 ctx.inBattle &&
-                ctx.playerBattlerCount == 1
+                ctx.isSingleTargetSafe
             val moveMenuReady = baseEligible &&
                 (ctx.uiState == BattleUiState.COMMAND_MENU || ctx.uiState == BattleUiState.MOVE_MENU)
             val moves = (0 until 4).map { idx ->
@@ -110,10 +125,21 @@ class VanillaTouchBattleController(
         const val MAX_PARTY_MENU_POLL_STEPS = 10
         const val MAX_PARTY_STALL_PRESSES = 2
         const val MAX_RUN_DISMISS_PRESSES = 6
-        private const val MAX_PARTY_SLOT_INDEX = 6
+        /** `gPartyMenu.slotId` on CANCEL. 6 is CONFIRM, which a battle switch menu never shows. */
+        const val PARTY_CANCEL_SLOT = 7
+        private const val PARTY_SIZE = 6
         private val COMMAND_ONLY = setOf(BattleUiState.COMMAND_MENU)
         private val MOVE_ONLY = setOf(BattleUiState.MOVE_MENU)
         private val PARTY_ONLY = setOf(BattleUiState.PARTY_MENU)
+
+        // `gBattlerControllerFuncs` between accepting a command and its menu being ready: still the old
+        // handler for a frame, then fades and task waits. Anything else means the game went elsewhere,
+        // e.g. SELECTION_MESSAGE when no move is usable or the active Pokémon is trapped.
+        private val MENU_OPENING_STATES = setOf(
+            BattleUiState.COMMAND_MENU,
+            BattleUiState.ANIMATION_OR_TEXT,
+            BattleUiState.UNKNOWN
+        )
         private val RUN_DISMISS_STATES = setOf(
             BattleUiState.ANIMATION_OR_TEXT,
             BattleUiState.TURN_RUNNING,
@@ -229,7 +255,7 @@ class VanillaTouchBattleController(
                     if (!live.inBattle || live.uiState == BattleUiState.COMMAND_MENU) {
                         break
                     }
-                    if (live.playerBattlerCount != 1) {
+                    if (!live.isSingleTargetSafe) {
                         abort("Singles battle required (doubles disabled)")
                     }
                     if (live.uiState !in RUN_DISMISS_STATES) {
@@ -355,16 +381,20 @@ class VanillaTouchBattleController(
         }
     }
 
+    /** The one Hardcore kill switch: preflight, every mid-macro check and the write itself use it. */
+    private fun isHardcoreBlocked(ctx: VanillaBattleControlContext): Boolean =
+        ctx.raHardcoreActive || !dispatcher.isInteractiveAllowed
+
     private fun checkPreflight(ctx: VanillaBattleControlContext): TouchBattleOutcome.Refused? = when {
-        !dispatcher.isInteractiveAllowed ->
-            TouchBattleOutcome.Refused("Blocked by RetroAchievements Hardcore mode")
+        isHardcoreBlocked(ctx) ->
+            TouchBattleOutcome.Refused(BattleInteractionPolicy.RA_HARDCORE_BLOCK_REASON)
         !ctx.exactRuntimeVerified ->
             TouchBattleOutcome.Refused("ROM/profile is not exact-verified")
         !ctx.userEnabled ->
             TouchBattleOutcome.Refused("Touch battle controls disabled in Settings")
         !ctx.inBattle ->
             TouchBattleOutcome.Refused("No active battle")
-        ctx.playerBattlerCount != 1 ->
+        !ctx.isSingleTargetSafe ->
             TouchBattleOutcome.Refused("Singles battle required (doubles disabled)")
         else -> null
     }
@@ -382,6 +412,9 @@ class VanillaTouchBattleController(
     }
 
     private fun ensureContextPolicyAuthorized(live: VanillaBattleControlContext) {
+        if (isHardcoreBlocked(live)) {
+            abort(BattleInteractionPolicy.RA_HARDCORE_BLOCK_REASON)
+        }
         if (!live.exactRuntimeVerified) {
             abort("ROM/profile verification lost mid-sequence")
         }
@@ -402,7 +435,7 @@ class VanillaTouchBattleController(
         if (!live.inBattle) {
             abort("Battle ended mid-sequence")
         }
-        if (live.playerBattlerCount != 1) {
+        if (!live.isSingleTargetSafe) {
             abort("Singles battle required (doubles disabled)")
         }
         if (expectedStates != null && live.uiState !in expectedStates) {
@@ -422,10 +455,11 @@ class VanillaTouchBattleController(
             return false
         }
         val live = contextProvider()
-        if (!live.exactRuntimeVerified ||
+        if (isHardcoreBlocked(live) ||
+            !live.exactRuntimeVerified ||
             !live.userEnabled ||
             !live.inBattle ||
-            live.playerBattlerCount != 1
+            !live.isSingleTargetSafe
         ) {
             return false
         }
@@ -473,44 +507,61 @@ class VanillaTouchBattleController(
     private suspend fun waitForMoveMenu(
         expectedGen: Long,
         contextProvider: () -> VanillaBattleControlContext
-    ) {
-        for (step in 0 until MAX_MOVE_MENU_POLL_STEPS) {
-            val polled = ensureAuthorized(expectedGen, contextProvider)
-            if (polled.uiState == BattleUiState.MOVE_MENU) {
-                return
-            }
-            if (step + 1 < MAX_MOVE_MENU_POLL_STEPS) {
-                if (!dispatcher.waitFrames(1)) {
-                    abort("Core stalled waiting for move menu")
-                }
-                if (pollDelayMs > 0L) delay(pollDelayMs)
-            }
-        }
-        abort("Timed out waiting for move menu")
-    }
+    ) = waitForMenu(BattleUiState.MOVE_MENU, "move menu", MAX_MOVE_MENU_POLL_STEPS, expectedGen, contextProvider)
 
     private suspend fun waitForPartyMenu(
         expectedGen: Long,
         contextProvider: () -> VanillaBattleControlContext
+    ) = waitForMenu(
+        BattleUiState.PARTY_MENU, "party menu", MAX_PARTY_MENU_POLL_STEPS, expectedGen, contextProvider
+    ) { live ->
+        if (!live.partyMenuCursorSupported) {
+            abort("Party menu cursor reading is not supported")
+        }
+    }
+
+    /** Polls without input until [target]; any state outside [MENU_OPENING_STATES] aborts at once. */
+    private suspend fun waitForMenu(
+        target: BattleUiState,
+        label: String,
+        maxPolls: Int,
+        expectedGen: Long,
+        contextProvider: () -> VanillaBattleControlContext,
+        extraCheck: ((VanillaBattleControlContext) -> Unit)? = null
     ) {
-        for (step in 0 until MAX_PARTY_MENU_POLL_STEPS) {
-            val polled = ensureAuthorized(expectedGen, contextProvider) { live ->
-                if (!live.partyMenuCursorSupported) {
-                    abort("Party menu cursor reading is not supported")
-                }
-            }
-            if (polled.uiState == BattleUiState.PARTY_MENU) {
+        for (step in 0 until maxPolls) {
+            val polled = ensureAuthorized(expectedGen, contextProvider, extraCheck = extraCheck)
+            if (polled.uiState == target) {
                 return
             }
-            if (step + 1 < MAX_PARTY_MENU_POLL_STEPS) {
+            if (polled.uiState !in MENU_OPENING_STATES) {
+                abort("Unexpected battle UI state while opening the $label: ${polled.uiState}")
+            }
+            if (step + 1 < maxPolls) {
                 if (!dispatcher.waitFrames(1)) {
-                    abort("Core stalled waiting for party menu")
+                    abort("Core stalled waiting for $label")
                 }
                 if (pollDelayMs > 0L) delay(pollDelayMs)
             }
         }
-        abort("Timed out waiting for party menu")
+        abort("Timed out waiting for $label")
     }
+
+    /** The cursor must be on an occupied slot or CANCEL; every other `slotId` is not this menu. */
+    private fun requirePartyCursor(ctx: VanillaBattleControlContext, lostReason: String): Int {
+        val slot = ctx.partyMenuCursorSlot ?: abort(lostReason)
+        if (slot == PARTY_CANCEL_SLOT) return slot
+        if (slot !in 0..lastPartySlot(ctx)) {
+            abort("Party menu cursor slot out of range: $slot")
+        }
+        if (ctx.partyPids[slot] == 0L) {
+            abort("Party menu cursor is on an empty slot: $slot")
+        }
+        return slot
+    }
+
+    private fun lastPartySlot(ctx: VanillaBattleControlContext): Int =
+        ctx.partyPids.take(PARTY_SIZE).indexOfLast { it != 0L }
 
     private suspend fun walkPartyMenuToPid(
         targetPid: Long,
@@ -532,11 +583,7 @@ class VanillaTouchBattleController(
             if (curCtx.partyAliveMask.getOrNull(targetSlot) != true) {
                 abort("Target Pokémon is fainted")
             }
-            val cursorSlot = curCtx.partyMenuCursorSlot
-                ?: abort("Party menu cursor slot unavailable")
-            if (cursorSlot !in 0..MAX_PARTY_SLOT_INDEX) {
-                abort("Party menu cursor slot out of range: $cursorSlot")
-            }
+            val cursorSlot = requirePartyCursor(curCtx, "Party menu cursor slot unavailable")
 
             if (cursorSlot == targetSlot && curCtx.partyPids.getOrNull(targetSlot) == targetPid) {
                 return targetSlot
@@ -545,15 +592,24 @@ class VanillaTouchBattleController(
                 abort("Exceeded max party walk steps ($MAX_PARTY_WALK_STEPS)")
             }
 
-            val button = if (cursorSlot < targetSlot) InputManager.BTN_DOWN else InputManager.BTN_UP
-            press(button, expectedGen, contextProvider, PARTY_ONLY)
+            // UP from CANCEL lands on the last party member; every other press moves by one.
+            val (button, expectedSlot) = when {
+                cursorSlot == PARTY_CANCEL_SLOT -> InputManager.BTN_UP to lastPartySlot(curCtx)
+                cursorSlot < targetSlot -> InputManager.BTN_DOWN to cursorSlot + 1
+                else -> InputManager.BTN_UP to cursorSlot - 1
+            }
+            press(button, expectedGen, contextProvider, PARTY_ONLY) { live ->
+                val liveCursor = requirePartyCursor(live, "Party menu cursor slot became unavailable")
+                if (liveCursor != cursorSlot) {
+                    abort("Party menu cursor moved before the next step")
+                }
+            }
             steps++
 
             val afterCtx = ensureAuthorized(expectedGen, contextProvider, PARTY_ONLY)
-            val afterCursor = afterCtx.partyMenuCursorSlot
-                ?: abort("Party menu cursor slot became unavailable")
-            if (afterCursor !in 0..MAX_PARTY_SLOT_INDEX) {
-                abort("Party menu cursor slot out of range: $afterCursor")
+            val afterCursor = requirePartyCursor(afterCtx, "Party menu cursor slot became unavailable")
+            if (afterCursor != cursorSlot && afterCursor != expectedSlot) {
+                abort("Party menu cursor moved from $cursorSlot to $afterCursor instead of $expectedSlot")
             }
 
             if (afterCursor == cursorSlot) {

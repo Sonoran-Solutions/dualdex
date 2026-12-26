@@ -279,6 +279,33 @@ ROM-observed and upstream-test fixtures to oracle scenarios and `check` requires
 each one exactly; those fixtures stay in place as independent controls on the oracle itself. An
 oracle/fixture disagreement is investigated, never resolved by editing whichever side is inconvenient.
 
+### Post-beta Wave 5 fixtures
+
+| Check | Expected values come from |
+|---|---|
+| `w5_*` in `native/tests/test_js_calc.c` | the target's HP, or an exact zero, hand-derived from `DoesOHKOMoveMissTarget`; forged, unread and out-of-domain requests (including absent, null and zero levels) must refuse |
+| `fixed_damage_evidence.py check` | `DoFixedDamageMoveCalc` and `DoesOHKOMoveMissTarget`, lifted verbatim from the pinned source, compiled on the host and executed (Psywave at levels 1..100 with all 101 rolls; one-hit KO by level, HP and Sturdy, also into an Iron Ball Flying target) |
+| `HnsCalcCensusTest`, "every displayable census request calculates in the shipped bundle" | no numbers: it asserts that the engine accepts everything the policy displays. Requests are streamed as NDJSON through one Node process, so neither side holds the whole census |
+
+`check` needs no upstream checkout. `./ci.sh source-check` re-executes the pinned C and compares it with
+the committed JSON. To regenerate:
+
+```bash
+python3 tools/hns-damage-oracle/fixed_damage_evidence.py generate --upstream-dir <pinned checkout>
+```
+
+The accuracy roll is stubbed to succeed, so a recorded KO miss is one no roll could change. The lifted
+functions do not cover type effectiveness; those four cases assert the expected zero directly.
+
+### Post-beta Wave 6 fixtures
+
+| Check | Expected values come from |
+|---|---|
+| `w6_*` in `native/tests/test_js_calc.c` | hand-derived powers, types, weights and failure reasons; forged, unread and out-of-domain operands must refuse |
+| `move_power_evidence.py check` | the pinned power, modifier, random-roll, `Fling` item and failure code, lifted verbatim, compiled on the host and executed. The rolls after base power use the reference arithmetic of the frozen corpus |
+
+Regenerate with `python3 tools/hns-damage-oracle/move_power_evidence.py generate --upstream-dir <pinned checkout>`.
+
 ## `field.gameType` input contract
 
 `@smogon/calc` compares `field.gameType` **case-sensitively** against
@@ -327,6 +354,33 @@ while an explicit canonical `"Singles"` was forwarded unchanged and produced
 `gen3_spread_move_lowercase_singles` (and the equivalence group) but not
 `gen3_spread_move_canonical_singles`.
 
+## Response contract
+
+`entry.js` refuses numeric input the games cannot store (level 1..100, IVs 0..31, EVs 0..255, stages
+-6..+6 including H&S `statStages`, 16-bit HP, raw stats 1..65535 on both the vanilla and H&S paths, and
+nothing beyond 32 bits anywhere) instead of letting it overflow into `null` rolls or be clamped.
+
+Every `success: true` response then has to match one of these shapes or it becomes a failure. Every
+number in it is a finite non-negative integer.
+
+| Shape | `damage` | `minDamage` / `maxDamage` | `range` |
+|---|---|---|---|
+| Single hit | non-empty roll list | its smallest / largest roll | `[minDamage, maxDamage]` |
+| Fixed damage, multi-hit | the same number once per hit (2..15), e.g. `[50, 50]` | that number | their total twice, e.g. `[100, 100]` |
+| Multi-hit | one non-empty roll list per hit | the first / last hit's roll list | `[sum of hit minimums, sum of hit maximums]` |
+| H&S repeated strike | empty | total HP loss bounds | empty; see `repeatedStrike` |
+
+The two multi-hit shapes are `@smogon/calc`'s own output, passed through unchanged. Their totals are not
+cartridge-accurate for Gen III: the library assumes three hits for 2-5 hit moves such as Fury Attack and
+repeats Triple Kick's first 10 BP strike instead of escalating it. The app only uses a matrix total
+when the requested move has a known fixed hit count and the matrix contains exactly that many hits.
+Otherwise it treats the result as per-hit only (`DamageCalculationResponse.isPerHitOnly`) and hides the
+damage range, rolls, engine description and KO estimate. A matrix never supplies single-hit KO odds.
+
+The same rules live in `tools/calc-bundler/damage-contract.js`, `parseCalcResponseJson` and the fuzz
+corpus's `check_response`; `test_damage_contract.js`, `CalcResponseContractTest` and the corpus
+self-test hold each one to the same contradictory responses.
+
 ## Regenerating the shipped bundle
 
 `tools/calc-bundler/entry.js` is the source of truth; `calc_bundle.js` is
@@ -371,10 +425,15 @@ of committed artifacts, such as `test_gen12_calc.js` below).
 
 ## Gen 1-2 calculator (`gen12_calc_bundle.js`) and calculator rulesets
 
-`native/include/js_calc_engine.h` exposes one QuickJS runtime per ruleset:
-`JS_CALC_RULESET_DEFAULT` (the `calc_bundle.js` stack above, also what
-`js_calc_init` / `js_calc_calculate` / `js_calc_cleanup` address) and
-`JS_CALC_RULESET_GEN12` (`gen12_calc_bundle.js`). Every slot is serialized by
+`native/include/js_calc_engine.h` assigns separate QuickJS runtimes to DEFAULT (0),
+GEN12 (1), GEN45 (2), CHAMPIONS (3) and GEN69 (4). The legacy `js_calc_init`,
+`js_calc_calculate` and `js_calc_cleanup` functions address DEFAULT. Android
+passes explicit IDs through JNI and keeps only one of DEFAULT and GEN12 loaded
+at a time to limit memory use. `CalcRulesetIdParityTest` checks the Kotlin IDs
+against the header. `native/tests/test_js_calc_all_rulesets.c` loads all five
+bundles together and checks damage before and after individual slot cleanups.
+
+Every slot is serialized by
 the same lock, has the same 32 MiB / 512 KiB limits, and re-anchors the stack
 top on each call. `js_calc_cleanup_ruleset(r)` frees only `r`;
 `js_calc_cleanup_all()` frees every slot. Out-of-range rulesets fail closed.
@@ -401,6 +460,163 @@ arithmetic next to every fixture, plus raw/effective stats, Stat Exp rounding
 boundaries, fail-closed inputs, and ruleset isolation, cleanup and
 cross-thread calls. The Gen 1-2 bundle evaluates in its own context, so the
 Gen III / H&S goldens and `calc_bundle.js` are untouched.
+
+## Gen 4-5 calculator (`gen45_calc_bundle.js`)
+
+`tools/calc-bundler/gen45_entry.js` is a strict contract in front of
+@smogon/calc 0.11.0's `calculateDPP` (Gen 4) and `calculateBWXY` (Gen 5), and
+runs in its own context, `JS_CALC_RULESET_GEN45`. Its header lists the library
+defaults it corrects or refuses. Results are always labelled as estimates.
+
+```bash
+cd tools/calc-bundler && npm run build:gen45     # esbuild --bundle --minify --format=iife; rebuild twice and compare sha256sum
+node tools/calc-bundler/test_gen45_calc.js       # the shipped artifact in a vm sandbox
+python3 tools/ci/test_check_profiles_schema.py   # DS profile verification rules
+```
+
+**Golden provenance.** The expected rolls are not engine output. Two reference
+chains in `test_gen45_calc.js` are written from the Gen 4 and Gen 5 damage
+formulas, share no code or data with the bundle, and take hand-written operands
+for each case. `native/tests/test_js_calc_gen45.c` holds the same requests and
+vectors as literals and runs them through the real QuickJS engine. To add a
+golden, add the case with its operands to `CASES`, then copy its line from
+`node tools/calc-bundler/test_gen45_calc.js --dump` into the C fixtures.
+`Gen45CalcIntegrationTest` covers the Kotlin side against the same bundle.
+
+**Multi-hit rolls.** `hitDamage` has one 16-roll vector per hit. `damage` adds
+them at equal roll index: its first and last values are the exact minimum and
+maximum, but each hit rolls on its own, so it leaves out possible totals (two
+hits of 37 or 38 can total 75). `synchronizedRolls: true` marks such an answer,
+and the Calc tab shows the rolls of each hit and the total range instead.
+
+**Critical hits.** `requestedIsCrit` echoes the request and `isCrit` is what was
+applied. They differ for Frost Breath and Storm Throw, which always crit, and
+when Battle Armor, Shell Armor or an immunity prevents a critical hit. Lucky
+Chant is not an input.
+
+**Held items the library does not list** (Exp. Share, Lucky Egg and similar) are
+sent as `hasInertHeldItem: true`. They change nothing except Acrobatics, which
+is 55 power while anything is held. Fling and Natural Gift are refused. Klutz stops
+an item's effect but not its possession, so Acrobatics stays at 55 power with any
+held item, including a Flying Gem, which Klutz keeps from being used up.
+
+**Refused rather than approximated:** Gen 5 operands that would wrap around the
+16- or 32-bit intermediate values, a type override on a move that is always
+typeless (Struggle; Future Sight and Doom Desire in Gen 4), and names that only
+exist on `Object.prototype`.
+
+**Drayano hacks.** The calculator applies no hack's own tables. The partial
+reference in `NdsHackOverridePack` is for display only (see
+[NDS_COMPANION_DATA_PACKS.md](NDS_COMPANION_DATA_PACKS.md)).
+`NdsDrayanoOverrides` only knows which hacks have the Fairy type (Renegade
+Platinum and Blaze Black 2 / Volt White 2 Redux) and supplies the main-series Fairy typings and six Fairy
+moves for them. All other stats, types, abilities and moves are the original
+game's unless they are typed in or read from a running battle. Every result for a
+hack says so, manual or live, with the Fairy option on or off.
+
+## Gen 6-9 (`gen69_calc_bundle.js`) and Champions (`champions_calc_bundle.js`)
+
+`JS_CALC_RULESET_GEN69` and `JS_CALC_RULESET_CHAMPIONS` are further slots of the
+same engine. Both entries (`tools/calc-bundler/gen69_entry.js`,
+`champions_entry.js`) share the fail-closed request parsing in
+`modern-common.js`: an unknown key, name or out-of-range value is an error, and
+anything the engine fills in is listed in `assumptions`.
+
+- `gen69` takes `gen` 6, 7, 8 or 9 and accepts only that generation's mechanics
+  (Mega/Primal in 6-7, Z-Moves in 7, Dynamax in 8, Terastallization in 9).
+  Legends: Arceus is not modelled.
+- `champions` takes `mode: "champions_sp"` (Stat Points: 0-32 per stat, 66 in
+  total, flat Level 50) or `mode: "gen9_ev"` (EVs, IVs, level); a request never
+  mixes them. SP map to `EV = 8 * SP - 4` (0 for 0 SP), which gives exactly
+  `HP = base + SP + 75` and `floor((base + SP + 20) * nature)`.
+- `champions-data.js` holds the Champions Mega registry, move changes and new
+  abilities, with sources in its header. Abilities that 0.11.0 cannot reproduce
+  exactly are refused, not approximated. Tera is accepted but reported as
+  hypothetical in SP mode. Roster and regulation legality are not checked.
+
+Rules `modern-common.js` adds around the engine, for both bundles:
+
+- **Turn order.** Trick Room and priority decide the power of Fishious Rend, Bolt
+  Beak, Payback and Analytic. The target is assumed to use a priority 0 move
+  (reported); a Speed tie is refused for these. Assurance, Avalanche and Revenge
+  depend on an event instead: `move.isPowerDoubled`. Speed 1809+ wraps around in
+  Trick Room in Gen 6-9 and `gen9_ev`, but not in `champions_sp`.
+- **`speed.movePriority`** is the effective priority, including Prankster, Gale
+  Wings, Triage and Grassy Glide. `speed.first` is within one bracket and is
+  `unknown` when both sides always move last (Lagging Tail, Stall).
+- **Disguise / Ice Face.** The intact form takes the first strike (Ice Face:
+  physical only). `abilityOn: false` or the broken form turns that off. Mold
+  Breaker and its equivalents (Teravolt, Turboblaze, Sunsteel Strike, Moongeist
+  Beam, Photon Geyser) bypass it unless protected by Ability Shield.
+  Neutralizing Gas does not suppress Disguise or Ice Face, matching official
+  Gen 8/9 rules, Pokemon Showdown, and `@smogon/calc`.
+- **Noice Face.** Eiscue with `abilityOn: false` is calculated and reported as
+  `Eiscue-Noice` (base Def 70, SpD 50, Spe 130). When a multi-strike physical move breaks
+  an intact Ice Face, strike 1 deals 0 and the remaining strikes hit Noice Face, with
+  everything but the form carried over. `speed.first` and order-dependent power still
+  use the intact form's Speed, since the order is settled before the hit;
+  `speed.defenderAfterMove` and `firstAfterMove` use the Noice Face Speed. `defender`
+  describes the Pokemon before the hit. A Download boost that the form change would
+  flip is refused.
+- **Speed after the move.** `speed.defenderAfterMove` and `firstAfterMove` appear when a
+  connecting move changes a Speed stage or breaks an Ice Face. Modelled stage changes are the
+  moves that always lower the target's Speed (Icy Wind, Bulldoze, Rock Tomb, Low Sweep, ...),
+  Max Strike (target -1) and Max Airstream (user +1, reported as `speed.attackerAfterMove`),
+  including Clear Body and its equivalents, Contrary, Simple and Mold Breaker. Shield Dust and
+  Sheer Force do not stop the Max Moves' effects. Parental Bond applies the target's stage change
+  once per strike, so twice wherever the move strikes twice (not for spread moves with several
+  targets). When its first strike breaks an intact Disguise or Ice Face, the Speeds after a
+  Speed-lowering move are left out and disclosed instead.
+  `firstAfterMove` is left out, and `assumptions` names the cause, when something else can
+  change a Speed or force a switch: moves that change the user's own Speed (Flame Charge,
+  Trailblaze, Rapid Spin, Scale Shot, Aqua Step, Hammer Arm, Ice Hammer, V-create, ...), weather
+  and terrain moves (Max Geyser, Max Flare, Max Lightning, Ice Spinner, ...), possible paralysis
+  (Nuzzle, Body Slam, ...), item removal (Knock Off, Thief, ...), switching moves (U-turn, Dragon
+  Tail, ...), G-Max Foam Burst, and reactive abilities and items. `defenderAfterMove` is left out
+  too when the target's Speed is the uncertain one; that includes Max Hailstorm, whose hail can
+  restore the Ice Face. The turn order before the move is not affected.
+- **Reactive abilities and items** are never modelled, only disclosed, and that also happens for
+  hits that have no post-move Speeds to report:
+  - Inactive Unburden on either side while its holder has any item, in Magic Room too. Which hits
+    use up or remove an item is not modelled.
+  - Mirror Herb and Opportunist when the other side's Speed can rise (Max Airstream, Flame Charge,
+    or Contrary turning a drop into a boost).
+  - Weak Armor, Rattled, Steam Engine, Motor Drive (when it absorbs the move), Anger Shell, Gooey,
+    Cotton Down, and Mirror Armor when it reflects a Speed drop.
+  - White Herb, Salac Berry, Eject Button, Eject Pack, Red Card, Emergency Exit and Wimp Out.
+
+  A Speed drop is resolved in the games' order: Covert Cloak, Shield Dust and Sheer Force remove the
+  secondary effect; Contrary or Simple changes its stages; Clear Amulet stops what is still a drop;
+  Clear Body, Mirror Armor and the like come last. So Clear Amulet does not stop the boost that
+  Contrary makes of a drop, and leaves Mirror Armor nothing to reflect. A stopped drop is not reported.
+- **Rivalry** needs both genders, but only when the attacker has it and it is not suppressed.
+- **Spicy Spray** burns on every strike, so multi-strike physical moves into it are
+  refused unless the attacker cannot be burned: it already has a status, is Fire-type
+  (after Terastallization), has Thermal Exchange, Water Veil, Water Bubble, Purifying
+  Salt or Comatose in effect, or is grounded on Misty Terrain. Other protection (Leaf
+  Guard, Safeguard, ...) is not recognised and stays refused.
+- **Neutralizing Gas** is applied before entry effects, Speed abilities and the
+  construction of the move, so a suppressed ability changes neither the Max Move (Pixilate)
+  nor the default number of strikes (Skill Link). An explicit `move.hits` is kept.
+  Ability Shield prevents the suppression, except in Magic Room.
+- **Dynamax** floors current and maximum HP alike, ignores Choice Scarf and turns
+  status moves into Max Guard. A protected Dynamaxed target is behind Max Guard,
+  which also stops Max Moves.
+- **Dragon Darts** strikes each target once in Doubles, twice in Singles or with
+  `hitsSingleTarget`; `hits` overrides both. It remains a two-strike move in every case, so
+  a single dart gets neither the 60 BP Terastallization floor nor a Parental Bond strike.
+- **Fixed damage** (Super Fang, Nature's Madness, Ruination, Endeavor, Seismic Toss,
+  Night Shade, Sonic Boom, Dragon Rage, Final Gambit) respects immunities. Other
+  moves without a power model (Counter, OHKO moves, Beat Up, ...) are refused, so a
+  successful 0 means immunity, protection or failure.
+
+```bash
+cd tools/calc-bundler && npm run build:champions && npm run build:gen69   # regenerate; rebuild twice and compare sha256sum
+node tools/calc-bundler/test_champions_and_gen69.js                       # fast check of the shipped artifacts
+```
+
+`native/tests/test_js_calc_modern.c` runs both bundles through the production
+engine, including ruleset isolation. Both checks are part of `calc_test()`.
 
 ## Scope
 

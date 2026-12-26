@@ -159,12 +159,13 @@ credentials and continue to work.
 ./ci.sh release
 
 # Equivalent underlying Gradle task:
-./gradlew assembleRelease
+./gradlew :app:assembleRelease
 ```
 
 The signed APK is written to `app/build/outputs/apk/release/app-release.apk`.
 
-`./ci.sh build` continues to mean the **debug** APK (`app-debug.apk`), as
+`./ci.sh build` continues to mean **debug** APKs (`app-debug.apk` and
+`app-champions-debug.apk`), as
 documented in the canonical CI contract.
 
 ## Maintainer signing-key setup (manual, outside this repository)
@@ -225,6 +226,33 @@ Confirm:
 - The APK is not `debuggable` (production release is not debuggable unless
   explicitly intended).
 
+## 16 KB page sizes
+
+**Status: the APK is not yet fully 16 KB-compatible, because the bundled mGBA core is not.**
+Devices with 16 KB memory pages need every `LOAD` segment of a native library aligned to
+`0x4000`:
+
+| Library | `LOAD` alignment | 16 KB ready |
+|---|---|---|
+| `libdualdex_native.so` | `0x4000` (`-Wl,-z,max-page-size=16384` in `app/src/main/cpp/CMakeLists.txt`) | Yes |
+| `libc++_shared.so` (NDK r27c) | `0x4000` | Yes |
+| `libmgba_libretro.so` (prebuilt, both ABIs) | `0x1000` | **No** |
+
+The core has to be rebuilt with the same linker flag, which changes its pinned digests in
+[docs/MGBA_CORE_PROVENANCE.md](docs/MGBA_CORE_PROVENANCE.md). Until then a 16 KB device can
+run DualDex only if the platform's 4 KB compatibility mode accepts the core.
+
+`useLegacyPackaging = true` stays on because `CoreLocator` opens the core by path from
+`nativeLibraryDir`, so libraries must be extracted at install time. Extraction removes the need for
+16 KB *zip* alignment inside the APK. It does not change the *ELF segment* alignment above.
+
+Check a build with:
+
+```bash
+unzip -o app-debug.apk 'lib/*' -d /tmp/dualdex-libs
+llvm-readelf -lW /tmp/dualdex-libs/lib/arm64-v8a/*.so | grep -E 'File:|LOAD'
+```
+
 ## Signed upgrade validation
 
 A same-key beta-to-beta upgrade test is a manual release step and requires the
@@ -258,5 +286,5 @@ still required.
   `BuildInfo` is sourced from `BuildConfig` (no duplicated hard-coded string).
 - `BuildInfoFormatterTest` unit-tests the About/diagnostics formatting.
 - Fail-closed signing is exercised by running `./ci.sh release` (or
-  `./gradlew assembleRelease`) without credentials and confirming it fails with
+  `./gradlew :app:assembleRelease`) without credentials and confirming it fails with
   the explicit signing error, while `./ci.sh build` succeeds without credentials.

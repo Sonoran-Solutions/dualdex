@@ -1,6 +1,7 @@
 #ifndef DUALDEX_RA_BRIDGE_H
 #define DUALDEX_RA_BRIDGE_H
 
+#include "libretro_host.h" /* DualDexSystemId */
 #include "pokemon_reader.h" /* DualDexGbaReadFn */
 #include "rc_client.h"
 
@@ -28,6 +29,7 @@ typedef struct {
 } RaUnlockEvent;
 
 /* The caller serializes all operations with emulation and ROM lifetime. */
+/* `read` takes real (bus) addresses of the console chosen with ra_bridge_set_console(). */
 RaBridge* ra_bridge_create(DualDexGbaReadFn read, void* userdata);
 void ra_bridge_destroy(RaBridge* bridge);
 void ra_bridge_set_hardcore(RaBridge* bridge, bool enabled);
@@ -36,7 +38,16 @@ bool ra_bridge_is_active(const RaBridge* bridge);
 void ra_bridge_begin_login(RaBridge* bridge, const char* username, const char* secret, bool use_token);
 RaLoginStatus ra_bridge_login_status(const RaBridge* bridge);
 const rc_client_user_t* ra_bridge_user(const RaBridge* bridge);
-void ra_bridge_load_game(RaBridge* bridge, const char* md5);
+/* Selects the RC_CONSOLE_* memory layout. Only GB (4), GBA (5), GBC (6) and NDS (18) are accepted,
+ * and only while active_system, the confirmed system of the running core, is that console: layouts
+ * overlap (DS main RAM and GBA EWRAM are both 0x02000000). Anything else returns false and leaves no
+ * layout, so every read fails. No layout is set initially. While a game is loading or active its
+ * layout is fixed: a different console returns false and changes nothing. */
+bool ra_bridge_set_console(RaBridge* bridge, uint32_t console_id, DualDexSystemId active_system);
+/* Looks up md5 as a game of console_id. A console ra_bridge_set_console() refuses is RA_GAME_NO_SET
+ * without a request. */
+void ra_bridge_load_game(RaBridge* bridge, const char* md5, uint32_t console_id,
+                         DualDexSystemId active_system);
 RaGameStatus ra_bridge_game_status(const RaBridge* bridge);
 const char* ra_bridge_game_title(const RaBridge* bridge);
 void ra_bridge_unload_game(RaBridge* bridge);

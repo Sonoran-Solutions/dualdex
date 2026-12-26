@@ -3,6 +3,8 @@
 
 #include <string.h>
 
+enum { GB_GEN1_NAME_END = 0x50 }; /* text terminator */
+
 /* Addresses match the pret pokered / pokeblue / pokeyellow symbol files.
  * Yellow's WRAM is shifted down by one byte only from the 0xCFxx region
  * onwards; wPlayerMonNumber and the stat-modifier arrays are NOT shifted. */
@@ -20,6 +22,18 @@ static const GbGen1MemoryConfig k_configs[] = {
         .player_stat_levels = 0xCD1A,
         .enemy_stat_levels = 0xCD2E,
         .obtained_badges = 0xD356,
+        .cur_map = 0xD35E,
+        .y_coord = 0xD361,
+        .x_coord = 0xD362,
+        .current_box_num = 0xD5A0,
+        .box_count = 0xDA80,
+        .box_species = 0xDA81,
+        .box_mons = 0xDA96,
+        .box_mon_ot = 0xDD2A,
+        .box_mon_nicks = 0xDE06,
+        .player_battle_status = 0xD062,
+        .enemy_battle_status = 0xD067,
+        .map_count = 0xF8,
     },
     [GB_GEN1_YELLOW] = {
         .party_count = 0xD162,
@@ -34,6 +48,18 @@ static const GbGen1MemoryConfig k_configs[] = {
         .player_stat_levels = 0xCD1A,
         .enemy_stat_levels = 0xCD2E,
         .obtained_badges = 0xD355,
+        .cur_map = 0xD35D,
+        .y_coord = 0xD360,
+        .x_coord = 0xD361,
+        .current_box_num = 0xD59F,
+        .box_count = 0xDA7F,
+        .box_species = 0xDA80,
+        .box_mons = 0xDA95,
+        .box_mon_ot = 0xDD29,
+        .box_mon_nicks = 0xDE05,
+        .player_battle_status = 0xD061,
+        .enemy_battle_status = 0xD066,
+        .map_count = 0xF9,
     },
 };
 
@@ -143,7 +169,7 @@ size_t gb_gen1_decode_text(const uint8_t* raw, size_t raw_length, char* out, siz
     if (!raw) {
         return 0;
     }
-    for (size_t i = 0; i < raw_length && raw[i] != 0x50; i++) {
+    for (size_t i = 0; i < raw_length && raw[i] != GB_GEN1_NAME_END; i++) {
         uint8_t c = raw[i];
         char single[2] = {0, 0};
         const char* glyph = single;
@@ -167,6 +193,27 @@ size_t gb_gen1_decode_text(const uint8_t* raw, size_t raw_length, char* out, siz
     return n;
 }
 
+/* The first 33 bytes of party_struct are exactly box_struct. */
+static void decode_box_common(const uint8_t* bytes, GbGen1Pokemon* m)
+{
+    m->internal_species = bytes[0x00];
+    m->national_species = gb_gen1_internal_to_national_species(bytes[0x00]);
+    m->current_hp = be16(bytes + 0x01);
+    m->box_level = bytes[0x03];
+    m->status = bytes[0x04];
+    m->type1 = bytes[0x05];
+    m->type2 = bytes[0x06];
+    m->catch_rate_or_held_item = bytes[0x07];
+    memcpy(m->moves, bytes + 0x08, GB_GEN1_MOVE_SLOTS);
+    m->ot_id = be16(bytes + 0x0C);
+    m->experience = ((uint32_t)bytes[0x0E] << 16) | ((uint32_t)bytes[0x0F] << 8) | bytes[0x10];
+    for (int i = 0; i < 5; i++) {
+        m->stat_exp[i] = be16(bytes + 0x11 + 2 * i);
+    }
+    m->dvs = decode_dvs(bytes + 0x1B);
+    decode_pp(bytes + 0x1D, m->pp, m->pp_ups);
+}
+
 bool gb_gen1_parse_party_struct(const uint8_t* bytes, size_t length, GbGen1Pokemon* out)
 {
     if (!out) {
@@ -178,22 +225,7 @@ bool gb_gen1_parse_party_struct(const uint8_t* bytes, size_t length, GbGen1Pokem
     }
     GbGen1Pokemon m;
     memset(&m, 0, sizeof(m));
-    m.internal_species = bytes[0x00];
-    m.national_species = gb_gen1_internal_to_national_species(bytes[0x00]);
-    m.current_hp = be16(bytes + 0x01);
-    m.box_level = bytes[0x03];
-    m.status = bytes[0x04];
-    m.type1 = bytes[0x05];
-    m.type2 = bytes[0x06];
-    m.catch_rate_or_held_item = bytes[0x07];
-    memcpy(m.moves, bytes + 0x08, GB_GEN1_MOVE_SLOTS);
-    m.ot_id = be16(bytes + 0x0C);
-    m.experience = ((uint32_t)bytes[0x0E] << 16) | ((uint32_t)bytes[0x0F] << 8) | bytes[0x10];
-    for (int i = 0; i < 5; i++) {
-        m.stat_exp[i] = be16(bytes + 0x11 + 2 * i);
-    }
-    m.dvs = decode_dvs(bytes + 0x1B);
-    decode_pp(bytes + 0x1D, m.pp, m.pp_ups);
+    decode_box_common(bytes, &m);
     m.level = bytes[0x21];
     m.max_hp = be16(bytes + 0x22);
     m.attack = be16(bytes + 0x24);
@@ -201,6 +233,26 @@ bool gb_gen1_parse_party_struct(const uint8_t* bytes, size_t length, GbGen1Pokem
     m.speed = be16(bytes + 0x28);
     m.special = be16(bytes + 0x2A);
     if (!vitals_valid(m.national_species, m.level, m.current_hp, m.max_hp)) {
+        return false;
+    }
+    *out = m;
+    return true;
+}
+
+bool gb_gen1_parse_box_struct(const uint8_t* bytes, size_t length, GbGen1Pokemon* out)
+{
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    if (!bytes || length != GB_GEN1_BOX_STRUCT_BYTES) {
+        return false;
+    }
+    GbGen1Pokemon m;
+    memset(&m, 0, sizeof(m));
+    decode_box_common(bytes, &m);
+    m.level = m.box_level;
+    if (m.national_species == 0 || m.level < 1 || m.level > 100) {
         return false;
     }
     *out = m;
@@ -257,6 +309,30 @@ static bool read_wram(GbGen1MemoryReadFn read, void* user, uint32_t address, voi
     return read(user, address, out, length);
 }
 
+static bool read_name(GbGen1MemoryReadFn read, void* user, uint32_t address, char* out,
+                      size_t out_size)
+{
+    uint8_t raw[GB_GEN1_NAME_BYTES];
+    if (!read_wram(read, user, address, raw, sizeof(raw))) {
+        return false;
+    }
+    gb_gen1_decode_text(raw, sizeof(raw), out, out_size);
+    return true;
+}
+
+/* As read_name, but rejects a field with no 0x50 terminator (corrupt box record). */
+static bool read_terminated_name(GbGen1MemoryReadFn read, void* user, uint32_t address, char* out,
+                                 size_t out_size)
+{
+    uint8_t raw[GB_GEN1_NAME_BYTES];
+    if (!read_wram(read, user, address, raw, sizeof(raw)) ||
+        !memchr(raw, GB_GEN1_NAME_END, sizeof(raw))) {
+        return false;
+    }
+    gb_gen1_decode_text(raw, sizeof(raw), out, out_size);
+    return true;
+}
+
 bool gb_gen1_read_party(GbGen1MemoryReadFn read, void* user, GbGen1Variant variant,
                         GbGen1PartySnapshot* out)
 {
@@ -281,7 +357,6 @@ bool gb_gen1_read_party(GbGen1MemoryReadFn read, void* user, GbGen1Variant varia
     }
     for (uint8_t i = 0; i < snap.count; i++) {
         uint8_t raw[GB_GEN1_PARTY_STRUCT_BYTES];
-        uint8_t name[GB_GEN1_NAME_BYTES];
         GbGen1Pokemon* m = &snap.members[i];
         if (!read_wram(read, user, (uint32_t)cfg->party_mons + i * GB_GEN1_PARTY_STRUCT_BYTES,
                        raw, sizeof(raw)) ||
@@ -289,16 +364,12 @@ bool gb_gen1_read_party(GbGen1MemoryReadFn read, void* user, GbGen1Variant varia
             m->internal_species != species[i]) {
             return false;
         }
-        if (!read_wram(read, user, (uint32_t)cfg->party_mon_ot + i * GB_GEN1_NAME_BYTES, name,
-                       sizeof(name))) {
+        if (!read_name(read, user, (uint32_t)cfg->party_mon_ot + i * GB_GEN1_NAME_BYTES,
+                       m->ot_name, sizeof(m->ot_name)) ||
+            !read_name(read, user, (uint32_t)cfg->party_mon_nicks + i * GB_GEN1_NAME_BYTES,
+                       m->nickname, sizeof(m->nickname))) {
             return false;
         }
-        gb_gen1_decode_text(name, sizeof(name), m->ot_name, sizeof(m->ot_name));
-        if (!read_wram(read, user, (uint32_t)cfg->party_mon_nicks + i * GB_GEN1_NAME_BYTES, name,
-                       sizeof(name))) {
-            return false;
-        }
-        gb_gen1_decode_text(name, sizeof(name), m->nickname, sizeof(m->nickname));
     }
     *out = snap;
     return true;
@@ -363,6 +434,128 @@ bool gb_gen1_read_battle(GbGen1MemoryReadFn read, void* user, GbGen1Variant vari
         !read_stages(read, user, cfg->player_stat_levels, &snap.player_stages) ||
         !read_stages(read, user, cfg->enemy_stat_levels, &snap.enemy_stages)) {
         return false;
+    }
+    *out = snap;
+    return true;
+}
+
+bool gb_gen1_read_badges_and_location(GbGen1MemoryReadFn read, void* user, GbGen1Variant variant,
+                                      GbGen1LocationSnapshot* out)
+{
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    const GbGen1MemoryConfig* cfg = gb_gen1_memory_config(variant);
+    if (!read || !cfg) {
+        return false;
+    }
+
+    GbGen1LocationSnapshot snap;
+    uint8_t box;
+    memset(&snap, 0, sizeof(snap));
+    if (!read_wram(read, user, cfg->obtained_badges, &snap.badges_mask, 1) ||
+        !read_wram(read, user, cfg->cur_map, &snap.map_id, 1) || snap.map_id >= cfg->map_count ||
+        !read_wram(read, user, cfg->x_coord, &snap.x, 1) ||
+        !read_wram(read, user, cfg->y_coord, &snap.y, 1) ||
+        !read_wram(read, user, cfg->current_box_num, &box, 1) ||
+        (box & 0x7F) >= GB_GEN1_BOX_COUNT) {
+        return false;
+    }
+    snap.current_box = (uint8_t)((box & 0x7F) + 1);
+    snap.has_changed_boxes = (box & 0x80) != 0;
+    *out = snap;
+    return true;
+}
+
+bool gb_gen1_read_current_pc_box(GbGen1MemoryReadFn read, void* user, GbGen1Variant variant,
+                                 GbGen1PcBoxSnapshot* out)
+{
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+    const GbGen1MemoryConfig* cfg = gb_gen1_memory_config(variant);
+    if (!read || !cfg) {
+        return false;
+    }
+
+    GbGen1PcBoxSnapshot snap;
+    uint8_t box;
+    uint8_t species[GB_GEN1_BOX_CAPACITY + 1];
+    memset(&snap, 0, sizeof(snap));
+    if (!read_wram(read, user, cfg->current_box_num, &box, 1) ||
+        (box & 0x7F) >= GB_GEN1_BOX_COUNT ||
+        !read_wram(read, user, cfg->box_count, &snap.count, 1) ||
+        snap.count > GB_GEN1_BOX_CAPACITY ||
+        !read_wram(read, user, cfg->box_species, species, sizeof(species)) ||
+        species[snap.count] != GB_GEN1_SPECIES_LIST_END) {
+        return false;
+    }
+    snap.box_number = (uint8_t)((box & 0x7F) + 1);
+    for (uint8_t i = 0; i < snap.count; i++) {
+        uint8_t raw[GB_GEN1_BOX_STRUCT_BYTES];
+        GbGen1Pokemon* m = &snap.members[i];
+        if (!read_wram(read, user, (uint32_t)cfg->box_mons + i * GB_GEN1_BOX_STRUCT_BYTES, raw,
+                       sizeof(raw)) ||
+            !gb_gen1_parse_box_struct(raw, sizeof(raw), m) || m->internal_species != species[i] ||
+            !read_terminated_name(read, user, (uint32_t)cfg->box_mon_ot + i * GB_GEN1_NAME_BYTES,
+                                  m->ot_name, sizeof(m->ot_name)) ||
+            !read_terminated_name(read, user, (uint32_t)cfg->box_mon_nicks + i * GB_GEN1_NAME_BYTES,
+                                  m->nickname, sizeof(m->nickname))) {
+            return false;
+        }
+    }
+    *out = snap;
+    return true;
+}
+
+static bool read_volatiles(GbGen1MemoryReadFn read, void* user, uint32_t address,
+                           GbGen1BattleVolatiles* out)
+{
+    uint8_t raw[3];
+    if (!read_wram(read, user, address, raw, sizeof(raw))) {
+        return false;
+    }
+    out->status1 = raw[0];
+    out->status2 = raw[1];
+    out->status3 = raw[2];
+    out->charging = (raw[0] & (1u << 4)) != 0;
+    out->invulnerable = (raw[0] & (1u << 6)) != 0;
+    out->confused = (raw[0] & (1u << 7)) != 0;
+    out->x_accuracy = (raw[1] & (1u << 0)) != 0;
+    out->mist = (raw[1] & (1u << 1)) != 0;
+    out->focus_energy = (raw[1] & (1u << 2)) != 0;
+    out->substitute = (raw[1] & (1u << 4)) != 0;
+    out->must_recharge = (raw[1] & (1u << 5)) != 0;
+    out->raging = (raw[1] & (1u << 6)) != 0;
+    out->seeded = (raw[1] & (1u << 7)) != 0;
+    out->badly_poisoned = (raw[2] & (1u << 0)) != 0;
+    out->light_screen = (raw[2] & (1u << 1)) != 0;
+    out->reflect = (raw[2] & (1u << 2)) != 0;
+    out->transformed = (raw[2] & (1u << 3)) != 0;
+    return true;
+}
+
+bool gb_gen1_read_battle_field(GbGen1MemoryReadFn read, void* user, GbGen1Variant variant,
+                               GbGen1BattleFieldSnapshot* out)
+{
+    if (!out) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+
+    GbGen1BattleFieldSnapshot snap;
+    memset(&snap, 0, sizeof(snap));
+    if (!gb_gen1_read_battle(read, user, variant, &snap.battle)) {
+        return false;
+    }
+    if (snap.battle.in_battle) {
+        const GbGen1MemoryConfig* cfg = gb_gen1_memory_config(variant);
+        if (!read_volatiles(read, user, cfg->player_battle_status, &snap.player) ||
+            !read_volatiles(read, user, cfg->enemy_battle_status, &snap.enemy)) {
+            return false;
+        }
     }
     *out = snap;
     return true;

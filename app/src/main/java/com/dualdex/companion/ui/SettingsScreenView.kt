@@ -18,6 +18,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.dualdex.backup.CloudBackupRestoreCoordinator
+import com.dualdex.backup.CloudBackupRestoreStager.DiscardResult
+import com.dualdex.backup.CloudBackupStatus
+import com.dualdex.backup.CloudRestoreUiModel
 import com.dualdex.BuildInfo
 import com.dualdex.BuildInfoFormatter
 import com.dualdex.CompanionCapabilitiesSummary
@@ -27,10 +31,18 @@ import com.dualdex.DisplayDescriptor
 import com.dualdex.adaptive.ExternalMonitorRole
 import com.dualdex.battle.BattleInteractionPolicy
 import com.dualdex.companion.CompanionViewModel
-import com.dualdex.emulator.CoreLocator
-import com.dualdex.emulator.CoreProvenance
+import com.dualdex.emulator.BundledCoreProvenance
+import com.dualdex.emulator.FloatingStickConfig
 import com.dualdex.emulator.SaveStateManager
 import com.dualdex.emulator.ShaderFilter
+import com.dualdex.emulator.SmartFastForward
+import com.dualdex.emulator.TouchErgonomicsConfig
+import com.dualdex.emulator.TouchHapticStrength
+import com.dualdex.emulator.TouchLayoutEditorOverlayView
+import com.dualdex.emulator.TouchLayoutPreset
+import com.dualdex.emulator.TouchVisualSkin
+import com.dualdex.emulator.TurboCadence
+import com.dualdex.emulator.TurboConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,10 +54,14 @@ import kotlinx.coroutines.withContext
 import com.dualdex.settings.AboutSectionSummary
 import com.dualdex.settings.CompanionToggleShortcut
 import com.dualdex.settings.ControllerMappingSummary
+import com.dualdex.settings.DisplayAudioHost
+import com.dualdex.settings.DmgPalette
 import com.dualdex.settings.RewindHotkey
 import com.dualdex.settings.SettingsManager
+import com.dualdex.settings.ShaderPreset
 import com.dualdex.settings.TouchOverlayMode
 import com.dualdex.settings.TriggerShortcutMode
+import com.dualdex.system.SystemId
 
 /**
  * Redesigned Settings screen adhering to the Quiet Handheld Companion design system.
@@ -61,11 +77,15 @@ class SettingsScreenView(
     private val onStretchChanged: ((Boolean) -> Unit)? = null,
     private val onTabSelected: ((com.dualdex.companion.CompanionTab) -> Unit)? = null,
     private val onChooseSavesFolderRequested: (() -> Unit)? = null,
-    private val onVisualStyleChanged: (() -> Unit)? = null
+    private val onVisualStyleChanged: (() -> Unit)? = null,
+    private val onRestoredSavesImported: (() -> Unit)? = null,
+    /** Scope of the companion shell while it is attached; it outlives a switch to another tab. */
+    private val hostScope: () -> CoroutineScope? = { null }
 ) : LinearLayout(context) {
 
     private val settingsManager = SettingsManager(context)
     private lateinit var syncAdaptiveSettings: () -> Unit
+    private lateinit var syncTouchControlSettings: () -> Unit
     private lateinit var speedSegment: DualDexSegmentedControl
     private lateinit var triggerSegment: DualDexSegmentedControl
     private lateinit var abLayoutSegment: DualDexSegmentedControl
@@ -78,6 +98,21 @@ class SettingsScreenView(
     private lateinit var touchSegment: DualDexSegmentedControl
     private lateinit var touchDisclaimer: TextView
     private lateinit var coreAttributionTv: TextView
+    private lateinit var shaderPicker: TextView
+    private lateinit var shaderDescView: TextView
+    private lateinit var dmgPalettePicker: TextView
+    private lateinit var integerScalingRow: LinearLayout
+    private lateinit var integerScalingSegment: DualDexSegmentedControl
+    private lateinit var pitchSteadyRow: LinearLayout
+    private lateinit var pitchSteadySegment: DualDexSegmentedControl
+    private val restoreCoordinator = CloudBackupRestoreCoordinator.create(context)
+    private lateinit var restoreStatusTv: TextView
+    private lateinit var restoreStagedTv: TextView
+    private lateinit var restoreImportBtn: TextView
+    private lateinit var restoreReplaceBtn: TextView
+    private lateinit var restoreDiscardBtn: TextView
+    /** What the card shows now. Null while loading or while an action runs, which also ignores taps. */
+    private var restoreModel: CloudRestoreUiModel? = null
     private var viewScope: CoroutineScope? = null
     private val speedValues = listOf(1, 2, 3, 4)
     private val triggerModes = TriggerShortcutMode.values().toList()
@@ -97,8 +132,40 @@ class SettingsScreenView(
         }
     }
 
+    /** Also hides the controls whose effect the host cannot apply, see [DisplayAudioHost]. */
+    private fun syncDisplayAndAudio() {
+        val preset = shownShaderPreset()
+        shaderPicker.text = "Shader Preset: ${preset.label} ▾"
+        shaderDescView.text = preset.description
+        dmgPalettePicker.text = "Game Boy Palette: ${settingsManager.dmgPalette.label} ▾"
+        dmgPalettePicker.visibility = visibleIf(DisplayAudioHost.applyDmgPalette != null)
+        integerScalingSegment.setSelectedIndex(if (settingsManager.isIntegerScalingEnabled) 1 else 0)
+        integerScalingRow.visibility = visibleIf(DisplayAudioHost.applyIntegerScaling != null)
+        pitchSteadySegment.setSelectedIndex(if (settingsManager.isPitchSteadyFastForwardEnabled) 1 else 0)
+        pitchSteadyRow.visibility = visibleIf(DisplayAudioHost.applyPitchSteadyAudio != null)
+    }
+
+    /** What is on screen: without a host that draws console presets, that is the plain filter. */
+    private fun shownShaderPreset() =
+        if (DisplayAudioHost.applyConsoleShader != null) settingsManager.shaderPreset
+        else ShaderPreset(settingsManager.shaderFilter, null)
+
+    private fun visibleIf(visible: Boolean) = if (visible) View.VISIBLE else View.GONE
+
+    private fun captioned(caption: String, control: View) = LinearLayout(context).apply {
+        orientation = VERTICAL
+        addView(TextView(context).apply {
+            text = caption
+            setTextColor(DualDexTheme.Color.textSecondary)
+            textSize = DualDexTheme.Type.meta
+            setPadding(0, context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.tight))
+        })
+        addView(control, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+
     private fun syncControllerSettings() {
         syncAdaptiveSettings()
+        syncDisplayAndAudio()
         speedSegment.setSelectedIndex(speedValues.indexOf(settingsManager.fastForwardMultiplier).coerceAtLeast(0))
         val mode = settingsManager.triggerShortcutMode
         triggerSegment.setSelectedIndex(triggerModes.indexOf(mode))
@@ -120,6 +187,7 @@ class SettingsScreenView(
         rewindHotkeySegment.setSelectedIndex(rewindHotkeys.indexOf(hk).coerceAtLeast(0))
         rewindHotkeySegment.alpha = if (rewindAllowed) 1.0f else 0.5f
         rewindMappingValue.text = rewindMappingText()
+        syncTouchControlSettings()
 
         if (!rewindAllowed) {
             rewindStatusText.text = "Locked by RetroAchievements Hardcore mode — Rewind is disabled and history is cleared."
@@ -157,6 +225,92 @@ class SettingsScreenView(
         CoroutineScope(Dispatchers.IO).launch {
             val success = try { action() } catch (e: Exception) { false }
             withContext(Dispatchers.Main) { Toast.makeText(context, if (success) ok else failed, Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    /** One status line normally; the staged summary and its buttons appear only when needed. */
+    private fun buildAndroidBackupCard(): LinearLayout = DualDexComponents.surfaceCard(context, elevated = false).apply {
+        addView(DualDexComponents.sectionTitle(context, "Android Backup"))
+        restoreStatusTv = TextView(context).apply {
+            setTextColor(DualDexTheme.Color.textSecondary)
+            textSize = DualDexTheme.Type.meta
+            setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, 0)
+        }
+        addView(restoreStatusTv)
+        restoreStagedTv = TextView(context).apply {
+            setTextColor(DualDexTheme.Color.textPrimary)
+            textSize = DualDexTheme.Type.body
+            setPadding(0, context.dp(DualDexTheme.Spacing.compact), 0, 0)
+        }
+        addView(restoreStagedTv)
+        restoreImportBtn = DualDexComponents.secondaryButton(context, "Import New Saves") {
+            if (restoreModel?.canImport == true) {
+                runRestoreAction { it.importNew().let { done -> CloudRestoreUiModel.resultMessage(done) to (done.imported > 0) } }
+            }
+        }
+        restoreReplaceBtn = DualDexComponents.destructiveButton(context, "Replace Conflicting Saves") {
+            val shown = restoreModel?.takeIf { it.canReplace } ?: return@destructiveButton
+            DualDexComponents.confirm(context, shown.replaceTitle, shown.replaceMessage, shown.replaceAction,
+                owner = this@SettingsScreenView, isCurrent = { restoreModel === shown }) {
+                runRestoreAction {
+                    it.replaceConflicts(shown.conflicts)
+                        .let { done -> CloudRestoreUiModel.resultMessage(done) to (done.imported > 0) }
+                }
+            }
+        }
+        restoreDiscardBtn = DualDexComponents.destructiveButton(context, "Discard Staged Restore") {
+            val shown = restoreModel?.takeIf { it.canDiscard } ?: return@destructiveButton
+            DualDexComponents.confirm(context, "Discard restored data?", shown.discardMessage, "Discard",
+                owner = this@SettingsScreenView, isCurrent = { restoreModel === shown }) {
+                runRestoreAction {
+                    when (it.discard(shown.discardToken)) {
+                        DiscardResult.DISCARDED -> "Restored data discarded"
+                        DiscardResult.STALE_REVIEW -> CloudRestoreUiModel.STALE_REVIEW_MESSAGE
+                        DiscardResult.FAILED -> "Could not discard all restored data"
+                    } to false
+                }
+            }
+        }
+        for (button in listOf(restoreImportBtn, restoreReplaceBtn, restoreDiscardBtn)) {
+            addView(button, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(DualDexTheme.Spacing.touchTarget)).apply {
+                topMargin = context.dp(DualDexTheme.Spacing.compact)
+            })
+        }
+        showRestoreModel(null)
+    }
+
+    private fun showRestoreModel(model: CloudRestoreUiModel?) {
+        restoreModel = model
+        // While an action runs, keep the last text on screen and only take the buttons away.
+        if (model != null) {
+            restoreStatusTv.text = model.statusLine
+            restoreStagedTv.text = model.stagedLine.orEmpty()
+            restoreReplaceBtn.text = model.replaceLabel
+        }
+        fun show(view: View, visible: Boolean) { view.visibility = if (visible) View.VISIBLE else View.GONE }
+        show(restoreStagedTv, restoreStagedTv.text.isNotEmpty())
+        show(restoreImportBtn, model?.canImport == true)
+        show(restoreReplaceBtn, model?.canReplace == true)
+        show(restoreDiscardBtn, model?.canDiscard == true)
+    }
+
+    private suspend fun refreshRestoreCard() {
+        showRestoreModel(withContext(Dispatchers.IO) { restoreCoordinator.uiModel() })
+    }
+
+    /**
+     * [action] returns the message to show and whether saves were imported. It always runs to the
+     * end, so it must not capture this view; the result is dropped once the companion is gone.
+     */
+    private fun runRestoreAction(action: (CloudBackupRestoreCoordinator) -> Pair<String, Boolean>) {
+        val owner = hostScope() ?: viewScope ?: return
+        val coordinator = restoreCoordinator
+        showRestoreModel(null)
+        OwnerBoundAction.shared.run(owner, work = { action(coordinator) }) { result ->
+            Toast.makeText(context, result?.first ?: "Could not finish; try again", Toast.LENGTH_LONG).show()
+            // Off screen, the card reloads by itself when Settings is opened again.
+            if (isAttachedToWindow) refreshRestoreCard()
+            if (result?.second == true) onRestoredSavesImported?.invoke()
         }
     }
 
@@ -202,26 +356,24 @@ class SettingsScreenView(
     }
 
     private val coreCacheLock = Any()
-    private var cachedCoreKey: String? = null
-    private var cachedCoreSummary: String? = null
+    private val coreSummaries = mutableMapOf<String, String>()
 
-    private fun resolveCoreVersionSummary(coreFile: java.io.File?, cpuAbi: String): String {
+    /** Provenance of the core that plays [system]; of both bundled cores when no game is loaded. */
+    private fun resolveCoreVersionSummary(system: SystemId?, cpuAbi: String): String =
+        BundledCoreProvenance.diagnosticsSummary(context.applicationInfo?.nativeLibraryDir, system, cpuAbi) { played, file ->
+            cachedCoreSummary(played, file, cpuAbi)
+        }
+
+    /** Hashing a core takes a while, so each file is summarized once. */
+    private fun cachedCoreSummary(system: SystemId, coreFile: java.io.File?, cpuAbi: String): String {
         val key = if (coreFile != null && coreFile.isFile) {
             "${coreFile.absolutePath}|${coreFile.length()}|${coreFile.lastModified()}|$cpuAbi"
         } else {
-            "missing|$cpuAbi"
+            "missing|$system|$cpuAbi"
         }
-        synchronized(coreCacheLock) {
-            val existing = cachedCoreSummary
-            if (cachedCoreKey == key && existing != null) {
-                return existing
-            }
-        }
-        val computed = CoreProvenance.diagnosticsSummaryForFile(coreFile, cpuAbi)
-        synchronized(coreCacheLock) {
-            cachedCoreKey = key
-            cachedCoreSummary = computed
-        }
+        synchronized(coreCacheLock) { coreSummaries[key] }?.let { return it }
+        val computed = BundledCoreProvenance.summaryForFile(system, coreFile, cpuAbi)
+        synchronized(coreCacheLock) { coreSummaries[key] = computed }
         return computed
     }
 
@@ -245,7 +397,6 @@ class SettingsScreenView(
         val profile = viewModel.activeProfile.value
         val hasActiveRom = identity != null
         val cpuAbi = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().ifBlank { "unknown" }
-        val locatedCoreFile = CoreLocator.locate(context.applicationInfo?.nativeLibraryDir)
         val romTitle = if (hasActiveRom) {
             DiagnosticsFormatter.selectSafeRomTitle(
                 headerTitle = viewModel.activeRomHeaderTitle.value,
@@ -280,11 +431,12 @@ class SettingsScreenView(
                 interactiveBattleControls = BattleInteractionPolicy.isInteractiveVerified(profile, trust) &&
                     viewModel.isInteractiveBattleControlsEnabled.value,
                 battleAutoOpen = viewModel.isBattleAutoOpenEnabled.value,
-                smartFastForward = settingsManager.isSmartFastForwardEnabled,
+                smartFastForward = settingsManager.isSmartFastForwardEnabled && SmartFastForward.mayScanMemory(trust),
                 moveTileDamage = viewModel.isMoveTileDamageShown.value,
                 moveTileEffectiveness = viewModel.isMoveTileEffectivenessShown.value
             ),
-            coreVersion = resolveCoreVersionSummary(locatedCoreFile, cpuAbi),
+            coreVersion = resolveCoreVersionSummary(viewModel.coreCoordinator.activeSystem, cpuAbi),
+            androidBackupStatus = CloudBackupStatus(context.filesDir).diagnosticsSummary(),
             activeRomTitle = romTitle
         )
     }
@@ -297,11 +449,11 @@ class SettingsScreenView(
         viewScope = scope
         scope.launch { viewModel.coreCoordinator.raHardcoreChanges.collectLatest { syncHardcoreAndPolicyStatus() } }
         scope.launch { viewModel.runtimeRomTrust.collectLatest { syncHardcoreAndPolicyStatus() } }
+        scope.launch { refreshRestoreCard() }
         scope.launch {
             val cpuAbi = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty().ifBlank { "unknown" }
-            val nativeLibDir = context.applicationInfo?.nativeLibraryDir
             val resolved = withContext(Dispatchers.IO) {
-                resolveCoreVersionSummary(CoreLocator.locate(nativeLibDir), cpuAbi)
+                resolveCoreVersionSummary(system = null, cpuAbi = cpuAbi)
             }
             coreAttributionTv.text = AboutSectionSummary.build(
                 versionName = BuildInfo.versionName,
@@ -320,41 +472,135 @@ class SettingsScreenView(
         super.onDetachedFromWindow()
     }
 
+    private fun addCaption(card: LinearLayout, label: String): TextView = TextView(context).apply {
+        text = label
+        textSize = DualDexTheme.Type.meta
+        setTextColor(DualDexTheme.Color.textSecondary)
+        setPadding(0, context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.tight))
+        card.addView(this)
+    }
+
+    /** A titled segmented control that is inert while settings are read-only. */
+    private fun addSegment(
+        card: LinearLayout, title: String, labels: List<String>, select: (Int) -> Unit
+    ): DualDexSegmentedControl {
+        val writable = !settingsManager.isSchemaReadOnly
+        addCaption(card, title)
+        val control = DualDexComponents.segmentedControl(context, labels) { index ->
+            if (writable) select(index)
+        }
+        control.isEnabled = writable
+        for (i in labels.indices) {
+            control.getChildAt(i).apply {
+                isEnabled = writable
+                contentDescription = "$title, ${labels[i]}"
+                setPadding(0, 0, 0, 0)
+            }
+        }
+        card.addView(control)
+        return control
+    }
+
+    private fun buildTouchControlsCard(): LinearLayout {
+        val writable = !settingsManager.isSchemaReadOnly
+        val pad = context.dp(DualDexTheme.Spacing.compact)
+        val card = DualDexComponents.surfaceCard(context).apply {
+            setPadding(pad, paddingTop, pad, paddingBottom)
+            addView(DualDexComponents.sectionTitle(context, "Touch Controls"))
+        }
+        fun action(button: TextView) {
+            button.isEnabled = writable
+            button.contentDescription = button.text
+            card.addView(button, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = pad })
+        }
+
+        action(DualDexComponents.primaryButton(context, "Customize Layout…") {
+            TouchLayoutEditorOverlayView.requestOpen?.invoke()
+        })
+        addCaption(card, "Move, resize and fade each control over the game. Layouts are saved per console and screen shape.")
+
+        val skins = TouchVisualSkin.values().toList()
+        val skin = addSegment(card, "Skin", skins.map { it.label }) { settingsManager.touchVisualSkin = skins[it] }
+
+        val stick = addSegment(card, "Floating Thumbstick", listOf("Off (D-Pad)", "On")) {
+            settingsManager.isFloatingStickEnabled = it == 1
+        }
+        val biases = listOf(0f, 0.3f, FloatingStickConfig.DEFAULT_DIAGONAL_BIAS, 0.7f)
+        val diagonals = addSegment(card, "Thumbstick Diagonals", listOf("4-Way", "Narrow", "Even", "Wide")) {
+            settingsManager.floatingStickDiagonalBias = biases[it]
+        }
+
+        addCaption(card, "Turbo Buttons (hold to auto-fire)")
+        val turboRow = LinearLayout(context).apply { orientation = HORIZONTAL }
+        val turboButtons = TurboConfig.ELIGIBLE.map { (label, bit) ->
+            DualDexComponents.smallButton(context, label) {
+                val turbo = settingsManager.touchTurbo
+                settingsManager.touchTurbo = turbo.copy(buttons = turbo.buttons xor bit)
+                syncTouchControlSettings()
+            }.also {
+                it.isEnabled = writable
+                turboRow.addView(it, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            }
+        }
+        card.addView(turboRow)
+        val cadences = TurboCadence.values().reversed()
+        val cadence = addSegment(card, "Turbo Speed", cadences.map { it.label }) {
+            settingsManager.touchTurbo = settingsManager.touchTurbo.copy(cadence = cadences[it])
+        }
+        val turboStatus = addCaption(card, "")
+
+        val autoHide = addSegment(card, "Auto-Hide on Gamepad", listOf("On (Default)", "Off")) {
+            settingsManager.isTouchAutoHideOnGamepad = it == 0
+        }
+        addCaption(card, "In Auto mode, controls fade out when a gamepad is used and return when you touch the game.")
+
+        syncTouchControlSettings = {
+            skin.setSelectedIndex(skins.indexOf(settingsManager.touchVisualSkin))
+            stick.setSelectedIndex(if (settingsManager.isFloatingStickEnabled) 1 else 0)
+            val bias = settingsManager.floatingStickDiagonalBias
+            diagonals.setSelectedIndex(biases.indices.minByOrNull { kotlin.math.abs(biases[it] - bias) } ?: 2)
+            val turbo = settingsManager.touchTurbo
+            turboButtons.forEachIndexed { i, button ->
+                val (label, bit) = TurboConfig.ELIGIBLE[i]
+                val on = turbo.buttons and bit != 0
+                button.isSelected = on
+                button.background = DualDexComponents.controlBackground(context, DualDexButtonStyle.SECONDARY, on)
+                button.contentDescription = "Turbo $label, ${if (on) "on" else "off"}"
+            }
+            cadence.setSelectedIndex(cadences.indexOf(turbo.cadence))
+            val locked = turbo.effective(!viewModel.coreCoordinator.raHardcorePolicy.mayUseTouchTurbo) != turbo
+            turboStatus.text = if (locked) "Paused by RetroAchievements Hardcore mode — turbo buttons act as normal buttons."
+                else "Applies to on-screen buttons only."
+            turboStatus.setTextColor(if (locked) DualDexTheme.Color.warning else DualDexTheme.Color.textSecondary)
+            autoHide.setSelectedIndex(if (settingsManager.isTouchAutoHideOnGamepad) 0 else 1)
+        }
+        syncTouchControlSettings()
+
+        action(DualDexComponents.secondaryButton(context, "Clear Custom Positions, Sizes and Opacity") {
+            DualDexComponents.confirm(
+                context, "Reset all touch layouts?",
+                "All consoles and screen shapes will use the current preset and offsets.",
+                "Reset", owner = this
+            ) {
+                settingsManager.resetAllTouchLayouts()
+                Toast.makeText(context, "Touch layouts reset", Toast.LENGTH_SHORT).show()
+            }
+        })
+        if (!writable) card.alpha = 0.6f
+        return card
+    }
+
     private fun buildAdaptiveCard(): LinearLayout {
         val model = AdaptiveSettingsDisplayModel
         val writable = !settingsManager.isSchemaReadOnly
         val pad = context.dp(DualDexTheme.Spacing.compact)
-        val gap = context.dp(DualDexTheme.Spacing.tight)
         val card = DualDexComponents.surfaceCard(context).apply {
             setPadding(pad, paddingTop, pad, paddingBottom)
             addView(DualDexComponents.sectionTitle(context, "Adaptive Display & Touch"))
         }
 
-        fun caption(label: String) {
-            card.addView(TextView(context).apply {
-                text = label
-                textSize = DualDexTheme.Type.meta
-                setTextColor(DualDexTheme.Color.textSecondary)
-                setPadding(0, pad, 0, gap)
-            })
-        }
-
-        fun segment(title: String, labels: List<String>, select: (Int) -> Unit): DualDexSegmentedControl {
-            caption(title)
-            val control = DualDexComponents.segmentedControl(context, labels) { index ->
-                if (writable) select(index)
-            }
-            control.isEnabled = writable
-            for (i in labels.indices) {
-                control.getChildAt(i).apply {
-                    isEnabled = writable
-                    contentDescription = "$title, ${labels[i]}"
-                    setPadding(0, 0, 0, 0)
-                }
-            }
-            card.addView(control)
-            return control
-        }
+        fun caption(label: String) = addCaption(card, label)
+        fun segment(title: String, labels: List<String>, select: (Int) -> Unit) = addSegment(card, title, labels, select)
 
         val layoutPicker = DualDexComponents.secondaryButton(context, "") {
             if (writable) {
@@ -387,6 +633,63 @@ class SettingsScreenView(
         val opacity = segment("Touch Controls Opacity", model.opacitySteps.map(model::percentLabel)) {
             settingsManager.touchControlsOpacity = model.opacitySteps[it]
         }
+
+        fun updateErgonomics(change: TouchErgonomicsConfig.() -> TouchErgonomicsConfig) {
+            settingsManager.touchErgonomics = settingsManager.touchErgonomics.change()
+        }
+        val presetPicker = DualDexComponents.secondaryButton(context, "") {
+            if (writable) {
+                DualDexComponents.showChoicePicker(
+                    this, "Touch Layout Preset", TouchLayoutPreset.entries,
+                    settingsManager.touchErgonomics.preset, TouchLayoutPreset::label
+                ) { preset ->
+                    updateErgonomics { copy(preset = preset) }
+                    syncAdaptiveSettings()
+                }
+            }
+        }
+        presetPicker.isEnabled = writable
+        card.addView(presetPicker, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = pad
+        })
+        caption("One-Handed presets use Compact or Standard where the screen has no room for them.")
+        val shoulders = segment("L / R in Mirrored Presets", listOf("Swap With Layout", "Keep Sides")) {
+            updateErgonomics { copy(swapShouldersWithMirror = it == 0) }
+        }
+        val diagonal = segment("D-Pad Diagonals", model.diagonalLabels) {
+            updateErgonomics { copy(diagonalBiasDegrees = model.diagonalSteps[it]) }
+        }
+        caption("Cardinal narrows the diagonals, so menus and grid movement take fewer accidental ones.")
+        val deadzone = segment("D-Pad Dead Zone", model.deadzoneSteps.map(model::percentLabel)) {
+            updateErgonomics { copy(dpadDeadzoneFraction = model.deadzoneSteps[it]) }
+        }
+        fun offsetSegment(
+            title: String, negative: String, positive: String, shift: TouchErgonomicsConfig.(Float) -> TouchErgonomicsConfig
+        ) = segment(title, model.offsetSteps.map { model.offsetLabel(it, negative, positive) }) {
+            updateErgonomics { shift(model.offsetSteps[it]) }
+        }
+        val dpadX = offsetSegment("D-Pad Horizontal Offset (dp)", "Left", "Right") { copy(dpadOffsetXDp = it) }
+        val dpadY = offsetSegment("D-Pad Vertical Offset (dp)", "Up", "Down") { copy(dpadOffsetYDp = it) }
+        val faceX = offsetSegment("A/B Horizontal Offset (dp)", "Left", "Right") { copy(faceOffsetXDp = it) }
+        val faceY = offsetSegment("A/B Vertical Offset (dp)", "Up", "Down") { copy(faceOffsetYDp = it) }
+        caption("Offsets stop at the screen edge, the game picture and neighbouring buttons.")
+        val haptics = TouchHapticStrength.entries
+        val haptic = segment("Touch Haptics", haptics.map { it.label }) {
+            updateErgonomics { copy(hapticStrength = haptics[it]) }
+        }
+        val touchReset = DualDexComponents.secondaryButton(context, "Reset Touch Layout to Defaults") {
+            if (writable) {
+                settingsManager.resetTouchLayoutToDefaults()
+                syncAdaptiveSettings()
+                Toast.makeText(context, "Touch layout defaults restored", Toast.LENGTH_SHORT).show()
+            }
+        }
+        touchReset.contentDescription = "Reset touch layout and edits for all consoles and screen shapes to defaults"
+        touchReset.isEnabled = writable
+        card.addView(touchReset, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = pad
+        })
+
         val shortcuts = CompanionToggleShortcut.entries
         val shortcut = segment("Companion Toggle Shortcut", shortcuts.map(model::shortcutLabel)) {
             settingsManager.companionToggleShortcut = shortcuts[it]
@@ -402,6 +705,17 @@ class SettingsScreenView(
             touch.setSelectedIndex(modes.indexOf(settingsManager.touchOverlayMode))
             scale.setSelectedIndex(model.scaleIndex(settingsManager.touchControlsScale))
             opacity.setSelectedIndex(model.opacityIndex(settingsManager.touchControlsOpacity))
+            val ergonomics = settingsManager.touchErgonomics
+            presetPicker.text = "Touch Layout Preset: ${ergonomics.preset.label} ▾"
+            presetPicker.contentDescription = "Touch layout preset, ${ergonomics.preset.label}"
+            shoulders.setSelectedIndex(if (ergonomics.swapShouldersWithMirror) 0 else 1)
+            diagonal.setSelectedIndex(model.diagonalIndex(ergonomics.diagonalBiasDegrees))
+            deadzone.setSelectedIndex(model.deadzoneIndex(ergonomics.dpadDeadzoneFraction))
+            dpadX.setSelectedIndex(model.offsetIndex(ergonomics.dpadOffsetXDp))
+            dpadY.setSelectedIndex(model.offsetIndex(ergonomics.dpadOffsetYDp))
+            faceX.setSelectedIndex(model.offsetIndex(ergonomics.faceOffsetXDp))
+            faceY.setSelectedIndex(model.offsetIndex(ergonomics.faceOffsetYDp))
+            haptic.setSelectedIndex(haptics.indexOf(ergonomics.hapticStrength))
             shortcut.setSelectedIndex(shortcuts.indexOf(settingsManager.companionToggleShortcut))
             pause.setSelectedIndex(if (settingsManager.isAutoPauseOnModalOverlayEnabled) 0 else 1)
         }
@@ -483,47 +797,38 @@ class SettingsScreenView(
                 setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.standard))
             })
 
-            // Shader Filter
-            val filterLabel = TextView(context).apply {
-                text = "Shader Filter"
-                setTextColor(DualDexTheme.Color.textSecondary)
-                textSize = DualDexTheme.Type.meta
-                setPadding(0, context.dp(DualDexTheme.Spacing.compact), 0, context.dp(DualDexTheme.Spacing.tight))
-            }
-            addView(filterLabel)
-
-            val filters = ShaderFilter.values()
-            val filterNames = filters.map { filter ->
-                when (filter) {
-                    ShaderFilter.NEAREST -> "Nearest"
-                    ShaderFilter.SHARP_BILINEAR -> "Bilinear"
-                    ShaderFilter.LCD_GRID -> "LCD Grid"
-                    ShaderFilter.CRT_SCANLINE -> "Scanlines"
-                }
-            }
-            val curFilter = settingsManager.shaderFilter
-            val initialFilterIdx = filters.indexOf(curFilter).coerceAtLeast(0)
-
-            val shaderDescView = TextView(context).apply {
-                text = "${curFilter.displayName} · ${curFilter.description}"
+            // Shader preset
+            shaderDescView = TextView(context).apply {
                 setTextColor(DualDexTheme.Color.textSecondary)
                 textSize = DualDexTheme.Type.compact
                 setPadding(0, context.dp(DualDexTheme.Spacing.tight), 0, context.dp(DualDexTheme.Spacing.standard))
             }
-
-            val shaderSegment = DualDexComponents.segmentedControl(
-                context = context,
-                items = filterNames,
-                initialIndex = initialFilterIdx,
-                onItemSelected = { idx ->
-                    val chosen = filters[idx]
-                    settingsManager.shaderFilter = chosen
-                    onShaderChanged?.invoke(chosen)
-                    shaderDescView.text = "${chosen.displayName} · ${chosen.description}"
+            shaderPicker = DualDexComponents.secondaryButton(context, "") {
+                val choices = ShaderPreset.choices(consoleShaders = DisplayAudioHost.applyConsoleShader != null)
+                DualDexComponents.showChoicePicker(
+                    this@SettingsScreenView, "Shader Preset", choices, shownShaderPreset(), ShaderPreset::label
+                ) { chosen ->
+                    settingsManager.shaderPreset = chosen
+                    onShaderChanged?.invoke(chosen.filter)
+                    DisplayAudioHost.applyConsoleShader?.invoke(chosen.console)
+                    syncDisplayAndAudio()
                 }
-            )
-            addView(shaderSegment)
+            }
+            addView(shaderPicker, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             addView(shaderDescView)
+
+            dmgPalettePicker = DualDexComponents.secondaryButton(context, "") {
+                DualDexComponents.showChoicePicker(
+                    this@SettingsScreenView, "Game Boy Palette", DmgPalette.entries, settingsManager.dmgPalette, DmgPalette::label
+                ) { chosen ->
+                    settingsManager.dmgPalette = chosen
+                    DisplayAudioHost.applyDmgPalette?.invoke(chosen)
+                    syncDisplayAndAudio()
+                }
+            }
+            addView(dmgPalettePicker, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = context.dp(DualDexTheme.Spacing.standard)
+            })
 
             // Aspect Ratio / Scaling
             val aspectLabel = TextView(context).apply {
@@ -546,12 +851,28 @@ class SettingsScreenView(
                 }
             )
             addView(aspectSegment)
+
+            integerScalingSegment = DualDexComponents.segmentedControl(
+                context = context,
+                items = listOf("Off", "On"),
+                initialIndex = if (settingsManager.isIntegerScalingEnabled) 1 else 0,
+                onItemSelected = { idx ->
+                    settingsManager.isIntegerScalingEnabled = idx == 1
+                    DisplayAudioHost.applyIntegerScaling?.invoke(idx == 1)
+                }
+            )
+            integerScalingRow = captioned("Integer Scaling (whole-number zoom with a border)", integerScalingSegment)
+            addView(integerScalingRow)
         }
         content.addView(displayCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
 
         content.addView(buildAdaptiveCard(), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(DualDexTheme.Spacing.section)
+        })
+
+        content.addView(buildTouchControlsCard(), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
 
@@ -583,6 +904,18 @@ class SettingsScreenView(
                 }
             )
             addView(speedSegment)
+
+            pitchSteadySegment = DualDexComponents.segmentedControl(
+                context = context,
+                items = listOf("Off", "On"),
+                initialIndex = if (settingsManager.isPitchSteadyFastForwardEnabled) 1 else 0,
+                onItemSelected = { idx ->
+                    settingsManager.isPitchSteadyFastForwardEnabled = idx == 1
+                    DisplayAudioHost.applyPitchSteadyAudio?.invoke(idx == 1)
+                }
+            )
+            pitchSteadyRow = captioned("Pitch-Steady Fast-Forward Audio (WSOLA)", pitchSteadySegment)
+            addView(pitchSteadyRow)
 
             addView(TextView(context).apply {
                 text = "Smart Fast-Forward (experimental: menus at 1x, battles stay fast)"
@@ -677,19 +1010,17 @@ class SettingsScreenView(
                     marginEnd = context.dp(DualDexTheme.Spacing.compact)
                 })
                 addView(DualDexComponents.destructiveButton(context, "Close Game") {
-                    val identity = viewModel.activeRomIdentity.value?.takeIf { it.isValid } ?: return@destructiveButton
+                    // Captured once: by the time the worker runs, the same ROM may have been reopened.
+                    val session = viewModel.activeRomSession.value?.takeIf { it.identity.isValid }
+                        ?: return@destructiveButton
                     DualDexComponents.confirm(context, "Close game?",
                         "The cartridge save and a resume state are written, then the game is unloaded. " +
                             "Opening it again resumes where you left off.",
                         "Close",
                         owner = this@SettingsScreenView,
-                        isCurrent = { viewModel.activeRomIdentity.value?.sha256.equals(identity.sha256, ignoreCase = true) }) {
-                        runSessionAction("Game closed", "Close refused: could not write the cartridge save") {
-                            SaveStateManager.getInstance(context).closeGame(
-                                identity,
-                                pauseEmulation = { viewModel.stopPolling(); viewModel.pauseEmulation() },
-                                resumeEmulation = { viewModel.resumeEmulation(); viewModel.startPolling(100L) }
-                            ).also { ok -> if (ok) post { viewModel.clearRomSession() } }
+                        isCurrent = { viewModel.activeRomSession.value == session }) {
+                        runSessionAction("Game closed", "Close refused: the save could not be written or another game was opened") {
+                            viewModel.closeGame(SaveStateManager.getInstance(context), session)
                         }
                     }
                 }, LayoutParams(0, context.dp(DualDexTheme.Spacing.touchTarget), 1f))
@@ -755,6 +1086,10 @@ class SettingsScreenView(
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
 
+        content.addView(buildAndroidBackupCard(), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            bottomMargin = context.dp(DualDexTheme.Spacing.section)
+        })
+
         // 5. Preferences & Experimental Section
         val preferencesCard = DualDexComponents.surfaceCard(context, elevated = false).apply {
             addView(DualDexComponents.sectionTitle(context, "Preferences"))
@@ -797,6 +1132,18 @@ class SettingsScreenView(
                 items = listOf("Off", "On"),
                 initialIndex = if (settingsManager.isGameStatusBarEnabled) 1 else 0,
                 onItemSelected = { idx -> settingsManager.isGameStatusBarEnabled = idx == 1 }
+            ))
+            addView(TextView(context).apply {
+                text = "Reduce Motion (Android's \"Remove animations\" also applies)"
+                setTextColor(DualDexTheme.Color.textSecondary)
+                textSize = DualDexTheme.Type.meta
+                setPadding(0, context.dp(DualDexTheme.Spacing.standard), 0, context.dp(DualDexTheme.Spacing.tight))
+            })
+            addView(DualDexComponents.segmentedControl(
+                context = context,
+                items = listOf("Off", "On"),
+                initialIndex = if (settingsManager.isReduceMotionEnabled) 1 else 0,
+                onItemSelected = { idx -> settingsManager.isReduceMotionEnabled = idx == 1 }
             ))
 
             // Battle move tiles: optional damage % and effectiveness lines
@@ -872,6 +1219,13 @@ class SettingsScreenView(
         content.addView(preferencesCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = context.dp(DualDexTheme.Spacing.section)
         })
+
+        content.addView(
+            CommunityManifestsView(context, viewModel),
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = context.dp(DualDexTheme.Spacing.section)
+            }
+        )
 
         // 6. Controls Reference Section
         val controlsCard = DualDexComponents.surfaceCard(context, elevated = false).apply {

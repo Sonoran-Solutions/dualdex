@@ -5,23 +5,31 @@
 # One command vocabulary shared by humans, Antigravity, agents, and GitHub
 # Actions. Run from the repo root:
 #
-#   ./ci.sh test     # native reader + native memory safety + memory fixture replay +
+#   ./ci.sh test     # community manifest validator tests +
+#                    # native reader + native memory safety + memory fixture replay +
 #                    # ROM-evidence tooling +
+#                    # native fuzz corpus + accessibility invariants +
 #                    # H&S tracker selftests +
 #                    # QuickJS calculator suite + H&S differential damage oracle
 #                    # (committed corpus, ROM-free) + data-pack generator tests
 #                    # + Unbound host damage oracle integrity and JS parity (ROM-free)
 #                    # + Unbound species-table integrity (ROM-free)
-#                    # + H&S census source-reader tests + Kotlin unit tests
+#                    # + H&S census source-reader tests + module boundary checks
+#                    # + Kotlin unit tests for all four modules
 #                    # (which include the committed issue #84 census artifact check)
-#   ./ci.sh fixture-test # gamedata config generator check/tests + ROM-free production replay
+#   ./ci.sh fixture-test # gamedata generator check/tests, app profile cross-check, state dumps + ROM-free production replay
 #                    # + isolated ROWE raw decoder + identity adapter
 #   ./ci.sh rowe-test # host-only raw decoder + identity adapter synthetic tests
 #   ./ci.sh rowe-sanitize # same focused suite with ASan + UBSan (compiler required)
+#   ./ci.sh sanitize-all # all 18 ROM-free native suites (readers, memory safety, RetroAchievements
+#                    # bridge, calculator goldens + damage oracle, tracker selftests, fuzz corpus)
+#                    # under ASan + UBSan + LeakSanitizer; not part of `test`
+#   ./ci.sh a11y-check # static accessibility invariants of the companion UI + checker tests
 #   ./ci.sh coverage-test # focused H&S debug coverage tests + structural release proof
-#   ./ci.sh build    # assemble the debug APK
+#   ./ci.sh champions-build # assemble the Play-clean DualDex Champions debug APK and verify it
+#   ./ci.sh build    # assemble and verify the debug APKs (DualDex + DualDex Champions)
 #   ./ci.sh all      # test then build (default)
-#   ./ci.sh release  # assemble the production-signed release APK (requires
+#   ./ci.sh release  # assemble the production-signed DualDex release APK (requires
 #                    # external signing credentials; fails closed if missing)
 #
 # The contract is deterministic, non-interactive, and fail-closed: every
@@ -49,13 +57,14 @@ find_cc() {
 # closed, so a stale or wrong submodule checkout cannot corrupt the build.
 init_submodules() {
   echo "== verifying native/quickjs submodule =="
-  if ! git submodule update --init --recursive; then
+  local expected actual
+  expected="$(git rev-parse "HEAD:native/quickjs" 2>/dev/null || true)"
+  actual="$(git -C native/quickjs rev-parse HEAD 2>/dev/null || true)"
+  if [ "$expected" != "$actual" ] && ! git submodule update --init --recursive; then
     echo "error: failed to initialize/update the native/quickjs submodule (required to build)" >&2
     return 1
   fi
 
-  local expected actual
-  expected="$(git rev-parse "HEAD:native/quickjs" 2>/dev/null || true)"
   actual="$(git -C native/quickjs rev-parse HEAD 2>/dev/null || true)"
   if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
     echo "error: native/quickjs is not at the superproject-recorded commit (expected ${expected:-unset}, got ${actual:-unset})" >&2
@@ -67,10 +76,11 @@ init_submodules() {
 # Host-only snapshots through the production memory map and readers. No emulator,
 # ROM, upstream checkout, Android SDK, or QuickJS required for the focused target.
 fixture_test() {
-  # The reader's GameMemoryConfig initializers are generated from gamedata/gen3/*.json; the
-  # committed header must match byte-for-byte before it is compiled into the replay below.
-  echo "== gamedata/gen3 configs: generated header is current + generator tests =="
+  # The reader's memory configs, record layouts and text tables are generated from gamedata/; the
+  # committed headers must match byte-for-byte before they are compiled into the replay below.
+  echo "== gamedata: generated headers are current + app profile cross-check + tests =="
   python3 tools/gamedata/generate_gamedata.py --check
+  python3 tools/ci/check_profiles_schema.py
   python3 -m unittest discover -s tools/gamedata -p 'test_*.py' -v
   echo "== ROM-free native memory fixture replay =="
   local cc
@@ -90,6 +100,17 @@ fixture_test() {
     native/tests/test_memory_fixture.c \
     -o native/build/test_memory_fixture
   ./native/build/test_memory_fixture
+  echo "== JSON state dumps replayed through the production decoder (gamedata/fixtures) =="
+  "$cc" -O2 -std=c11 -Wall -Wextra -Werror \
+    -I native/include -I native/tests \
+    native/src/pokemon_reader.c \
+    native/src/rowe_raw_decoder.c \
+    native/src/pokemon_text.c \
+    native/src/gba_memory_map.c \
+    native/tests/memory_fixture.c \
+    native/tests/state_dump_replay.c \
+    -o native/build/state_dump_replay
+  python3 tools/gamedata/state_dump.py --check
   rowe_raw_test
 }
 
@@ -145,6 +166,16 @@ native_test() {
     native/tests/test_gb_gbc_readers.c \
     -o native/build/test_gb_gbc_readers
   ./native/build/test_gb_gbc_readers
+  echo "== NDS Gen 4 / Gen 5 reader tests (synthetic main RAM, ROM-free) =="
+  "$cc" -O2 -std=c11 -Wall -Wextra -Werror \
+    -I native/include \
+    native/src/nds_crypto.c \
+    native/src/nds_gen4_reader.c \
+    native/src/nds_gen5_reader.c \
+    native/src/nds_wire.c \
+    native/tests/test_nds_readers.c \
+    -o native/build/test_nds_readers
+  ./native/build/test_nds_readers
   echo "== libretro core options + MBC3 RTC save tests (ROM-free) =="
   "$cc" -O2 -std=c11 -Wall -Wextra -Werror \
     -I native/include \
@@ -170,6 +201,16 @@ native_test() {
     -ldl -lpthread \
     -o native/build/test_native_memory_safety
   ./native/build/test_native_memory_safety
+  echo "== native reader fuzz corpus (fixed seeds, ROM-free) =="
+  "$cc" -O2 -std=c11 -Wall -Wextra -Werror \
+    -I native/include \
+    native/src/pokemon_reader.c \
+    native/src/rowe_raw_decoder.c \
+    native/src/pokemon_text.c \
+    native/src/gba_memory_map.c \
+    native/tests/test_native_fuzz_corpus.c \
+    -o native/build/test_native_fuzz_corpus
+  ./native/build/test_native_fuzz_corpus reader
   echo "== RetroAchievements native bridge tests (rcheevos, ROM-free) =="
   mkdir -p native/build/ra_objs
   (
@@ -289,14 +330,21 @@ hns_generator_test() {
   echo "== calculator beta freeze: frozen evidence inventory hashes =="
   python3 tools/hns-move-mechanics/check_calculator_beta_freeze.py
   (cd tools/hns-move-mechanics && python3 -m unittest test_calculator_beta_freeze_check -v)
+  echo "== H&S attacker-role strike stability contract =="
+  python3 tools/hns-move-mechanics/generate_hns_strike_role_stability.py --check
+  (cd tools/hns-move-mechanics && python3 -m unittest test_generate_hns_strike_role_stability -v)
+  python3 tools/hns-move-mechanics/generate_hns_strike_hold_effect_stability.py --check
+  (cd tools/hns-move-mechanics && python3 -m unittest test_generate_hns_strike_hold_effect_stability -v)
   echo "== H&S fixed-point accumulator tests =="
   node tools/calc-bundler/test_fixed_point.js
+  echo "== calculator response contract and H&S operand bounds (shipped bundle) =="
+  node tools/calc-bundler/test_damage_contract.js
   echo "== Expansion Tier-B UQ4.12 calculator tests =="
   node tools/calc-bundler/test_expansion_tierb.js
   echo "== H&S runtime-layout and release-phase evidence tests =="
   (cd tools/hns-layout && python3 -m unittest test_hns_live_layout -v)
   echo "== H&S data-pack generator tests =="
-  (cd tools/hns-data-pack && python3 -m unittest test_generate_hns_data_pack -v)
+  (cd tools/hns-data-pack && python3 -m unittest test_generate_hns_data_pack test_generate_hns_evolutions -v)
   echo "== H&S type-system generator tests =="
   (cd tools/hns-type-system && python3 -m unittest test_generate_hns_type_system -v)
   echo "== H&S item-catalogue generator tests =="
@@ -358,6 +406,7 @@ find_hns_cpp() {
 #
 # Sources, defines, and link libraries mirror app/src/main/cpp/CMakeLists.txt so
 # host and Android compile the same engine from the same pinned dependency.
+calc_suites=(test_js_calc test_js_calc_gen12 test_js_calc_gen45 test_js_calc_modern test_js_calc_all_rulesets)
 calc_test() {
   echo "== QuickJS damage calculator suite (host) =="
   local cc
@@ -372,11 +421,32 @@ calc_test() {
   # therefore run `./ci.sh test` without `./ci.sh build` as a setup step.
   init_submodules
 
+  # Compile the production engine once for all five host binaries.
   mkdir -p native/build
+  local flags=(-O2 -std=c11 -Wall -Wextra -D_GNU_SOURCE -DCONFIG_VERSION='"2024-01-13"'
+               -DCONFIG_BIGNUM -fno-strict-aliasing -I native/include -I native/quickjs)
+  local objects=() src obj suite
+  for src in native/quickjs/{quickjs,libregexp,libunicode,dtoa}.c native/src/js_calc_engine.c; do
+    obj="native/build/${src##*/}.o"
+    "$cc" "${flags[@]}" -c "$src" -o "$obj"
+    objects+=("$obj")
+  done
+
+  for suite in "${calc_suites[@]}"; do
+    echo "== QuickJS $suite (host) =="
+    "$cc" "${flags[@]}" "native/tests/$suite.c" "${objects[@]}" -lm -ldl -lpthread -o "native/build/$suite"
+    "./native/build/$suite"
+  done
+  node tools/calc-bundler/test_gen12_calc.js
+  node tools/calc-bundler/test_gen45_calc.js
+  node tools/calc-bundler/test_champions_and_gen69.js
+
+  echo "== QuickJS calculator fuzz corpus (fixed seeds) =="
   "$cc" -O2 -std=c11 \
     -D_GNU_SOURCE \
     -DCONFIG_VERSION='"2024-01-13"' \
     -DCONFIG_BIGNUM \
+    -DDUALDEX_FUZZ_JS \
     -fno-strict-aliasing \
     -I native/include \
     -I native/quickjs \
@@ -385,31 +455,134 @@ calc_test() {
     native/quickjs/libunicode.c \
     native/quickjs/dtoa.c \
     native/src/js_calc_engine.c \
-    native/tests/test_js_calc.c \
+    native/src/pokemon_reader.c \
+    native/src/rowe_raw_decoder.c \
+    native/src/pokemon_text.c \
+    native/src/gba_memory_map.c \
+    native/tests/test_native_fuzz_corpus.c \
     -lm -ldl -lpthread \
-    -o native/build/test_js_calc
-  ./native/build/test_js_calc
+    -o native/build/test_native_fuzz_corpus_js
+  ./native/build/test_native_fuzz_corpus_js js
+}
 
-  # Gen 1-2 cartridge Stat Exp goldens (gen12_calc_bundle.js) and the multi-ruleset
-  # engine API, against the same engine, QuickJS sources and defines.
-  echo "== QuickJS Gen 1-2 calculator + multi-ruleset suite (host) =="
-  "$cc" -O2 -std=c11 -Wall -Wextra \
-    -D_GNU_SOURCE \
-    -DCONFIG_VERSION='"2024-01-13"' \
-    -DCONFIG_BIGNUM \
-    -fno-strict-aliasing \
-    -I native/include \
-    -I native/quickjs \
-    native/quickjs/quickjs.c \
-    native/quickjs/libregexp.c \
-    native/quickjs/libunicode.c \
-    native/quickjs/dtoa.c \
-    native/src/js_calc_engine.c \
-    native/tests/test_js_calc_gen12.c \
-    -lm -ldl -lpthread \
-    -o native/build/test_js_calc_gen12
-  ./native/build/test_js_calc_gen12
-  node tools/calc-bundler/test_gen12_calc.js
+# Every ROM-free native suite that `test` runs (reader, GB/GBC, memory safety, RetroAchievements
+# bridge, calculator goldens, damage oracle, runtime tracker selftests) plus the fuzz corpus with the
+# real QuickJS engine, under AddressSanitizer, UndefinedBehaviorSanitizer and LeakSanitizer. Nothing
+# is suppressed and the first report aborts. Objects are compiled once and shared; builds and suites
+# run in parallel, at most one per CPU, and each suite's log is printed whole.
+sanitize_all() {
+  echo "== native suites + fuzz corpus under ASan/UBSan/LSan =="
+  local cc
+  cc="$(find_cc)"
+  if [ -z "$cc" ]; then
+    echo "error: no host C compiler (gcc or clang) found; the sanitizer gate is required" >&2
+    return 1
+  fi
+  init_submodules
+
+  local out=native/build/sanitize
+  local san=(-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all)
+  local own=("${san[@]}" -std=c11 -D_GNU_SOURCE -Wall -Wextra -I native/include -I native/tests)
+  local js=(-DCONFIG_VERSION='"2024-01-13"' -DCONFIG_BIGNUM -fno-strict-aliasing)
+  local rc=(-DRC_CLIENT_SUPPORTS_HASH -I native/rcheevos/include)
+  rm -rf "$out"
+  mkdir -p "$out/rcheevos"
+
+  local pids=() pid src limit
+  limit="${JOBS:-$(nproc)}"
+  [[ "$limit" =~ ^[1-9][0-9]*$ ]] || { echo "invalid JOBS: $limit" >&2; return 1; }
+  sanitize_spawn() {
+    while [ "$(jobs -rp | wc -l)" -ge "$limit" ]; do wait -n || true; done # Status is read below.
+    "$@" & pids+=("$!")
+  }
+  for src in quickjs libregexp libunicode dtoa; do
+    sanitize_spawn "$cc" "${san[@]}" -std=c11 -D_GNU_SOURCE "${js[@]}" -w -I native/quickjs \
+      -c "native/quickjs/$src.c" -o "$out/$src.o"
+  done
+  for src in native/rcheevos/src/*.c native/rcheevos/src/{rapi,rcheevos,rhash}/*.c; do
+    sanitize_spawn "$cc" "${san[@]}" -std=c11 -D_GNU_SOURCE "${rc[@]}" -w \
+      -c "$src" -o "$out/rcheevos/$(basename "$src" .c).o"
+  done
+  local nds=(nds_crypto nds_gen4_reader nds_gen5_reader nds_wire)
+  for src in pokemon_reader rowe_raw_decoder pokemon_text gba_memory_map "${nds[@]}" gb_gen1_reader \
+      gbc_gen2_reader libretro_core_options libretro_rtc libretro_host; do
+    sanitize_spawn "$cc" "${own[@]}" -Werror -c "native/src/$src.c" -o "$out/$src.o"
+  done
+  sanitize_spawn "$cc" "${own[@]}" "${rc[@]}" -Werror -c native/src/ra_bridge.c -o "$out/ra_bridge.o"
+  sanitize_spawn "$cc" "${own[@]}" "${js[@]}" -isystem native/quickjs \
+    -c native/src/js_calc_engine.c -o "$out/js_calc_engine.o"
+  for src in memory_fixture rowe_identity_adapter test_pokemon_reader test_memory_fixture \
+      test_rowe_raw_decoder test_rowe_identity_adapter test_native_memory_safety \
+      test_gb_gbc_readers test_nds_readers state_dump_replay test_core_options_rtc test_ra_bridge "${calc_suites[@]}" \
+      test_hns_damage_oracle test_native_fuzz_corpus; do
+    sanitize_spawn "$cc" "${own[@]}" "${rc[@]}" -DDUALDEX_FUZZ_JS -DDUALDEX_WRAP_MALLOC \
+      -c "native/tests/$src.c" -o "$out/$src.o"
+  done
+  sanitize_spawn "$cc" "${own[@]}" -c tools/hns-runtime-probe/runtime_battle_probe.c \
+    -o "$out/runtime_battle_probe.o"
+  local failed=0
+  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+  if [ "$failed" -ne 0 ]; then
+    echo "error: a sanitizer build step failed" >&2
+    return 1
+  fi
+
+  local reader=(pokemon_reader rowe_raw_decoder pokemon_text gba_memory_map)
+  local host=(libretro_core_options libretro_rtc libretro_host)
+  local engine=(js_calc_engine quickjs libregexp libunicode dtoa)
+  local rcheevos=()
+  for src in "$out"/rcheevos/*.o; do rcheevos+=("rcheevos/$(basename "$src" .o)"); done
+  local suites=()
+  pids=()
+  sanitize_run() { # name, then the program arguments, `--` and the objects it links besides its own
+    local name="$1" object arguments=() objects=() link=(-lm -ldl -lpthread)
+    [ "$name" != test_ra_bridge ] || link+=(-Wl,--wrap=malloc) # Its allocation failure injection.
+    shift
+    while [ "$1" != "--" ]; do arguments+=("$1"); shift; done
+    shift
+    for object in "$name" "$@"; do objects+=("$out/$object.o"); done
+    "$cc" "${san[@]}" "${objects[@]}" "${link[@]}" -o "$out/$name" || return 1
+    export ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=print_stacktrace=1
+    if [ "$name" = state_dump_replay ]; then
+      python3 tools/gamedata/state_dump.py --check --replay "$out/$name"
+    else
+      "./$out/$name" "${arguments[@]}"
+    fi
+  }
+  sanitize_suite() {
+    suites+=("$1")
+    sanitize_spawn sanitize_run "$@" >"$out/$1.log" 2>&1
+  }
+  local suite
+  for suite in "${calc_suites[@]}"; do
+    sanitize_suite "$suite" -- "${engine[@]}"
+  done
+  sanitize_suite test_hns_damage_oracle -- "${engine[@]}"
+  sanitize_suite test_native_fuzz_corpus -- "${reader[@]}" "${engine[@]}"
+  sanitize_suite test_pokemon_reader -- "${reader[@]}"
+  sanitize_suite test_memory_fixture -- "${reader[@]}" memory_fixture
+  sanitize_suite state_dump_replay -- "${reader[@]}" memory_fixture
+  sanitize_suite test_nds_readers -- "${nds[@]}"
+  sanitize_suite test_rowe_raw_decoder -- "${reader[@]}" memory_fixture
+  sanitize_suite test_rowe_identity_adapter -- rowe_raw_decoder rowe_identity_adapter
+  sanitize_suite test_native_memory_safety -- "${reader[@]}" "${host[@]}"
+  sanitize_suite test_gb_gbc_readers -- gb_gen1_reader gbc_gen2_reader
+  sanitize_suite test_core_options_rtc -- libretro_core_options libretro_rtc
+  sanitize_suite test_ra_bridge -- gba_memory_map ra_bridge "${rcheevos[@]}"
+  sanitize_suite runtime_battle_probe --selftest -- "${reader[@]}" "${host[@]}"
+  local i status
+  for i in "${!suites[@]}"; do
+    status=0
+    wait "${pids[$i]}" || status=$?
+    echo "-- ${suites[$i]}"
+    cat "$out/${suites[$i]}.log"
+    if [ "$status" -ne 0 ]; then
+      echo "error: ${suites[$i]} failed under sanitizers (exit $status)" >&2
+      failed=1
+    fi
+  done
+  [ "$failed" -eq 0 ] || return 1
+  echo "== sanitize-all: ${#suites[@]} suites clean =="
 }
 
 # H&S 2.0.5 differential damage oracle (issue #90). ROM-free and upstream-free: the committed golden
@@ -428,6 +601,10 @@ hns_damage_oracle_test() {
   (cd tools/hns-damage-oracle && python3 -m unittest test_rapid_spin_evidence_check -v)
   python3 tools/hns-damage-oracle/post_beta_evidence.py check
   (cd tools/hns-damage-oracle && python3 -m unittest test_post_beta_evidence -v)
+  python3 tools/hns-damage-oracle/fixed_damage_evidence.py check
+  (cd tools/hns-damage-oracle && python3 -m unittest test_fixed_damage_evidence -v)
+  python3 tools/hns-damage-oracle/move_power_evidence.py check
+  (cd tools/hns-damage-oracle && python3 -m unittest test_move_power_evidence -v)
   echo "== H&S differential damage oracle: shipped calculator vs pinned engine =="
   local cc
   cc="$(find_cc)"
@@ -482,7 +659,9 @@ gradle_test() {
       ;;
     *) echo "error: DUALDEX_CENSUS_FULL must be true or false" >&2; return 2 ;;
   esac
-  ./gradlew testDebugUnitTest "${census_args[@]}"
+  # :core-domain is a plain JVM module, so its test task is `test`, not `testDebugUnitTest`.
+  ./gradlew :core-domain:test :core-calc:testDebugUnitTest :app-champions:testDebugUnitTest \
+    :app:testDebugUnitTest "${census_args[@]}"
   if [[ "${DUALDEX_CENSUS_GENERATE:-false}" == "true" ]]; then
     python3 tools/hns-calc-census/report_fixed_two_coverage.py
     python3 tools/hns-calc-census/report_variable_multi_hit_coverage.py
@@ -605,6 +784,12 @@ source_check() {
     --check tools/hns-runtime-probe/evidence/hns-cross-region-inventory.json \
     --check-embedded tools/hns-runtime-probe/evidence/location-runtime-evidence.json
 
+  # 1c. The analyzer's metatile/warp model must match the pinned engine sources. The self-contained
+  #     `test` target skips BehaviourModelTest for lack of a checkout, so this is where it runs. It
+  #     fails rather than skips when HNS_UPSTREAM_DIR (exported above) is unusable.
+  HNS_UPSTREAM_DIR="$upstream" python3 -m unittest discover \
+    -s tools/hns-map-data -p 'test_hns_route.py' -t tools/hns-map-data -v
+
   # 2. The committed Kotlin data pack (species, moves, AND the ability catalogue
   #    with its per-species slot declarations) must regenerate byte-for-byte from
   #    the pinned source. This is the check that actually compares the committed
@@ -703,6 +888,16 @@ source_check() {
   python3 tools/hns-items/generate_hns_species_mechanics.py \
     --upstream-dir "$upstream" --cpp-bin "$cpp_bin" --check
 
+  # Fling powers, Natural Gift powers/types and type-changing item operands.
+  echo "== item-move operand verification (pinned upstream) =="
+  python3 tools/hns-calc-census/generate_hns_item_move_operands.py \
+    --upstream-dir "$upstream" --cpp-bin "$cpp_bin" --check
+
+  # The Evolution Readiness Advisor's H&S rules come from the same preprocessed gSpeciesInfo.
+  echo "== H&S evolution table verification (pinned upstream) =="
+  python3 tools/hns-data-pack/generate_hns_evolutions.py \
+    --upstream-dir "$upstream" --cpp-bin "$cpp_bin" --check
+
   # 1f. The move-effect / ordinary-move map must regenerate byte-for-byte from the
   #     pinned source. This is the source-check for the move-mechanics capability
   #     gate (Gap C4a). It parses the raw designated initializers, so it needs no
@@ -720,6 +915,10 @@ source_check() {
   python3 tools/hns-move-mechanics/test_semi_invulnerable_preview_contract.py --upstream-dir "$upstream"
   python3 tools/hns-move-mechanics/test_belch_contract.py --upstream-dir "$upstream"
   python3 tools/hns-move-mechanics/test_rapid_spin_contract.py --upstream-dir "$upstream"
+  python3 tools/hns-move-mechanics/generate_hns_strike_role_stability.py --upstream-dir "$upstream" --check
+  python3 tools/hns-move-mechanics/generate_hns_strike_hold_effect_stability.py --upstream-dir "$upstream" --check
+  python3 tools/hns-damage-oracle/fixed_damage_evidence.py check --upstream-dir "$upstream"
+  python3 tools/hns-damage-oracle/move_power_evidence.py check --upstream-dir "$upstream"
 
   # Reviewed per-hold-effect item capability decisions must cover the exact pinned item domain,
   # every pinned HOLD_EFFECT_* reference and every literal item-identity read; the generated
@@ -795,13 +994,18 @@ source_check() {
   #    and must fail (not skip) if it is missing or wrong. The issue #84 census runs here too:
   #    it derives the census from the (now re-verified) inventory and fails when the committed
   #    `tools/hns-calc-census/census.json.gz` or `docs/HNS_CALC_CENSUS.md` is stale.
-  ./gradlew testDebugUnitTest -Pdualdex.hns.upstreamCheck=true
+  ./gradlew :app:testDebugUnitTest -Pdualdex.hns.upstreamCheck=true
 }
 
 native_core_packaging_check() {
   echo "== mGBA native core packaging guard =="
   python3 tools/ci/check_native_core_packaging.py
   python3 -m unittest discover -s tools/ci -p 'test_check_native_core_packaging.py' -v
+}
+
+community_manifest_check() {
+  echo "== community manifest validator tests =="
+  python3 tools/ci/test_validate_community_manifest.py -v
 }
 
 proguard_jni_check() {
@@ -811,19 +1015,45 @@ proguard_jni_check() {
   python3 tools/ci/test_check_apk_assets_audit.py -v
 }
 
+a11y_check() {
+  echo "== companion UI accessibility invariants =="
+  python3 tools/ci/check_a11y_invariants.py
+  python3 -m unittest discover -s tools/ci -p 'test_check_a11y_invariants.py' -v
+}
+
+# Module boundaries of docs/PACKAGING_SPLIT_PREP.md: :core-domain stays Android-free and
+# :app-champions stays Play-clean. Source-level only; champions_build also verifies the APK.
+module_split_check() {
+  echo "== module split guards: pure core-domain, Play-clean app-champions =="
+  python3 tools/ci/check_core_domain_pure.py
+  python3 tools/ci/test_check_core_domain_pure.py -v
+  python3 tools/ci/check_champions_play_clean.py
+  python3 tools/ci/test_check_champions_play_clean.py -v
+}
+
+champions_build() {
+  echo "== gradle :app-champions:assembleDebug =="
+  local apk=app-champions/build/outputs/apk/debug/app-champions-debug.apk
+  init_submodules
+  ./gradlew :app-champions:assembleDebug
+  python3 tools/ci/check_champions_play_clean.py --apk "$apk"
+  python3 tools/ci/check_apk_assets_audit.py --apk "$apk"
+}
+
 gradle_build() {
   native_core_packaging_check
   echo "== gradle assembleDebug =="
   init_submodules
-  ./gradlew assembleDebug
+  ./gradlew :app:assembleDebug
   python3 tools/ci/check_native_core_packaging.py --apk app/build/outputs/apk/debug/app-debug.apk
   python3 tools/ci/check_apk_assets_audit.py --apk app/build/outputs/apk/debug/app-debug.apk
+  champions_build
 }
 
 gradle_release() {
   echo "== gradle assembleRelease (production signing required) =="
   init_submodules
-  ./gradlew assembleRelease
+  ./gradlew :app:assembleRelease
 }
 
 # Dispatch only when ci.sh is executed. When it is sourced as a library (e.g.
@@ -831,15 +1061,18 @@ gradle_release() {
 # regen_upstream_headers directly), the command vocabulary must not run.
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 case "${1:-all}" in
-  test)         native_core_packaging_check; proguard_jni_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test ;;
-  coverage-test) python3 tools/ci/check_hns_coverage_release.py; ./gradlew testDebugUnitTest --tests "com.dualdex.coverage.HnsCoverageTest" --tests "com.dualdex.battle.BattleConsoleTest.battleCoverage*" ;;
+  test)         native_core_packaging_check; proguard_jni_check; community_manifest_check; a11y_check; module_split_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test ;;
+  coverage-test) python3 tools/ci/check_hns_coverage_release.py; ./gradlew :app:testDebugUnitTest --tests "com.dualdex.coverage.HnsCoverageTest" --tests "com.dualdex.battle.BattleConsoleTest.battleCoverage*" ;;
   fixture-test) fixture_test ;;
   rowe-test)    rowe_raw_test ;;
   rowe-sanitize) rowe_raw_test -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all ;;
+  sanitize-all) sanitize_all ;;
+  a11y-check)   a11y_check ;;
   source-check) source_check ;;
+  champions-build) module_split_check; champions_build ;;
   build)        gradle_build ;;
-  all)          native_core_packaging_check; proguard_jni_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test; gradle_build ;;
+  all)          native_core_packaging_check; proguard_jni_check; community_manifest_check; a11y_check; module_split_check; native_test; fixture_test; tracker_selftest; calc_test; hns_damage_oracle_test; unbound_damage_oracle_test; calc_goldens_check; hns_map_data_check; unbound_data_pack_check; hns_generator_test; gradle_test; gradle_build ;;
   release)      gradle_release ;;
-  *)            echo "usage: $0 [test|fixture-test|rowe-test|rowe-sanitize|coverage-test|source-check|build|all|release]" >&2; exit 2 ;;
+  *)            echo "usage: $0 [test|fixture-test|rowe-test|rowe-sanitize|sanitize-all|a11y-check|coverage-test|source-check|champions-build|build|all|release]" >&2; exit 2 ;;
 esac
 fi

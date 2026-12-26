@@ -19,6 +19,12 @@ enum class RomCompatibilityStatus {
      */
     RECOGNIZED_UNVERIFIED,
 
+    /**
+     * Matched an enabled community manifest, even by exact SHA-256. The ceiling for user-imported
+     * metadata: emulation plus manual companion reference, never live memory.
+     */
+    COMMUNITY_UNVERIFIED,
+
     /** No trustworthy supported profile/version. Emulation only. */
     UNSUPPORTED
 }
@@ -44,6 +50,8 @@ data class RomCompatibility(
      * Name of the vanilla profile whose base game an expanded (non-retail-size) hack was recognized
      * as, when no profile was selected. Only for keeping the session title, and so the legacy save
      * key, what it was before such ROMs stopped being presented as vanilla; never a trust source.
+     * For a community match it is the name built-in detection alone would have used, so installing
+     * or removing a manifest never moves a game to another legacy save key.
      */
     val baseGameProfileName: String? = null
 ) {
@@ -58,6 +66,7 @@ data class RomCompatibility(
      */
     val mayReadLiveMemory: Boolean
         get() = status == RomCompatibilityStatus.VERIFIED &&
+            !profile.isCommunityManifest &&
             profile.isVerified &&
             profile.memoryLayoutVerified
 
@@ -91,6 +100,23 @@ data class RomCompatibility(
             baseGameProfileName = baseGameProfileName
         )
 
+        /** [builtIn] is what bundled profiles alone made of the same ROM; it only keeps the save title. */
+        fun communityUnverified(
+            profile: RomHackProfile,
+            sha256: String,
+            matchMethod: ProfileMatchMethod,
+            builtIn: RomCompatibility
+        ): RomCompatibility = RomCompatibility(
+            status = RomCompatibilityStatus.COMMUNITY_UNVERIFIED,
+            profile = profile,
+            detectedProfile = profile,
+            matchMethod = matchMethod,
+            sha256 = sha256,
+            reason = "Matched community manifest ${profile.communityManifest?.manifestId} by $matchMethod; " +
+                "community profiles are manual companion only",
+            baseGameProfileName = builtIn.baseGameProfileName ?: builtIn.profile.name
+        )
+
         fun unsupported(
             sha256: String,
             matchMethod: ProfileMatchMethod = ProfileMatchMethod.DEFAULT_FALLBACK,
@@ -118,10 +144,21 @@ object RomCompatibilityMessages {
 
     const val RECOGNIZED_UNVERIFIED_BADGE: String = "Unverified version"
 
+    const val COMMUNITY_UNVERIFIED_BADGE: String = "Community · Manual companion only"
+
+    /** Pinned in the context strip, where [COMMUNITY_UNVERIFIED_BADGE] would not fit. */
+    const val COMMUNITY_UNVERIFIED_STRIP_BADGE: String = "UNVERIFIED · COMMUNITY"
+
+    /** Opens the load notification, before any name. */
+    const val COMMUNITY_UNVERIFIED_LOADED: String = "Loaded (Community unverified · no RAM read)"
+
     const val UNSUPPORTED_BADGE: String = "Unsupported ROM"
 
     const val RECOGNIZED_UNVERIFIED_DETAIL: String =
         "ROM recognized, but this exact version has not been verified. Live companion data is disabled."
+
+    const val COMMUNITY_UNVERIFIED_DETAIL: String =
+        "Matched a community profile you imported. It supplies reference notes only; live companion data is disabled."
 
     const val UNSUPPORTED_DETAIL: String =
         "This ROM can be played normally, but live companion features are unavailable."
@@ -130,10 +167,23 @@ object RomCompatibilityMessages {
     fun profileLabel(profile: RomHackProfile, status: RomCompatibilityStatus): String =
         if (profile.id == RomHackProfile.UNSUPPORTED.id) badge(status) else profile.name
 
+    /**
+     * The notification for a ROM that just loaded. A community profile's name is its author's text and
+     * could claim to be verified, so it is never shown here: only DualDex's own disclosure, followed by
+     * [romTitle], the name the player opened the game by.
+     */
+    fun loadedMessage(profile: RomHackProfile, status: RomCompatibilityStatus, romTitle: String?): String = when {
+        profile.isCommunityManifest || status == RomCompatibilityStatus.COMMUNITY_UNVERIFIED ->
+            COMMUNITY_UNVERIFIED_LOADED + romTitle?.trim()?.takeIf { it.isNotEmpty() }?.let { ": $it" }.orEmpty()
+        profile.id == RomHackProfile.UNSUPPORTED.id -> "Loaded: ${profileLabel(profile, status)}"
+        else -> "Loaded: ${profileLabel(profile, status)} (${profile.engine})"
+    }
+
     /** Short, single-line reason shown in a compact status surface. */
     fun badge(status: RomCompatibilityStatus): String = when (status) {
         RomCompatibilityStatus.VERIFIED -> VERIFIED_BADGE
         RomCompatibilityStatus.RECOGNIZED_UNVERIFIED -> RECOGNIZED_UNVERIFIED_BADGE
+        RomCompatibilityStatus.COMMUNITY_UNVERIFIED -> COMMUNITY_UNVERIFIED_BADGE
         RomCompatibilityStatus.UNSUPPORTED -> UNSUPPORTED_BADGE
     }
 
@@ -141,6 +191,7 @@ object RomCompatibilityMessages {
     fun detail(status: RomCompatibilityStatus): String = when (status) {
         RomCompatibilityStatus.VERIFIED -> ""
         RomCompatibilityStatus.RECOGNIZED_UNVERIFIED -> RECOGNIZED_UNVERIFIED_DETAIL
+        RomCompatibilityStatus.COMMUNITY_UNVERIFIED -> COMMUNITY_UNVERIFIED_DETAIL
         RomCompatibilityStatus.UNSUPPORTED -> UNSUPPORTED_DETAIL
     }
 }

@@ -8,7 +8,7 @@ Thank you for your interest in contributing to **DualDex**! This document provid
 
 ### Prerequisites
 - **Android SDK & NDK**:
-  - `Android SDK Platform 34` (`android-34`)
+  - `Android SDK Platform 36` (`android-36`)
   - `Android NDK r27` (`27.2.12479018`)
   - `CMake 3.22.1`
 - **JDK**: OpenJDK 17
@@ -25,7 +25,7 @@ cd dualdex
 # (real host execution of the shipped bundle) + Kotlin unit tests
 ./ci.sh test
 
-# Assemble debug APK
+# Assemble and verify both debug APKs (DualDex and DualDex Champions)
 ./ci.sh build
 ```
 
@@ -34,14 +34,14 @@ production memory map and readers with synthetic FireRed, Emerald and H&S region
 and is also required by `test`/`all`. See [the fixture guide](docs/NATIVE_MEMORY_FIXTURES.md)
 for local capture replay, sanitization and adding evidence for R.O.W.E./Unbound.
 
-Ad-hoc equivalents, when you only want one suite:
+`ci.sh` is the only supported way to build and test. While iterating, use its focused
+targets instead of ad-hoc Gradle or compiler commands:
 
 ```bash
-# Native reader suite
-gcc -O2 -I native/include native/src/pokemon_reader.c native/src/pokemon_text.c native/tests/test_pokemon_reader.c -o native/test_runner && ./native/test_runner
-
-# Kotlin unit tests
-./gradlew testDebugUnitTest
+./ci.sh fixture-test     # ROM-free native memory replay and the ROWE decoder
+./ci.sh rowe-test        # only the ROWE raw decoder and identity adapter
+./ci.sh coverage-test    # H&S coverage tests and release proof
+./ci.sh champions-build  # build and verify the DualDex Champions APK
 ```
 
 The QuickJS calculator suite is driven by `./ci.sh test` (it needs the pinned
@@ -57,7 +57,9 @@ pinned toolchain as described there instead of editing it by hand.
 
 DualDex uses modular JSON configuration files in `app/src/main/assets/profiles/` to adapt the companion UI, ROM detection, damage calculator rules, and documentation.
 
-> **Memory offsets are not read from JSON.** Live reads use the compiled `GameMemoryConfig` tables in `native/src/pokemon_reader.c`, selected by `gameId` (the `GameType` enum in `native/include/pokemon_reader.h`). `playerPartyOffset`/`enemyPartyOffset` in the JSON are documentation only and must be kept in sync with the native config by hand. Supporting a new memory layout means adding a native config (with evidence), not just a profile.
+> **Only adding level caps, notes and links?** Hack authors can publish a [community manifest](docs/COMMUNITY_MANIFESTS.md) instead. Players import it themselves, and it needs no pull request.
+
+> **Memory offsets do not come from this file.** Live reads use the memory profile in `gamedata/gen3/<id>.json`, selected by `gameId` (the `GbaGameId` enum in `native/include/pokemon_reader.h`). `playerPartyOffset`, `enemyPartyOffset` and `sha256Hashes` here must equal that profile's values; `./ci.sh fixture-test` checks them. Start with [ADDING_A_ROM.md](ADDING_A_ROM.md), which covers the memory profile, the diagnostic tool and fixtures; this section is the reference for the app profile.
 
 ### Step 1: Create the Profile JSON
 Create a new file in `app/src/main/assets/profiles/<your_hack_id>.json`:
@@ -137,15 +139,15 @@ fun testParseMyCustomHackProfile() {
 
 Run tests to ensure everything builds and passes:
 ```bash
-./gradlew testDebugUnitTest
+./ci.sh test
 ```
 
 ---
 
 ## 4. Pull Request Checklist
 
-1. [ ] Code compiles without warnings (`./gradlew assembleDebug`).
-2. [ ] All unit tests pass (`./gradlew testDebugUnitTest`).
+1. [ ] Code compiles without warnings (`./ci.sh build`).
+2. [ ] All unit tests pass (`./ci.sh test`).
 3. [ ] Code follows Kotlin and C11 styling standards.
 4. [ ] Any new ROM hack profiles include valid `headerTitles` and verified memory offsets.
 

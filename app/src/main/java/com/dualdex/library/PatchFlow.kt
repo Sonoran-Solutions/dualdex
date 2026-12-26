@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import com.dualdex.community.CommunityManifestRegistry
 import com.dualdex.romhack.ProfileLoader
 import com.dualdex.romhack.RomCompatibility
 import com.dualdex.romhack.RomHackDetector
@@ -24,10 +25,12 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 internal data class StagedDocument(val uriString: String, val name: String?)
@@ -48,14 +51,37 @@ object PatchFlow {
     sealed interface Status {
         data object Idle : Status
         data object Patching : Status
+        /** The patch is valid but names no base ROM (IPS): answer with [applyToBase] or [cancelBaseChoice]. */
+        data class ChooseBase(val patchName: String) : Status
         data class Failed(val reason: String) : Status
         data class Saved(
             val uri: Uri,
             val fileName: String,
             val linkedFolder: Uri?,
             val compatibility: RomCompatibility,
-            val saveId: Long = 0L
+            val saveId: Long = 0L,
+            /** What [compatibility] was detected from, so it can follow community manifest changes. */
+            val rom: PatchedRom? = null
         ) : Status
+    }
+
+    /** The detection inputs of a patched ROM saved as [fileName], without its bytes. */
+    class PatchedRom internal constructor(
+        outputBytes: ByteArray,
+        private val sha256: String,
+        private val fileName: String
+    ) {
+        private val header = outputBytes.copyOf(RomInfo.HEADER_SIZE)
+        private val length = outputBytes.size.toLong()
+
+        /** The same detection as the library and ROM sessions, for the output's own system. */
+        internal fun detect(profiles: List<RomHackProfile>): RomCompatibility = RomHackDetector.detectCompatibilityFromBytes(
+            headerBytes = header,
+            sha256 = sha256,
+            profiles = profiles,
+            fileName = fileName,
+            romLength = length
+        )
     }
 
     private val scope = CoroutineScope(Dispatchers.IO)
@@ -63,15 +89,55 @@ object PatchFlow {
     private val mutableStatus = MutableStateFlow<Status>(Status.Idle)
     val status = mutableStatus.asStateFlow()
 
+    /** A checked IPS patch waiting for the user to pick its base ROM. Owns [spool]. */
+    private class PendingPatch(val spool: File, val stem: String)
+    private val pendingPatch = AtomicReference<PendingPatch?>(null)
+
     /** Pass the picker result here from the Activity. A null URI means the picker was cancelled. */
     fun onPatchPicked(context: Context, uri: Uri?) {
         if (uri == null) return
         val previous = mutableStatus.value
         if (previous == Status.Patching || !mutableStatus.compareAndSet(previous, Status.Patching)) return
+        discardPendingPatch()
+        launchWork(context) { app, profiles -> patch(app, uri, profiles) }
+    }
+
+    /** Applies the patch behind [Status.ChooseBase] to the ROM the user picked. */
+    fun applyToBase(context: Context, baseUri: Uri, baseFileName: String) {
+        val previous = mutableStatus.value
+        if (previous !is Status.ChooseBase || !mutableStatus.compareAndSet(previous, Status.Patching)) return
+        launchWork(context) { app, profiles ->
+            val pending = pendingPatch.getAndSet(null)
+                ?: return@launchWork Status.Failed("Choose the patch again.")
+            try {
+                val sizeHint = if (baseUri.scheme == "content") DocumentFile.fromSingleUri(app, baseUri)?.length() else null
+                val base = app.contentResolver.openInputStream(baseUri)
+                    ?.use { RomPatcher.readBaseRom(it, sizeHint) }
+                    ?: throw IOException("Could not open the base ROM.")
+                applyAndSave(app, linkedRoot(app), base, baseFileName, pending.spool, pending.stem, profiles)
+            } finally {
+                pending.spool.delete()
+            }
+        }
+    }
+
+    fun cancelBaseChoice() {
+        val previous = mutableStatus.value
+        if (previous is Status.ChooseBase && mutableStatus.compareAndSet(previous, Status.Idle)) discardPendingPatch()
+    }
+
+    private fun discardPendingPatch() {
+        pendingPatch.getAndSet(null)?.spool?.delete()
+    }
+
+    private fun launchWork(context: Context, work: (Context, List<RomHackProfile>) -> Status) {
         val app = context.applicationContext
         scope.launch {
-            mutableStatus.value = try {
-                patch(app, uri)
+            val failure = try {
+                val bundled = ProfileLoader.loadProfilesFromAssets(app)
+                val currentProfiles = { CommunityManifestRegistry.withCommunityProfiles(bundled) }
+                publish(work(app, currentProfiles()), currentProfiles)
+                return@launch
             } catch (e: IllegalArgumentException) {
                 Status.Failed(e.message ?: "Invalid patch.")
             } catch (e: IOException) {
@@ -83,22 +149,59 @@ object PatchFlow {
             } catch (_: OutOfMemoryError) {
                 Status.Failed("DualDex ran out of memory while patching this ROM.")
             }
+            mutableStatus.value = failure
         }
     }
 
-    private fun patch(context: Context, uri: Uri): Status {
-        val folder = SettingsManager(context).romsFolderUri?.let(Uri::parse)
-            ?: return Status.Failed("Choose a ROM folder containing the base ROM first.")
-        val root = DocumentFile.fromTreeUri(context, folder)?.takeIf { it.isDirectory }
-            ?: return Status.Failed("DualDex could not open the linked ROM folder.")
+    /**
+     * Held while the profiles are read *and* the status they produce is stored. Every manifest change
+     * is followed by a refresh, so whichever update runs last has seen the latest change.
+     */
+    private val statusLock = Any()
+
+    /** Shows [outcome], re-detected because a manifest may have changed while the ROM was being saved. */
+    internal fun publish(outcome: Status, currentProfiles: () -> List<RomHackProfile>) = synchronized(statusLock) {
+        mutableStatus.value = refreshed(outcome, currentProfiles())
+    }
+
+    /**
+     * Re-detects a saved patch, so its banner and play confirmation never keep a community profile
+     * that was since disabled or removed. [currentProfiles] must read the live registry, not a copy
+     * taken by the caller.
+     */
+    fun refreshCompatibility(currentProfiles: () -> List<RomHackProfile>) = synchronized(statusLock) {
+        mutableStatus.update { refreshed(it, currentProfiles()) }
+    }
+
+    internal fun refreshed(status: Status, profiles: List<RomHackProfile>): Status {
+        val rom = (status as? Status.Saved)?.rom ?: return status
+        return status.copy(compatibility = rom.detect(profiles))
+    }
+
+    private fun linkedRoot(context: Context): DocumentFile? =
+        SettingsManager(context).romsFolderUri?.let(Uri::parse)
+            ?.let { DocumentFile.fromTreeUri(context, it) }?.takeIf { it.isDirectory }
+
+    private fun patch(context: Context, uri: Uri, profiles: List<RomHackProfile>): Status {
         val patchName = DocumentFile.fromSingleUri(context, uri)?.name.orEmpty()
         val stem = patchName.substringBeforeLast('.')
             .replace(Regex("""[\\/:*?"<>|\p{C}]"""), "_")
             .take(80).trim(' ', '.').ifEmpty { "Patched ROM" }
 
         val spoolFile = spoolPatch(context, uri)
+        var keepSpool = false
         try {
             val header = RomPatcher.inspect(spoolFile)
+            if (!header.format.identifiesSource) {
+                pendingPatch.set(PendingPatch(spoolFile, stem))
+                keepSpool = true
+                return Status.ChooseBase(patchName.ifBlank { "this patch" })
+            }
+            if (SettingsManager(context).romsFolderUri == null) {
+                return Status.Failed("Choose a ROM folder containing the base ROM first.")
+            }
+            val root = linkedRoot(context)
+                ?: return Status.Failed("DualDex could not open the linked ROM folder.")
             val candidates = romDocuments(root).map { doc ->
                 RomPatcher.BaseRomCandidate(doc, doc.length().takeIf { it > 0 }) {
                     context.contentResolver.openInputStream(doc.uri)
@@ -106,28 +209,50 @@ object PatchFlow {
             }
             val match = RomPatcher.findMatchingBaseRomWithBudget(header, candidates, spoolFile.length())
                 ?: return Status.Failed("No base ROM matched ${header.sourceSize} bytes and CRC32 %08x.".format(header.sourceCrc32))
-            // The patched ROM keeps the matched base ROM's system, so a .gbc base never becomes a .gba.
-            val extension = SystemDescriptor.canonicalExtensionFor(match.entry.name, SystemId.GBA)
-            val outputStem = normalizeOutputStem(stem, extension)
-            val result = when (val outcome = RomPatcher.apply(match.bytes, spoolFile)) {
-                is PatchOutcome.Failure -> return Status.Failed(outcome.reason)
-                is PatchOutcome.Success -> outcome
-            }
-            val compatibility = detectPatchedCompatibility(
-                outputBytes = result.outputBytes,
-                sha256 = result.sha256,
-                stem = outputStem,
-                extension = extension
-            ) { ProfileLoader.loadProfilesFromAssets(context) }
-            val linkedOutput = saveToFolder(context, root, outputStem, result.outputBytes, extension)
-            if (linkedOutput != null) {
-                return Status.Saved(linkedOutput.first, linkedOutput.second, folder, compatibility, nextSaveId.incrementAndGet())
-            }
-            val output = savePrivately(context, outputStem, result.outputBytes, extension)
-            return Status.Saved(Uri.fromFile(output), output.name, null, compatibility, nextSaveId.incrementAndGet())
+            return applyAndSave(context, root, match.bytes, match.entry.name, spoolFile, stem, profiles)
         } finally {
-            spoolFile.delete()
+            if (!keepSpool) spoolFile.delete()
         }
+    }
+
+    private fun applyAndSave(
+        context: Context,
+        root: DocumentFile?,
+        base: ByteArray,
+        baseFileName: String?,
+        spoolFile: File,
+        stem: String,
+        profiles: List<RomHackProfile>
+    ): Status {
+        // The patched ROM keeps the base ROM's system, so a .gbc base never becomes a .gba.
+        val extension = SystemDescriptor.canonicalExtensionFor(baseFileName, SystemId.GBA)
+        val outputStem = normalizeOutputStem(stem, extension)
+        val result = when (val outcome = RomPatcher.apply(base, spoolFile)) {
+            is PatchOutcome.Failure -> return Status.Failed(outcome.reason)
+            is PatchOutcome.Success -> outcome
+        }
+        val linkedOutput = root?.let { saveToFolder(context, it, outputStem, result.outputBytes, extension) }
+        if (linkedOutput != null) {
+            return saved(linkedOutput.first, linkedOutput.second, root.uri, result.outputBytes, result.sha256, profiles)
+        }
+        val output = savePrivately(context, outputStem, result.outputBytes, extension)
+        return saved(Uri.fromFile(output), output.name, null, result.outputBytes, result.sha256, profiles)
+    }
+
+    /**
+     * The outcome for a ROM published as [fileName]. That is the name the library and a session will
+     * detect it by, and a SAF provider may have chosen another one than was asked for.
+     */
+    internal fun saved(
+        uri: Uri,
+        fileName: String,
+        linkedFolder: Uri?,
+        outputBytes: ByteArray,
+        sha256: String,
+        profiles: List<RomHackProfile>
+    ): Status.Saved {
+        val rom = PatchedRom(outputBytes, sha256, fileName)
+        return Status.Saved(uri, fileName, linkedFolder, rom.detect(profiles), nextSaveId.incrementAndGet(), rom)
     }
 
     private fun romDocuments(dir: DocumentFile, depth: Int = 0): Sequence<DocumentFile> = sequence {
@@ -172,31 +297,6 @@ object PatchFlow {
         } finally {
             if (!spooled) temporary.delete()
         }
-    }
-
-    /**
-     * Compatibility of a patched ROM. Profiles and the 0xA0 header heuristics describe GBA
-     * cartridges only, so any other system is [RomCompatibility.unsupported] without loading or
-     * consulting a profile.
-     */
-    internal fun detectPatchedCompatibility(
-        outputBytes: ByteArray,
-        sha256: String,
-        stem: String,
-        extension: String,
-        loadProfiles: () -> List<RomHackProfile>
-    ): RomCompatibility {
-        val ext = normalizedExtension(extension)
-        if (ext != SystemDescriptor.forSystem(SystemId.GBA).canonicalExtension) {
-            return RomCompatibility.unsupported(sha256 = sha256)
-        }
-        return RomHackDetector.detectCompatibilityFromBytes(
-            headerBytes = outputBytes,
-            sha256 = sha256,
-            profiles = loadProfiles(),
-            fileName = "$stem.$ext",
-            romLength = outputBytes.size.toLong()
-        )
     }
 
     /**

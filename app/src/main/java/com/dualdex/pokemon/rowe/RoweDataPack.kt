@@ -110,7 +110,8 @@ object RoweDataPack : GameDataPack {
             for (moveId in 1..STATIC_MOVE_MAX_ID) {
                 // Overlay exact ROM-verified R.O.W.E. v2.1.9.1 gBattleMoves numeric fields
                 // (power, type, accuracy, pp, and +0x10 split); adaptive split==3 moves
-                // (344 Volt Tackle, 729 Shell Side Arm, 825 Seasonal Beam) stay categoryVerified=false.
+                // (344 Volt Tackle, 729 Shell Side Arm, 825 Seasonal Beam) stay categoryVerified=false
+                // because no single category is theirs; see isAdaptiveCategoryMove.
                 MoveDatabase.getRaw(moveId)?.let { put(moveId, overlayMove(it)) }
             }
         }
@@ -146,7 +147,8 @@ object RoweDataPack : GameDataPack {
             RoweMoveMetaTable.SPLIT_PHYSICAL -> MoveCategory.PHYSICAL to true
             RoweMoveMetaTable.SPLIT_SPECIAL -> MoveCategory.SPECIAL to true
             RoweMoveMetaTable.SPLIT_STATUS -> MoveCategory.STATUS to true
-            else -> info.category to false // Adaptive (split == 3) or unknown fails closed
+            // Adaptive (split == 3) has no fixed category; callers must opt in via isAdaptiveCategoryMove.
+            else -> info.category to false
         }
         val type = ROWE_TYPE_MAP[RoweMoveMetaTable.typeId(info.id)] ?: info.type
         return info.copy(
@@ -161,6 +163,18 @@ object RoweDataPack : GameDataPack {
 
     private fun isPinnedRomHydrated(pack: RuntimeRomDataPack): Boolean =
         pack.romSha256.equals(ROM_SHA256, ignoreCase = true)
+
+    /** True for this pack and for a runtime pack hydrated from the exact R.O.W.E. v2.1.9.1 ROM. */
+    fun isRowePack(pack: GameDataPack): Boolean =
+        pack === this || (pack is RuntimeRomDataPack && isPinnedRomHydrated(pack))
+
+    /**
+     * True when [moveId] in a R.O.W.E. [pack] has gBattleMoves split == 3 (344 Volt Tackle, 729 Shell
+     * Side Arm, 825 Seasonal Beam): the attacker's higher staged attacking stat picks the category, so
+     * these moves keep `categoryVerified = false` and must be calculated as `Adaptive`.
+     */
+    fun isAdaptiveCategoryMove(pack: GameDataPack, moveId: Int): Boolean =
+        isRowePack(pack) && RoweMoveMetaTable.isAdaptiveSplit(moveId)
 
     private val hydrator = RuntimeRomPackHydrator()
 

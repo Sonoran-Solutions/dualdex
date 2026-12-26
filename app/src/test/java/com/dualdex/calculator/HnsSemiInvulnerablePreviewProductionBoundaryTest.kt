@@ -100,7 +100,7 @@ class HnsSemiInvulnerablePreviewProductionBoundaryTest {
             assertEquals(CalcResultPresentation.DAMAGING_TURN_PREVIEW_SCOPE, parsed.damageScope)
             assertEquals(0, parsed.minDamage)
             assertEquals(0, parsed.maxDamage)
-            assertEquals(listOf(0, 0), parsed.range)
+            assertEquals(List(16) { 0 }, parsed.range)
             assertEquals(0.0, parsed.effectiveness!!, 0.0)
             val expectedCause = if (move == "Dive")
                 CalcImmunityCause("ability", "src/battle_util.c:2448", "Water Absorb")
@@ -122,7 +122,7 @@ class HnsSemiInvulnerablePreviewProductionBoundaryTest {
             assertEquals(parsed.damageScope, battle.damageScope)
             assertEquals(0, battle.minDamage)
             assertEquals(0, battle.maxDamage)
-            assertEquals(listOf(0, 0), battle.damageRange)
+            assertEquals(List(16) { 0 }, battle.damageRange)
             assertEquals("${parsed.damageScope} · 0-0 (Estimate)", battle.damageDisplayText)
         }
     }

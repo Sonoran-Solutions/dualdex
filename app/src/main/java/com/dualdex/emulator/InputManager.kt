@@ -30,6 +30,15 @@ class InputManager {
     var touchMask = 0
         set(value) { field = value; publish() }
 
+    /** Auto-fire for [touchMask] only. [ControllerInputRouter] times the pulses and enforces Hardcore. */
+    @Volatile
+    var touchTurbo = TurboConfig()
+        set(value) {
+            if (field == value) return
+            field = value
+            if (touchMask != 0) publish()
+        }
+
     private val chords = ChordMatcher(DEFAULT_CHORDS)
 
     /** Enable or disable the `Select + L1` rewind chord without withholding L1 when disabled. */
@@ -83,10 +92,12 @@ class InputManager {
 
         /**
          * Joystick/gamepad axis motion only. A loose `source and SOURCE_GAMEPAD != 0` test also
-         * matched keyboards and D-pads through the shared SOURCE_CLASS_BUTTON bit.
+         * matched keyboards and D-pads through the shared SOURCE_CLASS_BUTTON bit. Pointer events
+         * (mouse wheel, hover, touchpad cursor) always belong to the views under the pointer.
          */
         internal fun isGamepadMotion(actionMasked: Int, source: Int): Boolean =
             actionMasked == MotionEvent.ACTION_MOVE &&
+                (source and InputDevice.SOURCE_CLASS_POINTER) == 0 &&
                 (isExactSource(source, InputDevice.SOURCE_JOYSTICK) || isExactSource(source, InputDevice.SOURCE_GAMEPAD))
     }
 
@@ -97,7 +108,7 @@ class InputManager {
 
     private fun publish() {
         currentMask = chords.gameMask
-        ControllerInputRouter.setPhysicalMask(currentMask or touchMask)
+        ControllerInputRouter.setPhysicalMask(currentMask, touchMask, touchTurbo)
     }
 
     internal fun handlesKey(keyCode: Int) = triggerFor(keyCode) != null || mapKeyCodeToMask(keyCode) != 0

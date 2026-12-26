@@ -235,15 +235,20 @@ class BehaviourModelTest(unittest.TestCase):
     cross-region reachability conclusion. These tests read the same constants out of the pinned
     checkout the analyzer reads, so the two cannot drift.
 
-    They need the pinned checkout and are therefore skipped without one; `source-check` always has
-    it, and CI's source-validation job runs that gate.
+    They need the pinned checkout and are therefore skipped without one, as in `./ci.sh test` on CI.
+    `./ci.sh source-check`, which CI's source-validation job runs, always has it and runs this class.
     """
 
     @classmethod
     def setUpClass(cls):
-        # Prefer an explicitly configured checkout, then the tool's own search paths.
-        candidates = [os.environ.get("HNS_UPSTREAM_DIR")] + list(hns_route.UPSTREAM_SEARCH_PATHS)
-        for candidate in candidates:
+        # An explicitly configured checkout must be usable: `source-check` sets the variable, so
+        # skipping (or quietly testing some other checkout) there would hide that nothing ran.
+        explicit = os.environ.get("HNS_UPSTREAM_DIR")
+        if explicit and not os.path.isfile(os.path.join(explicit, "include/fieldmap.h")):
+            raise AssertionError(
+                "HNS_UPSTREAM_DIR=%s has no include/fieldmap.h; it is not a usable checkout" % explicit
+            )
+        for candidate in [explicit] + list(hns_route.UPSTREAM_SEARCH_PATHS):
             if candidate and os.path.isfile(
                 os.path.join(candidate, "include/fieldmap.h")
             ):

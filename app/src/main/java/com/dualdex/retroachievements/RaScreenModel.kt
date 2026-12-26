@@ -48,7 +48,7 @@ object RaScreenModel {
                         " Nothing is tracked until RetroAchievements sign-in succeeds."
                     else -> " Nothing is tracked until the achievement set loads."
                 }
-                "Locked: ${locked.joinToString(", ") { it.label }}. Fast-forward and the turbo buttons stay available.$pending"
+                "Locked: ${locked.joinToString(", ") { it.label }}. Fast-forward and physical turbo buttons stay available.$pending"
             }
             state.hardcoreRequested && state.account == RaAccountStatus.SIGNED_OUT ->
                 "Hardcore is on in settings but not active. Sign in to use it; no assists are locked."

@@ -160,7 +160,7 @@ const invalid = [
   { ...base, attacker_status: 1 }, { ...base, category: 2 },
   { ...base, screens: 4 }, { ...base, critical: true },
   // Extended fail-closed checks: missing conditional flags or out-of-range params.
-  { ...base, move_flags: -1 }, { ...base, move_flags: 128 }, { ...base, move_flags: 1.5 },
+  { ...base, move_flags: -1 }, { ...base, move_flags: 512 }, { ...base, move_flags: 1.5 },
   { ...base, attacker_ability: 66 }, // Blaze without attacker_pinch_active
   { ...base, attacker_ability: 66, attacker_pinch_active: 2 },
   { ...base, defender_ability: 81 }, // Multiscale without defender_full_hp

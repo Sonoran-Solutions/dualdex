@@ -4411,14 +4411,24 @@ static void check_unbound_cfru(void) {
     /* SOURCE_APPROXIMATE: case 1 of tools/unbound-damage-oracle/corpus.json. */
     static const int rolls[ROLL_COUNT] =
         {56, 56, 57, 58, 58, 59, 60, 60, 61, 62, 62, 63, 64, 64, 65, 66};
-#define UNBOUND_REQUEST(FORMAT, CATEGORY, POWER) \
+    /* corpus.json case 1 without STAB: floor(floor(22*80*123/101)/50)+2 = 44, x0.75 spread = 33.
+     * Mold Breaker removes the partner's Friend Guard, so 44 stays 44. */
+    static const int spread_rolls[ROLL_COUNT] =
+        {28, 28, 28, 29, 29, 29, 30, 30, 30, 31, 31, 31, 32, 32, 32, 33};
+    static const int single_rolls[ROLL_COUNT] =
+        {37, 37, 38, 38, 39, 39, 40, 40, 40, 41, 41, 42, 42, 43, 43, 44};
+#define UNBOUND_REQUEST(FORMAT, CATEGORY, POWER) UNBOUND_REQUEST_WITH(FORMAT, CATEGORY, POWER, "0", "0", "")
+#define UNBOUND_DOUBLES(SPREAD, TARGETS) \
+    ",\"is_spread\":" SPREAD ",\"target_count\":" TARGETS ",\"defender_side_count\":2,\"helping_hand\":0," \
+    "\"battery\":0,\"power_spot\":0,\"steely_spirit\":0"
+#define UNBOUND_REQUEST_WITH(FORMAT, CATEGORY, POWER, ABILITY, TYPE, EXTRA) \
     "{\"typeSystem\":\"unbound_cfru\",\"field\":{\"gameType\":\"" FORMAT "\"}," \
     "\"display\":{\"attackerName\":\"Snorlax\",\"defenderName\":\"Chansey\",\"moveName\":\"Mega Punch\",\"defenderMaxHP\":220}," \
-    "\"unbound\":{\"attack\":123,\"attack_stage\":6,\"attacker_ability\":0,\"attacker_hold_effect\":0," \
-    "\"attacker_status\":0,\"attacker_type_1\":0,\"attacker_type_2\":0,\"category\":" CATEGORY "," \
+    "\"unbound\":{\"attack\":123,\"attack_stage\":6,\"attacker_ability\":" ABILITY ",\"attacker_hold_effect\":0," \
+    "\"attacker_status\":0,\"attacker_type_1\":" TYPE ",\"attacker_type_2\":" TYPE ",\"category\":" CATEGORY "," \
     "\"critical\":0,\"defender_ability\":0,\"defender_hold_effect\":0,\"defender_type_1\":0,\"defender_type_2\":0," \
     "\"defense\":101,\"defense_stage\":6,\"level\":50,\"move_type\":0,\"power\":" POWER "," \
-    "\"screens\":0,\"sp_attack\":137,\"sp_attack_stage\":6,\"sp_defense\":119,\"sp_defense_stage\":6,\"weather\":0}}"
+    "\"screens\":0,\"sp_attack\":137,\"sp_attack_stage\":6,\"sp_defense\":119,\"sp_defense_stage\":6,\"weather\":0" EXTRA "}}"
     const calc_fixture fixtures[] = {
         {
             .name = "unbound_cfru_oracle_case_1",
@@ -4429,7 +4439,33 @@ static void check_unbound_cfru(void) {
         {
             .name = "unbound_cfru_doubles_refused",
             .request = UNBOUND_REQUEST("Doubles", "0", "80"),
-            .expect_error_contains = "Singles"
+            .expect_error_contains = "gameType Doubles is missing required operands: "
+                                     "is_spread, target_count, defender_side_count, helping_hand, friend_guard"
+        },
+        {
+            .name = "unbound_cfru_doubles_missing_friend_guard_refused",
+            .request = UNBOUND_REQUEST_WITH("Doubles", "0", "80", "0", "2", UNBOUND_DOUBLES("1", "2")),
+            .expect_error_contains = "gameType Doubles is missing required operands: friend_guard"
+        },
+        {
+            .name = "unbound_cfru_doubles_target_mismatch_refused",
+            .request = UNBOUND_REQUEST_WITH("Doubles", "0", "80", "0", "2",
+                                            UNBOUND_DOUBLES("0", "3") ",\"friend_guard\":0"),
+            .expect_error_contains = "target_count"
+        },
+        {
+            .name = "unbound_cfru_doubles_spread",
+            .request = UNBOUND_REQUEST_WITH("Doubles", "0", "80", "0", "2",
+                                            UNBOUND_DOUBLES("1", "2") ",\"friend_guard\":0"),
+            .expect_success = 1, .expect_rolls = spread_rolls, .expect_move_type = "Normal",
+            .expect_move_category = "Physical", .expect_move_power = 80, .expect_defender_hp = 220
+        },
+        {
+            .name = "unbound_cfru_doubles_mold_breaker_friend_guard",
+            .request = UNBOUND_REQUEST_WITH("Doubles", "0", "80", "152", "2",
+                                            UNBOUND_DOUBLES("0", "1") ",\"friend_guard\":1"),
+            .expect_success = 1, .expect_rolls = single_rolls, .expect_move_type = "Normal",
+            .expect_move_category = "Physical", .expect_move_power = 80, .expect_defender_hp = 220
         },
         {
             .name = "unbound_cfru_status_refused",
@@ -4448,6 +4484,8 @@ static void check_unbound_cfru(void) {
             .expect_error_contains = "Unbound CFRU"
         }
     };
+#undef UNBOUND_REQUEST_WITH
+#undef UNBOUND_DOUBLES
 #undef UNBOUND_REQUEST
     for (size_t i = 0; i < sizeof(fixtures) / sizeof(fixtures[0]); ++i) run_fixture(&fixtures[i]);
 }

@@ -458,18 +458,18 @@ class CalcUnboundCapabilityTest {
     @Test
     fun `shifted Gen 7 to 9 moves emit exact Unbound move flags without H and S ID aliasing`() {
         // Every shifted Gen 7-9 move in ordinaryMoves must compute flags by its own Unbound ID
-        // (bits: 1=SHEER_FORCE, 2=CONTACT, 4=PUNCH).
+        // (bits: 1=SHEER_FORCE, 2=CONTACT, 4=PUNCH, 128=CHANGES_STATS).
         val expectedFlags = mapOf(
-            "Ice Hammer" to (2 or 4),     // CONTACT | PUNCH
-            "Leafage" to 0,               // neither contact nor secondary
-            "Liquidation" to (1 or 2),    // SHEER_FORCE | CONTACT
-            "Shadow Bone" to 1,           // SHEER_FORCE only (non-contact)
-            "Smart Strike" to 2,          // CONTACT only
-            "Plasma Fists" to (2 or 4),   // CONTACT | PUNCH
-            "Flip Turn" to 2,             // CONTACT only
-            "Fiery Wrath" to 1,           // SHEER_FORCE only (non-contact)
-            "Glacial Lance" to 0,         // neither contact nor secondary
-            "Headlong Rush" to 2          // CONTACT only (not in CFRU gPunchingMoves)
+            "Ice Hammer" to (2 or 4 or 128),  // CONTACT | PUNCH | CHANGES_STATS
+            "Leafage" to 0,                   // neither contact nor secondary
+            "Liquidation" to (1 or 2 or 128), // SHEER_FORCE | CONTACT | CHANGES_STATS
+            "Shadow Bone" to (1 or 128),      // SHEER_FORCE | CHANGES_STATS (non-contact)
+            "Smart Strike" to 2,              // CONTACT only
+            "Plasma Fists" to (2 or 4),       // CONTACT | PUNCH
+            "Flip Turn" to 2,                 // CONTACT only
+            "Fiery Wrath" to 1,               // SHEER_FORCE only (non-contact)
+            "Glacial Lance" to 0,             // neither contact nor secondary
+            "Headlong Rush" to (2 or 128)     // CONTACT | CHANGES_STATS (not in CFRU gPunchingMoves)
         )
         for ((moveName, expected) in expectedFlags) {
             val outcome = ready(request.copy(

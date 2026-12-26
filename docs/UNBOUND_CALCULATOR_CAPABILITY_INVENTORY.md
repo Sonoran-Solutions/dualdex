@@ -1,5 +1,97 @@
 # Unbound 2.1.1.1 calculator capability inventory — issue #60 §F
 
+## 0. Implementation status (2026-12-23)
+
+Sections 1–5 are the original source audit for issue #60. They describe the repository before any
+Unbound calculator existed and are kept as evidence; where they say that Unbound has no capability
+row, engine, or damage number, **this section supersedes them**.
+
+Production now admits exact-ROM Unbound 2.1.1.1 requests at a ceiling of `CalcSupport.ESTIMATED`.
+Nothing here is `VERIFIED`: every result carries `UNBOUND_CFRU_SOURCE_APPROXIMATE`.
+
+### What backs the arithmetic
+
+| Evidence | What it establishes | What it does not establish |
+|---|---|---|
+| `tools/unbound-damage-oracle/corpus.json` (579 cases) and `extended_corpus.json` (789 cases) | `unbound-cfru.js` equals the compiled public CFRU source, roll for roll, on those inputs | That Unbound's private build runs the same code |
+| [Exact-ROM static evidence](UNBOUND_BATTLE_GLOBALS_EVIDENCE.md) | `OLD_ATE_BOOST`, `OLD_GEM_BOOST`, `PORTAL_POWER`, and `FROSTBITE` are on; `OLD_CRIT_DAMAGE`, `OLD_TERRAIN_BOOST`, and `OLD_MOVE_SPLIT` are off | Any other switch |
+
+These switches have **no exact-ROM evidence**. The engine uses the public default (off), so an
+affected result would be wrong if Unbound enables the switch:
+
+| Switch | Affected result if it is on |
+|---|---|
+| `OLD_EXPLOSION_BOOST` | Self-Destruct and Explosion would halve the target's Defense (about double damage) |
+| `OLD_SOUL_DEW_EFFECT` | Soul Dew would raise Latios's and Latias's special stats instead of Psychic/Dragon power |
+| `OLD_PARENTAL_BOND_DAMAGE` | The second Parental Bond strike would deal 1/2 instead of 1/4 |
+| `OLD_PARALYSIS_SPD_DROP` | Gyro Ball and Electro Ball would use a quarter instead of half of a paralysed Speed |
+| `BADGE_BOOSTS` | Any stat could need a badge multiplier |
+
+### What the app can calculate today
+
+These need nothing beyond the existing `DamageCalculationRequest`, so production already reaches them.
+
+| Area | Admitted |
+|---|---|
+| Moves | 210 fixed-power hits, including Self-Destruct, Explosion, V-create, Eternabeam, and the 150-power recharge moves |
+| Field | Singles; Rain, Sun, Sand; Reflect and Light Screen |
+| Status | Poison, bad poison, burn, paralysis, and Frostbite on either side; sleep on the target only. A status word that is not exactly one condition is refused. Scald, Flame Wheel, Sacred Fire, and Flare Blitz cure the user's Frostbite before damage |
+| Attacker abilities added | Skill Link, Scrappy, Infiltrator, -ate abilities and Normalize (×1.3), Unaware, Defeatist, Toxic Boost, Parental Bond, Mold Breaker, Turboblaze, Teravolt, Steely Spirit, Unnerve, weather Speed abilities |
+| Defender abilities added | Marvel Scale, Unaware, Grass Pelt, Portal Power (by numeric ID), Ripen, weather Speed abilities |
+| Items added | Gems (×1.5) except Ice Gem, type-resist Berries, Soul Dew, Deep Sea Tooth, Deep Sea Scale, Light Ball, Thick Club |
+
+### Implemented, but not yet reachable from the app
+
+`UnboundCalcInputs.prepare` takes an optional `UnboundBattleContext` for state that the request model
+has no field for. **No production caller supplies one yet**, so the app still refuses everything in
+this table. Supplying it needs changes to `CalcCapabilityPolicy`, `CalcRequestBoundary`, and the
+request model, plus an observed or user-entered source for each value.
+
+| Area | Required observation (absent means refusal) |
+|---|---|
+| Electric, Grassy, Misty, Psychic Terrain | Grounded state of both sides |
+| Hail | A context |
+| Doubles spread, Helping Hand, screens | Helping Hand state and both partners' ability or absence; Battery, Power Spot, Steely Spirit, and Friend Guard follow from those. Mold Breaker, Turboblaze, Teravolt, and Photon Geyser cancel Friend Guard |
+| Fixed, level, and half-HP damage; Brine | Target HP where the move reads it |
+| Psyshock, Psystrike, Secret Sword, Body Press, Foul Play, Photon Geyser, Chip Away, Sacred Sword | None beyond the participants |
+| Eruption, Water Spout, Dragon Energy, Flail, Reversal | Attacker HP |
+| Knock Off, Acrobatics | Held items; whether the target's item can be removed |
+| Facade, Venoshock, Hex, Weather Ball, Solar Beam, Solar Blade, Freeze-Dry, Flying Press, Brick Break | None beyond the participants and field |
+| Low Kick, Grass Knot, Heavy Slam, Heat Crash | Effective weights in hectograms |
+| Gyro Ball, Electro Ball | Tailwind on both sides |
+| Stored Power, Power Trip | Accuracy and evasion stages |
+| 7 two-strike and 14 two-to-five-strike moves | None; Skill Link fixes the count at five |
+| Flash Fire, Analytic, Slow Start, Stakeout; Metronome item | The active state or current bonus |
+
+Live Doubles and live terrain stay refused even with a context: nothing reconciles a manual terrain
+choice with the terrain in live RAM.
+
+### Reading the numbers
+
+- A two-to-five-strike result is an **envelope** from two strikes at the lowest roll to five at the
+  highest. Its 16 values are not a probability distribution.
+- Strikes in one move share a random factor. No result models HP, item, or stat changes between
+  strikes, except that only the first strike meets a full-HP ability or a resist Berry.
+- Damage assumes that the move connects: accuracy, protection, Psychic Terrain's priority block, and
+  semi-invulnerable targets are not evaluated.
+
+### Still refused or absent
+
+- **Snow:** CFRU has no such weather. The engine accepts a separate Gen 9 Snow value for other
+  callers, but no oracle covers it and the Unbound adapter never sends it.
+- **Loaded Dice:** absent from CFRU.
+- **Moves:** Magnitude, Triple Kick, Triple Axel, Dragon Darts, OHKO moves, counter-type moves, Z-Moves, Max Moves.
+- **Parental Bond** with fixed-damage moves, Brine, Knock Off, or Twineedle, and with any move that can
+  change an Attack, Defense, Sp. Atk, or Sp. Def stage (Overheat, Superpower, Crunch, Shadow Ball, and
+  so on). CFRU applies the change before the second strike.
+- **Partner abilities** outside a reviewed list of exact IDs. Refused: Cloud Nine, Air Lock,
+  Neutralizing Gas, auras, Flower Gift, primal weather, Lightning Rod, Storm Drain, Dazzling, Queenly
+  Majesty, Symbiosis, and every ID that the exact-ROM name table does not identify, including As One.
+- **Ice Gem (item 604):** the exact-ROM name table does not identify that ID.
+- **Electro Ball** against a target whose effective Speed truncates to zero.
+- **Modes:** inverse battles, raids and shields, Battle Circus, and Scalemons are not detected.
+- Any other ability, item, or status combination is refused by exact ID.
+
 ## 1. Provenance and present capability
 
 **Every CFRU/DPE-derived claim below is `SOURCE_APPROXIMATE` for Unbound 2.1.1.1.**
